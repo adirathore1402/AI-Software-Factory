@@ -100,7 +100,8 @@ def main():
 
     sha = os.environ["SHA"]
     try:
-        # gh reads every page of comments, oldest first.
+        # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
+        # which is true if the account running this command wrote it.
         pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body,comments"))
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
