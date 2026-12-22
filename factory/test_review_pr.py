@@ -1,4 +1,5 @@
 import json
+import subprocess
 from contextlib import contextmanager
 
 import pytest
@@ -25,7 +26,7 @@ def test_approval_after_reading_everything():
         asked.append((agent, message))
         return "DECISION: APPROVE\nSUMMARY: Adds add.\nPROBLEMS: none"
 
-    assert review_pr.review(ask, "Add add", "Adds two numbers", DIFF) == (
+    assert review_pr.review(ask, "Add add", "Adds two numbers", DIFF, "") == (
         True, "SUMMARY: Adds add.\nPROBLEMS: none",
     )
     [(agent, message)] = asked
@@ -35,35 +36,59 @@ def test_approval_after_reading_everything():
 
 def test_changes_are_not_an_approval():
     ask = answer("DECISION: CHANGES\nSUMMARY: No.\nPROBLEMS: 1. Fix it")
-    approved, explanation = review_pr.review(ask, "Add add", "", DIFF)
+    approved, explanation = review_pr.review(ask, "Add add", "", DIFF, "")
     assert not approved
     assert "Fix it" in explanation
 
 
 def test_unclear_answer_is_not_an_approval():
     with pytest.raises(Stopped):
-        review_pr.review(answer("Looks good. DECISION: APPROVE"), "Add add", "", DIFF)
+        review_pr.review(answer("Looks good. DECISION: APPROVE"), "Add add", "", DIFF, "")
 
 
-@pytest.mark.parametrize("title, description, diff", [
-    ("Add add", "", ""),
-    ("Add add", "", "+" * (review_pr.MAX_DIFF + 1)),
-    ("Add add", "", DIFF + "Binary files a/x.png and b/x.png differ\n"),
-    ("Add add", "Ask someone@" + "company.com", DIFF),
-    ("Add add", "", DIFF + "+OWNER = 'someone@" + "company.com'\n"),
+@pytest.mark.parametrize("title, description, diff, commits", [
+    ("Add add", "", "", ""),
+    ("Add add", "", "+" * (review_pr.MAX_DIFF + 1), ""),
+    ("Add add", "", DIFF + "Binary files a/x.png and b/x.png differ\n", ""),
+    ("Add add", "Ask someone@" + "company.com", DIFF, ""),
+    ("Add add", "", DIFF, "OWNER = 'someone@" + "company.com'\n"),
 ])
-def test_what_the_agent_cannot_check_is_refused(title, description, diff):
-    approved, explanation = review_pr.review(never_asked, title, description, diff)
+def test_what_the_agent_cannot_check_is_refused(title, description, diff, commits):
+    approved, explanation = review_pr.review(never_asked, title, description, diff, commits)
     assert not approved
     assert explanation
 
 
-def test_only_known_role_ids_are_allowed():
+def test_only_known_ids_and_noreply_addresses_are_allowed():
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
     ask = answer("DECISION: APPROVE")
-    assert review_pr.review(ask, "Add role", "", f"+var userRoleId = '{role}'\n")[0]
-    assert not review_pr.review(ask, "Add role", "", f"+var userRoleId = '{unknown}'\n")[0]
+    public = f"Co-authored-by: Bot <1+Bot@users.noreply.github.com>\nvar userRoleId = '{role}'\n"
+    assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
+    assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
+
+
+def test_commits_include_messages_and_lines_that_were_removed_again(monkeypatch, tmp_path):
+    def git(*command):
+        identity = "-c", "user.name=Test", "-c", "user.email=test@example.com"
+        subprocess.run(["git", *identity, *command], check=True, capture_output=True)
+
+    def commit(message, text):
+        (tmp_path / "file.txt").write_text(text, encoding="utf-8")
+        git("add", "file.txt")
+        git("commit", "-m", message)
+
+    monkeypatch.chdir(tmp_path)
+    git("init")
+    commit("On main", "old line\n")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    commit("Add a line", "old line\nremoved later\n")
+    commit("Take it out", "old line\n")
+
+    commits = review_pr.read_commits("HEAD")
+    assert all(text in commits for text in ("Add a line", "Take it out", "removed later"))
+    assert "On main" not in commits
+    assert "old line" not in commits
 
 
 @pytest.fixture

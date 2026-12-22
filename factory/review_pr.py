@@ -22,25 +22,27 @@ PUBLIC_IDS = {
     "eed3b665-ab3a-47b6-8f48-c9382fb1dad6",  # Foundry Agent Consumer
 }
 
+# GitHub's stand-in addresses, used in commit messages to name co-authors.
+NOREPLY_EMAIL = r"[\w.+-]+@users\.noreply\.github\.com\b"
 
-def review(ask, title, description, diff):
-    """Return (approved, explanation)."""
+
+def review(ask, title, description, diff, commits):
+    """Return (approved, explanation). `commits` is the message and changes of every commit."""
     if not diff.strip():
         return False, "There are no changes to review."
     if len(diff) > MAX_DIFF:
         return False, "This is too big to review properly. Split it into smaller pull requests."
     if re.search(r"^Binary files .* differ$", diff, re.MULTILINE):
         return False, "It contains a file that is not text, so I cannot check it."
-    # GitHub keeps every commit, so a secret must be caught before the merge.
+    # GitHub keeps every commit, so a secret that a later commit removed still counts.
     # The title and description become the commit message on main.
-    added = "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+"))
-    parts = {"The title": title, "The description": description, "The change": added}
-    for public_id in PUBLIC_IDS:
-        parts = {name: text.replace(public_id, "") for name, text in parts.items()}
+    parts = {"The title": title, "The description": description, "A commit": commits}
+    for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
+        parts = {name: re.sub(public, "", text) for name, text in parts.items()}
     try:
         check_secrets(parts)
     except Problem as problem:
-        return False, str(problem)
+        return False, f"{problem} If it is in a commit, take it out of the branch's history too, and replace it if it is real."
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
     verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
@@ -59,6 +61,16 @@ def output_of(*command):
     return subprocess.run(command, check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
 
 
+def read_commits(sha):
+    """Return every commit message and every line the commits add, even if a later commit removes it."""
+    commits = f"origin/main..{sha}"
+    messages = output_of("git", "log", "--format=%B", commits)
+    # Without -m, git leaves out what a merge commit changes.
+    patches = output_of("git", "log", "--patch", "-m", "--no-ext-diff", "--no-textconv", "--format=", commits)
+    added = [line[1:] for line in patches.splitlines() if line.startswith("+")]
+    return "\n".join([messages, *added])
+
+
 def main():
     from azure.core.exceptions import AzureError
     from openai import OpenAIError
@@ -70,7 +82,7 @@ def main():
 
     try:
         with connect() as ask:
-            approved, explanation = review(ask, pr["title"], pr["body"], diff)
+            approved, explanation = review(ask, pr["title"], pr["body"], diff, read_commits(sha))
     except Stopped as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
