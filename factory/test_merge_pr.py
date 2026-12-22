@@ -67,7 +67,7 @@ def github(monkeypatch):
 
     def run(command, **options):
         if command[1] == "issue":
-            fake.issues.append((command[2], command[3]))
+            fake.issues.append(command[2:])
             return SimpleNamespace(returncode=fake.issue_result)
         if command[1] == "workflow":
             if fake.failures:
@@ -160,7 +160,8 @@ def test_on_github_closes_the_named_issues(github, monkeypatch, body, closed):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     github.body = body
     merge_pr.main()
-    assert [number for action, number in github.issues if action == "close"] == closed
+    labels = ["--remove-label", "in-review", "--add-label", "done"]
+    assert github.issues == [command for number in closed for command in (["close", number], ["edit", number, *labels])]
 
 
 def test_an_issue_that_cannot_be_closed_does_not_stop_the_release(github, monkeypatch, capsys):
@@ -170,6 +171,7 @@ def test_an_issue_that_cannot_be_closed_does_not_stop_the_release(github, monkey
     github.files = [{"filename": "product/app.py"}]
     merge_pr.main()
     assert "Could not close issue #32" in capsys.readouterr().out
+    assert github.issues == [["close", "32"]]
     assert github.started == ["release.yml"]
 
 

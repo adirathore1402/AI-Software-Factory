@@ -127,6 +127,7 @@ def close_issues(description):
         for command in (["close", number], ["edit", number, "--remove-label", "in-review", "--add-label", "done"]):
             if subprocess.run(["gh", "issue", *command]).returncode:
                 print(f"::warning::Could not {command[0]} issue #{number}. Do it by hand")
+                break
 
 
 def main():
