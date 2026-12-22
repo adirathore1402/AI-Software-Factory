@@ -1,0 +1,199 @@
+import json
+
+import pytest
+
+import checks
+import orchestrator
+from checks import Problem
+
+SRC = "product/src/calculator.py"
+TEST = "product/tests/test_calculator.py"
+GOOD = {
+    SRC: "def add(a, b):\n    return a + b\n",
+    TEST: "from calculator import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+}
+BROKEN = {**GOOD, SRC: "def add(a, b):\n    return a - b\n"}
+ALLOW, BLOCK = "DECISION: ALLOW\nREASON: ok", "DECISION: BLOCK\nREASON: no"
+APPROVE = "DECISION: APPROVE\nREASON: ok\nPROBLEMS: none"
+CHANGES = "DECISION: CHANGES\nREASON: no\nPROBLEMS: 1. Fix it"
+REJECT = "DECISION: REJECT\nREASON: wrong feature\nPROBLEMS: 1. All of it"
+
+
+def as_reply(files):
+    return json.dumps({"files": [{"path": p, "content": c} for p, c in files.items()], "notes": "x"})
+
+
+class Team:
+    """Pretend agents. Each one gives its replies in order, then repeats the last."""
+
+    def __init__(self, **replies):
+        self.replies = {
+            "Security-Guard": replies.get("guard", [ALLOW]),
+            "Planner": replies.get("planner", ["1. Do it"]),
+            "Developer": replies.get("developer", [as_reply(GOOD)]),
+            "Reviewer": replies.get("reviewer", [APPROVE]),
+        }
+        self.calls = []
+
+    def __call__(self, agent, message):
+        self.calls.append((agent, message))
+        count = self.count(agent)
+        return self.replies[agent][min(count, len(self.replies[agent])) - 1]
+
+    def count(self, agent):
+        return sum(name == agent for name, _ in self.calls)
+
+    def build(self, existing=None):
+        return orchestrator.build(self, "Add add", existing or {})
+
+
+def test_approved_change_is_returned():
+    team = Team()
+    assert team.build() == GOOD
+    assert [name for name, _ in team.calls] == [
+        "Security-Guard", "Planner", "Developer", "Security-Guard", "Reviewer",
+    ]
+
+
+def test_blocked_request_never_reaches_the_planner():
+    team = Team(guard=[BLOCK])
+    with pytest.raises(orchestrator.Stopped, match="blocked"):
+        team.build()
+    assert team.count("Planner") == 0
+
+
+def test_blocked_code_is_never_run(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda files: pytest.fail("code was run"))
+    with pytest.raises(orchestrator.Stopped, match="blocked"):
+        Team(guard=[ALLOW, BLOCK]).build()
+
+
+def test_risky_code_is_never_run(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda files: pytest.fail("code was run"))
+    team = Team(developer=[as_reply({**GOOD, SRC: "import os\n"})])
+    with pytest.raises(orchestrator.Stopped, match="import os"):
+        team.build()
+    assert team.count("Developer") == 4
+
+
+def test_failed_test_goes_back_to_the_developer():
+    team = Team(developer=[as_reply(BROKEN), as_reply({SRC: GOOD[SRC]})])
+    assert team.build() == GOOD
+    second_message = [message for name, message in team.calls if name == "Developer"][1]
+    assert "The tests failed" in second_message and "a - b" in second_message
+    assert team.count("Reviewer") == 1
+
+
+def test_stops_after_three_retries():
+    team = Team(reviewer=[CHANGES])
+    with pytest.raises(orchestrator.Stopped, match="after 3 retries"):
+        team.build()
+    assert team.count("Developer") == 4
+
+
+def test_reject_stops_without_a_retry():
+    team = Team(reviewer=[REJECT])
+    with pytest.raises(orchestrator.Stopped, match="rejected"):
+        team.build()
+    assert team.count("Developer") == 1
+
+
+def test_unclear_decision_is_asked_again_then_stops():
+    assert Team(guard=["Looks fine!", ALLOW]).build() == GOOD
+    with pytest.raises(orchestrator.Stopped, match="clear decision"):
+        Team(guard=["Looks fine!"]).build()
+
+
+def test_no_files_stops():
+    with pytest.raises(orchestrator.Stopped, match="no changes"):
+        Team(developer=[as_reply({})]).build()
+
+
+def test_existing_files_are_tested_but_only_changes_are_returned():
+    multiply = {
+        "product/src/multiply.py": "def multiply(a, b):\n    return a * b\n",
+        "product/tests/test_multiply.py": "from multiply import multiply\n\n\ndef test_it():\n    assert multiply(4, 3) == 12\n",
+    }
+    assert Team(developer=[as_reply(multiply)]).build(GOOD) == multiply
+
+
+@pytest.mark.parametrize("path", [
+    "factory/orchestrator.py", ".github/workflows/x.yml", "product/src/../../x.py",
+    "product/src\\x.py", "/product/src/x.py", "C:/product/src/x.py", "product/tests/conftest.py",
+    "product/pytest.ini", "product/src/json.py", "product/src/pytest.py", "product/src/x.py\n",
+])
+def test_paths_that_are_refused(path):
+    with pytest.raises(Problem):
+        checks.parse_files(as_reply({path: "x = 1\n"}))
+
+
+@pytest.mark.parametrize("reply", ["hello", "[]", "{}", '{"files": [{"path": 1}]}', '```json\n{"files": []}\n```'])
+def test_replies_that_are_refused(reply):
+    with pytest.raises(Problem):
+        checks.parse_files(reply)
+
+
+@pytest.mark.parametrize("code", [
+    "import os",
+    "from os import system",
+    "import json.tool, socket",
+    "from . import x",
+    "from dataclasses import sys",
+    "import dataclasses\ndataclasses.sys.exit()",
+    "import json\njson.codecs.open('x')",
+    "import random",
+    "eval('1')",
+    "f = open",
+    "__import__('os')",
+    "().__class__.__bases__",
+    "import pytest as p",
+    "from pytest import mark",
+    "import pytest\npytest.importorskip('os')",
+    "import pytest\nm = pytest.mark\n" "@m.skipif('x')\ndef test_a(): pass",
+    "def test_a(monkeypatch): pass",
+    "pytest_plugins = ['pytester']",
+    "def f(:",
+])
+def test_code_that_is_refused(code):
+    with pytest.raises(Problem):
+        checks.check_safe_to_run({SRC: code})
+
+
+def test_ordinary_code_is_accepted():
+    checks.check_safe_to_run({
+        "product/src/shapes.py": (
+            "import math\nfrom dataclasses import dataclass\n\n\nclass Base:\n    def __init__(self):\n"
+            "        self._sides = 0\n\n\nclass Circle(Base):\n    def __init__(self, r):\n"
+            "        super().__init__()\n        self.r = r\n\n    def area(self):\n        return math.pi * self.r ** 2\n"
+        ),
+        "product/tests/test_shapes.py": (
+            "import pytest\nfrom shapes import Circle\n\n\n"
+            "@pytest.mark.parametrize('r', [1, 2])\n"
+            "def test_area(r):\n    assert Circle(r).area() == pytest.approx(3.14159 * r * r, rel=1e-3)\n"
+        ),
+    })
+
+
+@pytest.mark.parametrize("text", [
+    "ghp_" + "a1B2" * 9,
+    "-----BEGIN " + "PRIVATE KEY-----",
+    "password = " + "'correct-horse-battery'",
+    "-".join(["0a1b2c3d", "0a1b", "0a1b", "0a1b", "0a1b2c3d4e5f"]),
+    "someone" + "@" + "contoso.com",
+])
+def test_secrets_are_refused_without_repeating_them(text):
+    with pytest.raises(Problem) as problem:
+        checks.check_secrets({SRC: f"x = {text!r}\n"})
+    assert text not in str(problem.value)
+
+
+def test_tests_cannot_see_the_callers_settings(monkeypatch):
+    monkeypatch.setenv("FACTORY_SECRET", "hidden")
+    passed, output = checks.run_tests({
+        "product/tests/test_env.py": "import os\n\n\ndef test_env():\n    assert 'FACTORY_SECRET' not in os.environ\n",
+    })
+    assert passed, output
+
+
+def test_a_change_without_tests_fails():
+    assert not checks.run_tests({SRC: GOOD[SRC]})[0]
