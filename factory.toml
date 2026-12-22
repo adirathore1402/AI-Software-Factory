@@ -1,0 +1,3 @@
+# The only folders the factory may read and change. Both start at the top of the repo.
+source = "product/src"
+tests = "product/tests"

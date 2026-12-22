@@ -9,7 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ALLOWED_PATH = re.compile(r"product/(src/[a-z][a-z0-9_]*|tests/test_[a-z0-9_]+)\.py")
+from project import PROJECT
+
 MAX_FILES = 10
 MAX_FILE_SIZE = 50_000
 
@@ -62,9 +63,9 @@ def parse_files(reply):
         content = file.get("content") if isinstance(file, dict) else None
         if not isinstance(path, str) or not isinstance(content, str):
             raise Problem('Every file needs a "path" and "content", both text.')
-        if not ALLOWED_PATH.fullmatch(path):
+        if not PROJECT.allows(path):
             raise Problem(
-                f"{path!r} is not allowed. Use product/src/<name>.py or product/tests/test_<name>.py."
+                f"{path!r} is not allowed. Use {PROJECT.source}/<name>.py or {PROJECT.tests}/test_<name>.py."
             )
         name = Path(path).stem
         if name in sys.stdlib_module_names or name == "pytest":
@@ -86,7 +87,7 @@ def check_secrets(files):
 
 def check_safe_to_run(files):
     """Allow only code that cannot reach files, the network or the system."""
-    own_modules = {Path(path).stem for path in files if path.startswith("product/src/")}
+    own_modules = {Path(path).stem for path in files if path.startswith(f"{PROJECT.source}/")}
     for path, content in files.items():
         try:
             tree = ast.parse(content)
@@ -152,7 +153,7 @@ def run_tests(files):
             target.write_text(content, encoding="utf-8")
 
         env = {
-            "PYTHONPATH": str(Path(folder, "product", "src")),
+            "PYTHONPATH": str(Path(folder, PROJECT.source)),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUTF8": "1",
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
@@ -162,7 +163,9 @@ def run_tests(files):
         }
         if "SYSTEMROOT" in os.environ:
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-        command = ["-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", "product"]
+        # Without this, a change with no tests at all would be a missing folder instead of "no tests ran".
+        Path(folder, PROJECT.tests).mkdir(parents=True, exist_ok=True)
+        command = ["-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", PROJECT.tests]
         image = os.environ.get("TEST_IMAGE")
         if image:
             Path(folder).chmod(0o755)
@@ -189,7 +192,7 @@ def _sealed_container(folder, image):
         "docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--user=65534:65534", "--memory=512m",
         "--cpus=1", "--pids-limit=128", "--tmpfs=/tmp:size=64m",
-        f"--volume={folder}:/work:ro", "--workdir=/work", "--env=PYTHONPATH=/work/product/src",
+        f"--volume={folder}:/work:ro", "--workdir=/work", f"--env=PYTHONPATH=/work/{PROJECT.source}",
         "--env=PYTHONDONTWRITEBYTECODE=1", "--env=PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
         image, "timeout", "--kill-after=5", "60", "python",
     ]

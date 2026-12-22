@@ -5,7 +5,7 @@ python factory/orchestrator.py "what you want built"
 Security-Guard -> Planner -> Developer -> fixed checks -> Security-Guard -> tests -> Reviewer
 
 Failed checks, failed tests and CHANGES go back to the Developer, up to MAX_RETRIES times.
-Files are saved in product/ only after the Reviewer approves them.
+Files are saved in the project's folders only after the Reviewer approves them.
 """
 
 import json
@@ -16,9 +16,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
+from project import PROJECT, ROOT, real_path
 
 MAX_RETRIES = 3
-ROOT = Path(__file__).resolve().parent.parent
 
 
 class Stopped(Exception):
@@ -113,17 +113,18 @@ def show(files):
     return "\n\n".join(f"# {path}\n{content}" for path, content in sorted(files.items()))
 
 
-def read_product():
-    return {
-        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
-        for folder in ("src", "tests")
-        for path in sorted((ROOT / "product" / folder).glob("*.py"))
-    }
+def read_files():
+    paths = [
+        path.relative_to(ROOT).as_posix()
+        for folder in (PROJECT.source, PROJECT.tests)
+        for path in sorted((ROOT / folder).glob("*.py"))
+    ]
+    return {path: real_path(ROOT, path).read_text(encoding="utf-8") for path in paths}
 
 
 def save(files):
     for path, content in files.items():
-        target = ROOT / path
+        target = real_path(ROOT, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8", newline="\n")
         print(f"saved {path}")
@@ -179,7 +180,7 @@ def main():
 
     try:
         with connect() as ask:
-            files = build(ask, sys.argv[1].strip(), read_product())
+            files = build(ask, sys.argv[1].strip(), read_files())
     except Stopped as reason:
         raise SystemExit(f"\nSTOPPED: {reason}") from None
     except (AzureError, OpenAIError) as error:

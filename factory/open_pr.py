@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from checks import check_safe_to_run, check_secrets, parse_files
-from orchestrator import read_product, save
+from orchestrator import read_files, save
 
 
 def run(*command):
@@ -46,7 +46,7 @@ def main():
     if not files:
         raise SystemExit("There are no files to add")
     check_secrets(files)
-    check_safe_to_run({**read_product(), **files})
+    check_safe_to_run({**read_files(), **files})
 
     run("git", "switch", "-c", branch)
     save(files)
