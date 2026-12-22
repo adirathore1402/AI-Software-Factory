@@ -144,16 +144,27 @@ def run_main(monkeypatch, tmp_path):
     return run
 
 
-@pytest.mark.parametrize("own, approved, given", [(True, False, True), (True, True, False), (False, False, False)])
-def test_agent_gets_only_its_own_last_request_for_changes(run_main, own, approved, given):
+OWN_REQUEST, OWN_APPROVAL, OTHER_REQUEST = (True, False), (True, True), (False, False)
+
+
+@pytest.mark.parametrize("comments, given", [
+    ([OWN_REQUEST], True),
+    ([OWN_APPROVAL, OWN_REQUEST], True),
+    ([OWN_REQUEST, OWN_APPROVAL], False),
+    ([OTHER_REQUEST], False),
+    ([], False),
+])
+def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, given):
     asked = []
 
     def ask(agent, message):
         asked.append(message)
         return "DECISION: APPROVE"
 
-    last = review_pr.as_comment(approved, "Handle zero", "abcdef1234")
-    run_main.comments = [{"viewerDidAuthor": own, "body": last}, {"viewerDidAuthor": False, "body": "Thanks"}]
+    run_main.comments = [
+        {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, "Handle zero", "abcdef1234")}
+        for own, approved in comments
+    ] + [{"viewerDidAuthor": False, "body": "Thanks"}]
     run_main(ask)
     assert ("Handle zero" in asked[0]) == given
 
