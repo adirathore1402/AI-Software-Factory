@@ -197,7 +197,7 @@ def test_azure_ids_are_hidden_in_errors():
     )
 
 
-@pytest.mark.parametrize("ending", ["azure.com", "azure.us", "azure.cn", "azurewebsites.net", "windows.net"])
+@pytest.mark.parametrize("ending", ["azure.com", "azure.net", "azure.us", "azure.cn", "azurewebsites.net", "windows.net"])
 def test_azure_addresses_are_hidden_in_errors(ending):
     address = "my-name.services." + ending
     assert orchestrator.hide_azure_details(f"Cannot reach https://{address}/api") == (

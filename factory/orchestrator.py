@@ -129,7 +129,7 @@ def save(files):
         print(f"saved {path}")
 
 
-AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure\.(com|us|cn)|azurewebsites\.net|windows\.net)\b"
+AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure\.[a-z]+|azurewebsites\.net|windows\.net)\b"
 
 
 def hide_azure_details(text):
