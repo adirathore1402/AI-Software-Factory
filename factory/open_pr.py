@@ -18,6 +18,25 @@ def run(*command):
     subprocess.run(command, check=True)
 
 
+def description(number, paths):
+    """Follow the pull request template, and say only what this factory run has checked."""
+    listed = "\n".join(f"- `{path}`" for path in sorted(paths))
+    return f"""## What and why
+
+Closes #{number}. Built by the factory from that issue, which says what is needed and why.
+
+{listed}
+
+## How it was tested
+
+The factory ran the tests in a sealed container and they passed.
+
+## Checks
+
+- [x] The factory looked for secrets in these files and found none
+"""
+
+
 def main():
     number = int(os.environ["ISSUE_NUMBER"])
     title = " ".join(os.environ["ISSUE_TITLE"].split())
@@ -35,11 +54,7 @@ def main():
     run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}")
     run("git", "push", "origin", branch)
 
-    listed = "\n".join(f"- `{path}`" for path in sorted(files))
-    body = (
-        f"Closes #{number}\n\nBuilt by the factory.\n\n{listed}\n\n"
-        "The tests passed in a sealed container, and the Security-Guard and Reviewer approved it."
-    )
+    body = description(number, files)
     run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body)
 
 
