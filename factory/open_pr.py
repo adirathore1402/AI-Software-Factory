@@ -12,10 +12,11 @@ from pathlib import Path
 
 from checks import check_safe_to_run, check_secrets, parse_files
 from orchestrator import read_files, save
+from project import ROOT
 
 
 def run(*command):
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, cwd=ROOT)
 
 
 def description(number, paths):

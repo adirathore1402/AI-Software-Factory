@@ -1,12 +1,15 @@
 """The project the factory works on, as described in its factory.toml."""
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 FACTORY = Path(__file__).resolve().parent
-ROOT = FACTORY.parent
+
+# The project can be another repo than the one the factory is in. Without PROJECT_DIR it is the same one.
+ROOT = Path(os.environ.get("PROJECT_DIR") or FACTORY.parent).resolve()
 
 # Names cannot start with a dot, so ".." and ".github" are refused.
 FOLDER = re.compile(r"[A-Za-z0-9_][\w-]*(/[A-Za-z0-9_][\w-]*)*", re.ASCII)
