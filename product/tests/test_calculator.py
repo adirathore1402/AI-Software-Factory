@@ -1,6 +1,8 @@
+from decimal import Decimal
+
 import pytest
 
-from calculator import add, divide, multiply, subtract
+from calculator import add, divide, multiply, percent_of, subtract
 
 
 def test_add():
@@ -43,3 +45,27 @@ def test_multiply_edge_cases():
 def test_multiply_invalid_operands_raise_type_error(operands):
     with pytest.raises(TypeError, match="multiplication operands must be numbers"):
         multiply(*operands)
+
+
+def test_percent_of_example():
+    assert percent_of(25, 200) == 50
+
+
+def test_percent_of_zero_values():
+    assert percent_of(0, 200) == 0
+    assert percent_of(25, 0) == 0
+
+
+def test_percent_of_negative_values():
+    assert percent_of(-25, 200) == -50
+    assert percent_of(25, -200) == -50
+
+
+def test_percent_of_decimals():
+    assert percent_of(12.5, 80) == 10.0
+
+
+def test_percent_of_decimal_values():
+    assert percent_of(25, Decimal("200")) == Decimal("50")
+    assert percent_of(Decimal("12.5"), 80) == Decimal("10.0")
+    assert percent_of(Decimal("12.5"), Decimal("80")) == Decimal("10.0")
