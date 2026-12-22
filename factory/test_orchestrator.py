@@ -228,7 +228,8 @@ def response(*items):
         }
         for phase, text in items
     ]
-    return Response.model_validate({
+    # Built the way the client does it, which lets through phases it does not know yet.
+    return Response.construct(**{
         "id": "r", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": False,
         "tool_choice": "auto", "tools": [], "output": [{"type": "reasoning", "id": "t", "summary": []}, *messages],
     })
@@ -239,6 +240,7 @@ def response(*items):
     ([(None, "Done")], "Done"),
     ([("commentary", "I will look first."), ("commentary", "Now I write."), ("final_answer", "Done")], "Done"),
     ([("commentary", "DECISION: APPROVE")], ""),
+    ([("analysis", "DECISION: APPROVE"), ("final_answer", "DECISION: CHANGES")], "DECISION: CHANGES"),
     ([], ""),
 ])
 def test_only_the_final_answer_is_used(items, expected):

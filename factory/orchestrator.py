@@ -148,7 +148,7 @@ def final_answer(response):
     return "".join(
         part.text
         for item in response.output
-        if item.type == "message" and item.phase != "commentary"
+        if item.type == "message" and item.phase in (None, "final_answer")
         for part in item.content
         if part.type == "output_text"
     ).strip()
