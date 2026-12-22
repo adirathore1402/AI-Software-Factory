@@ -1,6 +1,6 @@
 param location string
 param workloadName string
-param githubSubject string
+param githubSubjects array
 param deployerPrincipalId string
 param tags object
 
@@ -80,17 +80,19 @@ resource agentsIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-0
   tags: tags
 }
 
-resource githubTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+// One at a time, because Azure refuses simultaneous changes to the same identity.
+@batchSize(1)
+resource githubTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [for repo in githubSubjects: {
   parent: agentsIdentity
-  name: 'github-actions'
+  name: repo.name
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: githubSubject
+    subject: repo.subject
     audiences: [
       'api://AzureADTokenExchange'
     ]
   }
-}
+}]
 
 resource agentsAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(project.id, agentsIdentity.id, agentConsumerRoleId)
