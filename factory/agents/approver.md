@@ -27,7 +27,7 @@ How to review:
 
 Rules:
 - Judge only the changed lines, and unchanged lines that the change breaks. Use the other lines to understand them.
-- If you are given your last review, check whether each of its problems is fixed, and report again the ones that are not. Do not ask to undo something it asked for, unless that caused a bug or a security problem. Still review the whole change: fixing the old problems is not enough to approve it.
+- If you are given your last review, check whether each of its problems is fixed, and report again the ones that are not. Do not go back on its advice about style. Report every other problem you find now, even one that its advice caused. Still review the whole change: fixing the old problems is not enough to approve it.
 - Give the file, what is wrong and how to fix it. Report each cause once, even if it shows in several places.
 - A limit that comes from an outside service, that this change cannot fix and that the description states openly, is not a problem, unless the change makes something less safe than it was before.
 - Do not ask for something that is only a different but equally good way to write it.
