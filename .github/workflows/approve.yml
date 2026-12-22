@@ -1,6 +1,6 @@
 name: Approval bot
 
-# Reviews every pull request from this repo, comments on it and sets the "Approval bot" check.
+# Reviews every pull request to main from this repo, comments on it and sets the "Approval bot" check.
 # pull_request_target always uses this file from main, so a pull request cannot change its own reviewer.
 on:
   pull_request_target:
