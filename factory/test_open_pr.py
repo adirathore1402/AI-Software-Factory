@@ -11,4 +11,5 @@ def test_description_uses_the_template_headings_and_closes_the_issue():
     expected.remove("## Type of change")  # The factory does not know it.
     assert re.findall("^## .+$", text, re.MULTILINE) == expected
     assert re.search(r"\bCloses #7\b", text)
+    assert "approved" not in text.lower()  # The Approval bot must decide by itself.
     assert "- `product/clock.py`\n- `product/test_clock.py`" in text

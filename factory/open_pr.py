@@ -33,7 +33,6 @@ The factory ran the tests in a sealed container and they passed.
 
 ## Checks
 
-- [x] This pull request makes one change, the one in the issue
 - [x] The factory looked for secrets in these files and found none
 """
 
