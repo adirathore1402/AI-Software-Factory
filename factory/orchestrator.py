@@ -114,11 +114,12 @@ def show(files):
 
 
 def read_files():
-    return {
-        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+    paths = [
+        path.relative_to(ROOT).as_posix()
         for folder in (PROJECT.source, PROJECT.tests)
         for path in sorted((ROOT / folder).glob("*.py"))
-    }
+    ]
+    return {path: real_path(ROOT, path).read_text(encoding="utf-8") for path in paths}
 
 
 def save(files):

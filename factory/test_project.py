@@ -83,6 +83,16 @@ def test_nothing_is_saved_through_a_link(other_project, factory_folder, tmp_path
     assert (factory_folder / "checks.py").read_text(encoding="utf-8") == "SAFE = True\n"
 
 
+def test_nothing_is_read_through_a_link(other_project, tmp_path):
+    private = tmp_path / "private.txt"
+    private.write_text("not for the agents", encoding="utf-8")
+    source = tmp_path / other_project.source
+    source.mkdir(parents=True)
+    link(source / "notes.py", private)
+    with pytest.raises(ValueError, match="link"):
+        orchestrator.read_files()
+
+
 def test_the_factory_works_in_the_projects_own_folders(other_project):
     files = {
         "app/my-code/prices.py": "def double(price):\n    return price * 2\n",
