@@ -197,9 +197,9 @@ def test_azure_ids_are_hidden_in_errors():
     )
 
 
-@pytest.mark.parametrize("ending", ["com", "us", "cn"])
+@pytest.mark.parametrize("ending", ["azure.com", "azure.us", "azure.cn", "azurewebsites.net", "windows.net"])
 def test_azure_addresses_are_hidden_in_errors(ending):
-    address = "my-foundry.services.ai.azure." + ending
+    address = "my-name.services." + ending
     assert orchestrator.hide_ids(f"Cannot reach https://{address}/api") == (
         "Cannot reach https://[address hidden]/api"
     )
@@ -229,13 +229,21 @@ def test_connect_asks_the_chosen_agent(foundry):
 
 
 @pytest.mark.parametrize("error", [AzureError, OpenAIError])
-def test_connect_hides_ids_and_signs_out_after_an_error(foundry, error):
+def test_connect_signs_out_and_passes_errors_on(foundry, error):
+    foundry.client.responses.create.side_effect = error("refused")
+    with pytest.raises(error), orchestrator.connect() as ask:
+        ask("Developer", "Add add")
+    foundry.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [AzureError, OpenAIError])
+def test_the_factory_hides_ids_in_azure_errors(foundry, monkeypatch, error):
     account_id = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
     foundry.client.responses.create.side_effect = error(f"{account_id} was refused")
-    with pytest.raises(SystemExit) as stopped, orchestrator.connect() as ask:
-        ask("Developer", "Add add")
+    monkeypatch.setattr("sys.argv", ["orchestrator.py", "Add add"])
+    with pytest.raises(SystemExit) as stopped:
+        orchestrator.main()
     assert str(stopped.value) == "\nAZURE ERROR: [id hidden] was refused"
-    foundry.__exit__.assert_called_once()
 
 
 def test_tests_cannot_see_the_callers_settings(monkeypatch):
