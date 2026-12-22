@@ -17,8 +17,9 @@ def status(state="success", login=merge_pr.BOT_LOGIN):
     return {"context": "Approval bot", "state": state, "creator": {"login": login}}
 
 
-def check(status="completed", conclusion="success"):
-    return {"name": "test", "app": {"slug": "github-actions"}, "status": status, "conclusion": conclusion}
+def check(status="completed", conclusion="success", number=1):
+    return {"id": number, "name": "test", "app": {"slug": "github-actions"},
+            "status": status, "conclusion": conclusion}
 
 
 @pytest.mark.parametrize("expected, changes", [
@@ -36,11 +37,12 @@ def check(status="completed", conclusion="success"):
     ("stop", {"statuses": [status("failure"), status("success")]}),
     ("stop", {"statuses": [status("error")]}),
     ("stop", {"statuses": [status(login="someone")]}),
-    ("stop", {"checks": [check(), check(conclusion="failure")]}),
+    ("merge", {"checks": [check(number=2), check(conclusion="failure")]}),
+    ("stop", {"checks": [check(), check(conclusion="failure", number=2)]}),
     ("wait", {"statuses": []}),
     ("wait", {"statuses": [status("pending"), status("success")]}),
     ("wait", {"checks": []}),
-    ("wait", {"checks": [check(), check("in_progress", None)]}),
+    ("wait", {"checks": [check(), check("in_progress", None, number=2)]}),
 ])
 def test_merges_only_when_everyone_approved(expected, changes):
     facts = {"pr": pull(), "reviews": [review()], "statuses": [status()], "checks": [check()], **changes}

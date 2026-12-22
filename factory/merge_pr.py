@@ -39,13 +39,15 @@ def decide(pr, reviews, statuses, checks):
     if bot and bot["state"] in ("failure", "error"):
         return "stop", "The Approval bot did not approve"
 
+    # Only the newest run counts, so tests that failed can be run again.
     tests = [c for c in checks if c["name"] == "test" and c["app"]["slug"] == "github-actions"]
-    if any(c["status"] == "completed" and c["conclusion"] != "success" for c in tests):
+    newest = max(tests, key=lambda c: c["id"], default=None)
+    if newest and newest["status"] == "completed" and newest["conclusion"] != "success":
         return "stop", "The tests did not pass"
 
     if not bot or bot["state"] != "success":
         return "wait", "Waiting for the Approval bot"
-    if not tests or any(c["status"] != "completed" for c in tests):
+    if not newest or newest["status"] != "completed":
         return "wait", "Waiting for the tests"
     return "merge", "The owner, the Approval bot and the tests approved"
 
