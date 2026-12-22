@@ -93,6 +93,25 @@ def test_nothing_is_read_through_a_link(other_project, tmp_path):
         orchestrator.read_files()
 
 
+def test_the_agents_are_told_the_projects_folders(other_project):
+    messages = []
+
+    def ask(agent, message):
+        messages.append((agent, message))
+        return {
+            "Security-Guard": "DECISION: ALLOW",
+            "Planner": "1. Do it",
+            "Developer": '{"files": [{"path": "app/my-code/prices.py", "content": "PRICE = 1\\n"}], "notes": "x"}',
+        }[agent]
+
+    with pytest.raises(orchestrator.Stopped, match="no tests ran"):
+        orchestrator.build(ask, "Add a price", {})
+
+    told = [(agent, message.partition("\n")[0]) for agent, message in messages if agent != "Planner"]
+    folders = "Project folders: code in app/my-code/, tests in checks/"
+    assert told == [("Security-Guard", folders)] + [("Developer", folders), ("Security-Guard", folders)] * 4
+
+
 def test_the_factory_works_in_the_projects_own_folders(other_project):
     files = {
         "app/my-code/prices.py": "def double(price):\n    return price * 2\n",
