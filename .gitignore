@@ -1,0 +1,17 @@
+# Secrets and local settings
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.publishsettings
+.azure/
+*.local.bicepparam
+
+# Compiled Bicep
+infra/*.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
