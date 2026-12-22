@@ -104,7 +104,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
           python factory/open_pr.py "$RUNNER_TEMP/result.json"
-          gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER" # GitHub does not start it for PRs opened by a workflow.
+          # GitHub does not start these for pull requests opened by a workflow.
+          gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
+          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
+          gh workflow run approve.yml --ref main -f pr="$number"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
 
   stopped:
