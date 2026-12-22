@@ -33,3 +33,14 @@ def divide(a, b):
     if b == 0:
         raise ZeroDivisionError("cannot divide by zero")
     return a / b
+
+
+def percent_of(percent, total):
+    """Return percent of total."""
+    if isinstance(percent, Decimal) or isinstance(total, Decimal):
+        if isinstance(percent, float):
+            percent = Decimal(str(percent))
+        if isinstance(total, float):
+            total = Decimal(str(total))
+        return (percent / Decimal(100)) * total
+    return (percent / 100) * total
