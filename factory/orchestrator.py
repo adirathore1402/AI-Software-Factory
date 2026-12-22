@@ -27,7 +27,7 @@ class Stopped(Exception):
 
 def build(ask, request, existing):
     """Return the approved files. `ask(agent, message)` returns an agent's reply."""
-    guard(ask, f"Request: {request}")
+    guard(ask, f"{folders()}\n\nRequest: {request}")
     plan = ask_for_plan(ask, request)
 
     current, problems = dict(existing), ""
@@ -56,7 +56,7 @@ def build(ask, request, existing):
             review += f"Files before the change:\n{show(existing)}\n\n"
         review += f"Code change:\n{show(changes)}"
 
-        guard(ask, review)
+        guard(ask, f"{folders()}\n\n{review}")
 
         passed, output = run_tests(current)
         print(f"\n=== Tests ===\n{output}")
@@ -100,8 +100,12 @@ def ask_for_plan(ask, request):
     raise Stopped("The Planner did not give a numbered plan")
 
 
+def folders():
+    return f"Project folders: code in {PROJECT.source}/, tests in {PROJECT.tests}/"
+
+
 def developer_message(request, plan, current, problems):
-    parts = [f"Request: {request}", f"Plan:\n{plan}"]
+    parts = [folders(), f"Request: {request}", f"Plan:\n{plan}"]
     if current:
         parts.append(f"Current files:\n{show(current)}")
     if problems:

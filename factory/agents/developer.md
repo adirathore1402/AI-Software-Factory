@@ -15,8 +15,8 @@ You may be given:
 
 The project:
 - Python 3.13, using only the standard library. Tests use pytest.
-- Code goes in product/src/ and tests go in product/tests/. Never touch any other folder.
-- Tests import modules by name, for example "from calculator import add".
+- The first line of the message names the project folders: one for code and one for tests. Put files directly in those two folders. Never touch any other folder.
+- Tests import modules by name, for example "from example import add".
 
 Rules:
 - Do everything the request asks for, and nothing extra.
@@ -29,6 +29,6 @@ Rules:
 - If you cannot do the work within these rules, return no files and explain why in the notes.
 
 Reply with only one JSON object, with no other text and no code fences:
-{"files": [{"path": "product/src/example.py", "content": "the complete file"}], "notes": "one or two short sentences"}
+{"files": [{"path": "<code folder>/example.py", "content": "the complete file"}], "notes": "one or two short sentences"}
 
 Include only files you add or change, and always give the complete content of each one.
