@@ -62,12 +62,15 @@ def test_merges_only_when_nothing_is_unresolved(expected, changes):
 def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
     fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]],
-                           merges=[], paths=[], files=[{"filename": "README.md"}], started=[])
+                           merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0)
 
     def run(command, **options):
         if command[1] == "workflow":
+            if fake.failures:
+                fake.failures -= 1
+                return SimpleNamespace(returncode=1)
             fake.started.append(command[3])
-            return None
+            return SimpleNamespace(returncode=0)
         path = command[2]
         fake.paths.append(path)
         if path == "graphql":
@@ -141,6 +144,19 @@ def test_on_github_starts_only_the_needed_releases(github, monkeypatch, files, s
     merge_pr.main()
     assert github.merges
     assert github.started == started
+
+
+def test_tries_again_when_a_release_does_not_start(github):
+    github.failures = 1
+    merge_pr.start_releases(["release.yml"])
+    assert github.started == ["release.yml"]
+
+
+def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(github):
+    github.failures = 4
+    with pytest.raises(SystemExit, match="by hand: gh workflow run release.yml --ref main$"):
+        merge_pr.start_releases(["release.yml", "release-agents.yml"])
+    assert github.started == ["release-agents.yml"]
 
 
 def test_on_a_pc_starts_no_releases(github):

@@ -100,6 +100,23 @@ def changed_paths(number):
     return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
 
 
+def start_releases(names):
+    """Try each release a few times. One that fails does not stop the others."""
+    failed = []
+    for name in names:
+        for wait in (5, 20, 60, None):
+            if subprocess.run(["gh", "workflow", "run", name, "--ref", "main"]).returncode == 0:
+                print(f"Started {name}")
+                break
+            if wait:
+                time.sleep(wait)
+        else:
+            failed.append(name)
+    if failed:
+        commands = ", ".join(f"gh workflow run {name} --ref main" for name in failed)
+        raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
+
+
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
@@ -134,9 +151,7 @@ def main():
     )
     print(f"Merged #{number}")
     if on_github:
-        for name in needed_releases(paths):
-            subprocess.run(["gh", "workflow", "run", name, "--ref", "main"], check=True)
-            print(f"Started {name}")
+        start_releases(needed_releases(paths))
 
 
 if __name__ == "__main__":
