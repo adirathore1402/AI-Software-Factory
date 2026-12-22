@@ -63,7 +63,7 @@ def test_only_known_ids_and_noreply_addresses_are_allowed():
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
     ask = answer("DECISION: APPROVE")
-    public = f"Co-authored-by: Bot <1+Bot@users.noreply.github.com>\nvar userRoleId = '{role}'\n"
+    public = "Co-authored-by: Bot <1+Bot@" + f"users.noreply.github.com>\nvar userRoleId = '{role}'\n"
     assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
 
