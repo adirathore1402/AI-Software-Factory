@@ -62,9 +62,13 @@ def test_merges_only_when_nothing_is_unresolved(expected, changes):
 def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
     fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]],
-                           merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0)
+                           merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0,
+                           body=None, issues=[], issue_result=0)
 
     def run(command, **options):
+        if command[1] == "issue":
+            fake.issues.append((command[2], command[3]))
+            return SimpleNamespace(returncode=fake.issue_result)
         if command[1] == "workflow":
             if fake.failures:
                 fake.failures -= 1
@@ -88,7 +92,7 @@ def github(monkeypatch):
         elif "/files" in path:
             answer = [fake.files]
         else:
-            answer = pull(title="Title", body=None)
+            answer = pull(title="Title", body=fake.body)
         return SimpleNamespace(stdout=json.dumps(answer))
 
     monkeypatch.setattr(merge_pr.subprocess, "run", run)
@@ -144,6 +148,29 @@ def test_on_github_starts_only_the_needed_releases(github, monkeypatch, files, s
     merge_pr.main()
     assert github.merges
     assert github.started == started
+
+
+@pytest.mark.parametrize("body, closed", [
+    ("Closes #32. Also closes #4, and closes #32 again", ["32", "4"]),
+    ("See #32", []),
+    ("<!-- add Closes #5 -->", []),
+    (None, []),
+])
+def test_on_github_closes_the_named_issues(github, monkeypatch, body, closed):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.body = body
+    merge_pr.main()
+    assert [number for action, number in github.issues if action == "close"] == closed
+
+
+def test_an_issue_that_cannot_be_closed_does_not_stop_the_release(github, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.body = "Closes #32"
+    github.issue_result = 1
+    github.files = [{"filename": "product/app.py"}]
+    merge_pr.main()
+    assert "Could not close issue #32" in capsys.readouterr().out
+    assert github.started == ["release.yml"]
 
 
 def test_tries_again_when_a_release_does_not_start(github):
