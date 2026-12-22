@@ -1,7 +1,9 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import merge_pr
 
@@ -59,10 +61,16 @@ def test_merges_only_when_nothing_is_unresolved(expected, changes):
 @pytest.fixture
 def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
-    fake = SimpleNamespace(threads=[],     more_threads=False, statuses=[[status()], [status()]],
-                               merges=[], paths=[])
+    fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]],
+                           merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0)
 
     def run(command, **options):
+        if command[1] == "workflow":
+            if fake.failures:
+                fake.failures -= 1
+                return SimpleNamespace(returncode=1)
+            fake.started.append(command[3])
+            return SimpleNamespace(returncode=0)
         path = command[2]
         fake.paths.append(path)
         if path == "graphql":
@@ -77,6 +85,8 @@ def github(monkeypatch):
             answer = [fake.statuses.pop(0)]
         elif "/check-runs" in path:
             answer = [{"check_runs": [check()]}]
+        elif "/files" in path:
+            answer = [fake.files]
         else:
             answer = pull(title="Title", body=None)
         return SimpleNamespace(stdout=json.dumps(answer))
@@ -86,6 +96,7 @@ def github(monkeypatch):
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
     monkeypatch.setenv("GH_REPO", "owner/repo")
     monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     return fake
 
 
@@ -119,6 +130,60 @@ def test_check_only_reports(github, monkeypatch, capsys):
     merge_pr.main()
     assert capsys.readouterr().out.startswith("merge:")
     assert not github.merges
+
+
+@pytest.mark.parametrize("files, started", [
+    ([{"filename": "README.md"}], []),
+    ([{"filename": "product/app.py"}], ["release.yml"]),
+    ([{"filename": "docs/app.py", "previous_filename": "product/app.py"}], ["release.yml"]),
+    ([{"filename": "product/app.py"}, {"filename": "factory/agents/planner.md"}], ["release.yml", "release-agents.yml"]),
+])
+def test_on_github_starts_only_the_needed_releases(github, monkeypatch, files, started):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.files = files
+    merge_pr.main()
+    assert github.merges
+    assert github.started == started
+
+
+def test_tries_again_when_a_release_does_not_start(github):
+    github.failures = 1
+    merge_pr.start_releases(["release.yml"])
+    assert github.started == ["release.yml"]
+
+
+def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(github):
+    github.failures = 4
+    with pytest.raises(SystemExit, match="by hand: gh workflow run release.yml --ref main$"):
+        merge_pr.start_releases(["release.yml", "release-agents.yml"])
+    assert github.started == ["release-agents.yml"]
+
+
+def test_on_a_pc_starts_no_releases(github):
+    github.files = [{"filename": "product/app.py"}]
+    merge_pr.main()
+    assert github.merges
+    assert not github.started
+
+
+@pytest.mark.parametrize("on_github", [True, False])
+def test_workflow_changes_are_merged_only_on_a_pc(github, monkeypatch, on_github):
+    github.files = [{"filename": ".github/workflows/build.yml"}]
+    if on_github:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        with pytest.raises(SystemExit, match="changes to workflows"):
+            merge_pr.main()
+    else:
+        merge_pr.main()
+    assert bool(github.merges) != on_github
+
+
+@pytest.mark.parametrize("name", merge_pr.RELEASES)
+def test_releases_start_for_the_same_files_as_their_workflows(name):
+    workflow = Path(__file__).parents[1] / ".github" / "workflows" / name
+    # YAML reads the word "on" as True.
+    listed = yaml.safe_load(workflow.read_text(encoding="utf-8"))[True]["push"]["paths"]
+    assert listed == [path + "**" if path.endswith("/") else path for path in merge_pr.RELEASES[name]]
 
 
 @pytest.mark.parametrize("changes", [{"threads": [thread(False)]}, {"more_threads": True}])

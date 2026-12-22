@@ -1,6 +1,8 @@
 name: Approval bot
 
 # Reviews every pull request to main from this repo, comments on it and sets the "Approval bot" check.
+# Once approved, merges it if the tests pass and no comment is unresolved.
+# GitHub cannot start this when a comment is resolved. Start it by hand with the pull request number then.
 # pull_request_target always uses this file from main, so a pull request cannot change its own reviewer.
 on:
   pull_request_target:
@@ -13,10 +15,6 @@ on:
         type: number
 
 permissions: {}
-
-concurrency:
-  group: approval-${{ inputs.pr || github.event.pull_request.number }}
-  cancel-in-progress: true
 
 env:
   GH_REPO: ${{ github.repository }}
@@ -32,6 +30,11 @@ jobs:
       github.event.pull_request.head.repo.id == github.repository_id)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: approval-${{ inputs.pr || github.event.pull_request.number }}
+      cancel-in-progress: true
+    outputs:
+      state: ${{ steps.review.outputs.state }}
     environment: factory
     permissions:
       contents: read
@@ -98,3 +101,29 @@ jobs:
         run: |
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
             -f state=error -f description="The review did not finish, see the log" -f target_url="$RUN_URL"
+
+  merge:
+    needs: review
+    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    # The script waits up to 15 minutes for the tests.
+    timeout-minutes: 20
+    # Never cancelled, so a merge is always followed by its releases.
+    concurrency:
+      group: merge-${{ inputs.pr || github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Merge and start the needed releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 factory/merge_pr.py
