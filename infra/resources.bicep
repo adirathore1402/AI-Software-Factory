@@ -34,6 +34,7 @@ resource webApp 'Microsoft.Web/sites@2024-04-01' = {
     httpsOnly: true
     siteConfig: {
       linuxFxVersion: 'PYTHON|3.13'
+      appCommandLine: 'gunicorn --bind=0.0.0.0:8000 --pythonpath=src app:app'
       alwaysOn: false
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
