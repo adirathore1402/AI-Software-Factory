@@ -59,10 +59,12 @@ def test_merges_only_when_nothing_is_unresolved(expected, changes):
 @pytest.fixture
 def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
-    fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]], merges=[])
+    fake = SimpleNamespace(threads=[],     more_threads=False, statuses=[[status()], [status()]],
+                               merges=[], paths=[])
 
     def run(command, **options):
         path = command[2]
+        fake.paths.append(path)
         if path == "graphql":
             answer = {"data": {"repository": {"pullRequest": {
                 "latestOpinionatedReviews": {"nodes": [], "pageInfo": {"hasNextPage": False}},
@@ -93,6 +95,11 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     [command] = github.merges
     assert "merge_method=squash" in command
     assert "sha=new" in command
+
+
+def test_reads_comments_right_before_merging(github):
+    merge_pr.main()
+    assert github.paths[-2:] == ["graphql", "repos/owner/repo/pulls/7/merge"]
 
 
 def test_check_only_reports(github, monkeypatch, capsys):

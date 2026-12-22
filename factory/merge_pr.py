@@ -88,12 +88,12 @@ def main():
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
-        action, reason = decide(
-            pr,
-            *comments(number),
-            api_list(f"commits/{sha}/statuses?per_page=100"),
-            api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs"),
-        )
+        statuses = api_list(f"commits/{sha}/statuses?per_page=100")
+        checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+        # Read last, because GitHub's merge request cannot refuse a comment added after this.
+        # Only the branch rule "Require conversation resolution" closes that last moment.
+        reviews, threads = comments(number)
+        action, reason = decide(pr, reviews, threads, statuses, checks)
         print(f"{action}: {reason}", flush=True)
         if only_check:
             return
