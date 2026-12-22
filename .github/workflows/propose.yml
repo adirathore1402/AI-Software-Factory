@@ -36,4 +36,5 @@ jobs:
         run: |
           gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
           # GitHub does not start the tests for pull requests opened by a workflow.
+          # build.yml can only read the code. It uses no secrets and has no Azure login.
           gh workflow run build.yml --ref "$BRANCH"
