@@ -1,0 +1,115 @@
+"""Merge a pull request once the Approval bot and the tests pass and every comment is resolved.
+
+python factory/merge_pr.py          merge, waiting for checks that are still running
+python factory/merge_pr.py --check  only say what would happen
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+BOT_LOGIN = "github-actions[bot]"
+WAIT_MINUTES = 15
+
+
+def decide(pr, reviews, threads, statuses, checks):
+    """Return ("merge", "wait" or "stop", reason)."""
+    if pr["state"] != "open" or pr["draft"]:
+        return "stop", "The pull request is closed or a draft"
+    if pr["base"]["ref"] != "main":
+        return "stop", "The pull request does not go to main"
+    if not pr["head"]["repo"] or pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
+        return "stop", "The pull request comes from another copy of the repo"
+
+    if any(review["state"] == "CHANGES_REQUESTED" for review in reviews):
+        return "stop", "Someone asked for changes and has not approved since"
+    unresolved = sum(not thread["isResolved"] for thread in threads)
+    if unresolved:
+        return "stop", f"Unresolved comments: {unresolved}"
+
+    # GitHub lists the newest status first.
+    bot = next((s for s in statuses if s["context"] == "Approval bot"), None)
+    if bot and bot["creator"]["login"] != BOT_LOGIN:
+        return "stop", "The Approval bot check was set by someone else"
+    if bot and bot["state"] in ("failure", "error"):
+        return "stop", "The Approval bot's comments are not resolved"
+
+    # Only the newest run counts, so tests that failed can be run again.
+    tests = [c for c in checks if c["name"] == "test" and c["app"]["slug"] == "github-actions"]
+    newest = max(tests, key=lambda c: c["id"], default=None)
+    if newest and newest["status"] == "completed" and newest["conclusion"] != "success":
+        return "stop", "The tests did not pass"
+
+    if not bot or bot["state"] != "success":
+        return "wait", "Waiting for the Approval bot"
+    if not newest or newest["status"] != "completed":
+        return "wait", "Waiting for the tests"
+    return "merge", "The Approval bot approved, the tests passed and no comment is unresolved"
+
+
+def api(path, *options):
+    command = ["gh", "api", f"repos/{os.environ['GH_REPO']}/{path}", *options]
+    done = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+    return json.loads(done.stdout)
+
+
+def api_list(path, key=None):
+    pages = api(path, "--paginate", "--slurp")
+    return [item for page in pages for item in (page[key] if key else page)]
+
+
+def comments(number):
+    """Return each reviewer's latest decision and every conversation on the changed lines."""
+    query = """query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        latestOpinionatedReviews(first: 100) { nodes { state } pageInfo { hasNextPage } }
+        reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
+      } }
+    }"""
+    owner, name = os.environ["GH_REPO"].split("/")
+    done = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
+         "-F", f"number={number}"],
+        check=True, capture_output=True, encoding="utf-8",
+    )
+    found = json.loads(done.stdout)["data"]["repository"]["pullRequest"]
+    parts = found["latestOpinionatedReviews"], found["reviewThreads"]
+    if any(part["pageInfo"]["hasNextPage"] for part in parts):
+        raise SystemExit("::error::Not merged. There are too many comments to check")
+    return tuple(part["nodes"] for part in parts)
+
+
+def main():
+    number = int(os.environ["PR_NUMBER"])
+    only_check = "--check" in sys.argv
+    deadline = time.monotonic() + WAIT_MINUTES * 60
+    while True:
+        pr = api(f"pulls/{number}")
+        sha = pr["head"]["sha"]
+        action, reason = decide(
+            pr,
+            *comments(number),
+            api_list(f"commits/{sha}/statuses?per_page=100"),
+            api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs"),
+        )
+        print(f"{action}: {reason}", flush=True)
+        if only_check:
+            return
+        if action == "stop" or time.monotonic() > deadline:
+            raise SystemExit(f"::error::Not merged. {reason}")
+        if action == "merge":
+            break
+        time.sleep(15)
+
+    # GitHub refuses this if a new commit arrived after the check above.
+    api(
+        f"pulls/{number}/merge", "-X", "PUT", "-f", "merge_method=squash", "-f", f"sha={sha}",
+        "-f", f"commit_title={pr['title']} (#{number})", "-f", f"commit_message={pr['body'] or ''}",
+    )
+    print(f"Merged #{number}")
+
+
+if __name__ == "__main__":
+    main()
