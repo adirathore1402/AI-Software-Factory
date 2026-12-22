@@ -1,6 +1,7 @@
 param location string
 param workloadName string
 param githubSubject string
+param deployerPrincipalId string
 param tags object
 
 // Built-in "Foundry User" role: can use and update agents, cannot grant access to others.
@@ -97,6 +98,17 @@ resource agentsAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', agentConsumerRoleId)
     principalId: agentsIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Lets the release pipeline update the agents.
+resource deployerAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(project.id, deployerPrincipalId, foundryUserRoleId)
+  scope: project
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', foundryUserRoleId)
+    principalId: deployerPrincipalId
     principalType: 'ServicePrincipal'
   }
 }

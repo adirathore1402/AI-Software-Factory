@@ -124,4 +124,5 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
 }
 
 output webAppName string = webApp.name
+output deployerPrincipalId string = deployIdentity.properties.principalId
 output webAppUrl string = 'https://${webApp.properties.defaultHostName}'
