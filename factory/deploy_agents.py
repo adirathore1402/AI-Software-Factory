@@ -15,7 +15,7 @@ from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.identity import AzureCliCredential
 from dotenv import load_dotenv
 
-from orchestrator import hide_ids
+from orchestrator import hide_azure_details
 
 FACTORY = Path(__file__).resolve().parent
 SETTINGS = {"name", "model", "reasoning", "tools"}
@@ -90,7 +90,7 @@ def run():
     try:
         main()
     except AzureError as error:
-        raise SystemExit(f"AZURE ERROR: {hide_ids(str(error))}") from None
+        raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
 
 
 if __name__ == "__main__":

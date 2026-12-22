@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
@@ -128,21 +129,23 @@ def save(files):
         print(f"saved {path}")
 
 
-def hide_ids(text):
-    """Azure errors can contain account IDs, and GitHub logs may be public."""
+AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure[\w-]*\.[a-z]+|windows\.net)\b"
+
+
+def hide_azure_details(text):
+    """Azure errors can contain account IDs and addresses, and GitHub logs may be public."""
+    text = re.sub(AZURE_ADDRESS, "[address hidden]", text)
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
 
 
-def main():
+@contextmanager
+def connect():
+    """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
-    from azure.core.exceptions import AzureError
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
-    from openai import BadRequestError, OpenAIError
+    from openai import BadRequestError
 
-    if len(sys.argv) != 2 or not sys.argv[1].strip():
-        raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
-    sys.stdout.reconfigure(errors="replace")
     load_dotenv(ROOT / ".env")
 
     with AzureCliCredential() as credential, AIProjectClient(
@@ -163,12 +166,24 @@ def main():
             print(reply, flush=True)
             return reply
 
-        try:
+        yield ask
+
+
+def main():
+    from azure.core.exceptions import AzureError
+    from openai import OpenAIError
+
+    if len(sys.argv) != 2 or not sys.argv[1].strip():
+        raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
+    sys.stdout.reconfigure(errors="replace")
+
+    try:
+        with connect() as ask:
             files = build(ask, sys.argv[1].strip(), read_product())
-        except Stopped as reason:
-            raise SystemExit(f"\nSTOPPED: {reason}") from None
-        except (AzureError, OpenAIError) as error:
-            raise SystemExit(f"\nAZURE ERROR: {hide_ids(str(error))}") from None
+    except Stopped as reason:
+        raise SystemExit(f"\nSTOPPED: {reason}") from None
+    except (AzureError, OpenAIError) as error:
+        raise SystemExit(f"\nAZURE ERROR: {hide_azure_details(str(error))}") from None
 
     print("\nAPPROVED")
     save(files)
