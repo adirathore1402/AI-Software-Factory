@@ -18,14 +18,12 @@ def run(*command):
     subprocess.run(command, check=True)
 
 
-def description(number, title, paths):
+def description(number, paths):
     """Follow the pull request template, and say only what this factory run has checked."""
     listed = "\n".join(f"- `{path}`" for path in sorted(paths))
     return f"""## What and why
 
-{title}
-
-Closes #{number}. Built by the factory from that issue.
+Closes #{number}. Built by the factory from that issue, which says what is needed and why.
 
 {listed}
 
@@ -57,7 +55,7 @@ def main():
     run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}")
     run("git", "push", "origin", branch)
 
-    body = description(number, title, files)
+    body = description(number, files)
     run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body)
 
 
