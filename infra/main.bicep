@@ -1,7 +1,10 @@
 targetScope = 'subscription'
 
-@description('Region for every resource.')
+@description('Region for everything except Foundry.')
 param location string
+
+@description('Region for Foundry. Must offer the model the agents use.')
+param foundryLocation string
 
 @description('Resource group that holds everything the factory deploys.')
 param resourceGroupName string
@@ -45,5 +48,16 @@ module resources 'resources.bicep' = {
   }
 }
 
+module foundry 'foundry.bicep' = {
+  name: 'factory-foundry'
+  scope: rg
+  params: {
+    location: foundryLocation
+    workloadName: workloadName
+    tags: tags
+  }
+}
+
 output webAppName string = resources.outputs.webAppName
 output webAppUrl string = resources.outputs.webAppUrl
+output foundryProjectEndpoint string = foundry.outputs.projectEndpoint
