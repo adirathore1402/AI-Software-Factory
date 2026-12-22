@@ -131,7 +131,7 @@ def save(files):
 
 def hide_ids(text):
     """Azure errors can contain account IDs and addresses, and GitHub logs may be public."""
-    text = re.sub(r"(?i)[\w-]+(\.[\w-]+)*\.azure\.com", "[address hidden]", text)
+    text = re.sub(r"(?i)[\w-]+(\.[\w-]+)*\.azure\.(com|us|cn)\b", "[address hidden]", text)
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
 
 

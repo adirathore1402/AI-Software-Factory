@@ -1,6 +1,9 @@
 import json
+from unittest.mock import MagicMock
 
 import pytest
+from azure.core.exceptions import AzureError
+from openai import OpenAIError
 
 import checks
 import orchestrator
@@ -194,11 +197,45 @@ def test_azure_ids_are_hidden_in_errors():
     )
 
 
-def test_azure_addresses_are_hidden_in_errors():
-    address = "my-foundry.services.ai." + "azure.com"
+@pytest.mark.parametrize("ending", ["com", "us", "cn"])
+def test_azure_addresses_are_hidden_in_errors(ending):
+    address = "my-foundry.services.ai.azure." + ending
     assert orchestrator.hide_ids(f"Cannot reach https://{address}/api") == (
         "Cannot reach https://[address hidden]/api"
     )
+
+
+@pytest.fixture
+def foundry(monkeypatch):
+    """A made-up Foundry. Set `foundry.client.responses.create` to choose what it does."""
+    project = MagicMock()
+    project.__enter__.return_value = project
+    project.client = project.get_openai_client.return_value
+    project.client.__enter__.return_value = project.client
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
+    monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
+    monkeypatch.setattr("azure.ai.projects.AIProjectClient", MagicMock(return_value=project))
+    return project
+
+
+def test_connect_asks_the_chosen_agent(foundry):
+    foundry.client.responses.create.return_value.output_text = " Done \n"
+    with orchestrator.connect() as ask:
+        assert ask("Developer", "Add add") == "Done"
+    foundry.get_openai_client.assert_called_once_with(agent_name="Developer")
+    foundry.client.responses.create.assert_called_once_with(input="Add add", store=False)
+    foundry.client.__exit__.assert_called_once()
+    foundry.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [AzureError, OpenAIError])
+def test_connect_hides_ids_and_signs_out_after_an_error(foundry, error):
+    account_id = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
+    foundry.client.responses.create.side_effect = error(f"{account_id} was refused")
+    with pytest.raises(SystemExit) as stopped, orchestrator.connect() as ask:
+        ask("Developer", "Add add")
+    assert str(stopped.value) == "\nAZURE ERROR: [id hidden] was refused"
+    foundry.__exit__.assert_called_once()
 
 
 def test_tests_cannot_see_the_callers_settings(monkeypatch):
