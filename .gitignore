@@ -8,6 +8,9 @@
 .azure/
 *.local.bicepparam
 
+# Local paste area
+scratch/
+
 # Compiled Bicep
 infra/*.json
 
