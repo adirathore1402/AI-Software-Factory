@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 from azure.core.exceptions import AzureError
 from openai import OpenAIError
+from openai.types.responses import Response
 
 import checks
 import orchestrator
@@ -218,8 +219,34 @@ def foundry(monkeypatch):
     return project
 
 
+def response(*items):
+    """A real response from Foundry with these (phase, text) messages after some reasoning."""
+    messages = [
+        {
+            "type": "message", "id": "m", "role": "assistant", "status": "completed", "phase": phase,
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+        for phase, text in items
+    ]
+    return Response.model_validate({
+        "id": "r", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": False,
+        "tool_choice": "auto", "tools": [], "output": [{"type": "reasoning", "id": "t", "summary": []}, *messages],
+    })
+
+
+@pytest.mark.parametrize("items, expected", [
+    ([("final_answer", " Done \n")], "Done"),
+    ([(None, "Done")], "Done"),
+    ([("commentary", "I will look first."), ("commentary", "Now I write."), ("final_answer", "Done")], "Done"),
+    ([("commentary", "DECISION: APPROVE")], ""),
+    ([], ""),
+])
+def test_only_the_final_answer_is_used(items, expected):
+    assert orchestrator.final_answer(response(*items)) == expected
+
+
 def test_connect_asks_the_chosen_agent(foundry):
-    foundry.client.responses.create.return_value.output_text = " Done \n"
+    foundry.client.responses.create.return_value = response(("commentary", "Let me see."), ("final_answer", "Done"))
     with orchestrator.connect() as ask:
         assert ask("Developer", "Add add") == "Done"
     foundry.get_openai_client.assert_called_once_with(agent_name="Developer")
