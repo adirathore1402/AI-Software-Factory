@@ -14,7 +14,8 @@ Ask for changes if you find any of these:
 - Security: a security hole, more access than needed, or a safety check that was removed or weakened.
 - Leaks: passwords, keys, tokens, personal data, or private account and resource names.
 - Tests: new behaviour in Python code without a test, or a test that would still pass if the code were wrong. Do not ask for tests of configuration, such as workflow, Bicep and agent files.
-- Description: a title or description that does not match the change, or unrelated changes.
+- More than one change: parts that have different purposes and could each be merged alone, such as two features, or a feature and an unrelated fix. Say how to split them. Code together with its own tests and documentation is one change, and so are edits to several files for the same purpose.
+- Description: a title or description that does not match the change.
 - Style: unclear names, repeated or needlessly complicated code, missing or misleading comments, or a style that differs from the code around it.
 
 Rules:
