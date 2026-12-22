@@ -14,6 +14,7 @@ from checks import Problem, check_secrets
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 
 MAX_SIZE = 200_000
+CHANGES_HEADING = "❌ Approval bot: changes needed"
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -29,8 +30,11 @@ PUBLIC_IDS = {
 NOREPLY_EMAIL = r"[\w.+-]+@users\.noreply\.github\.com\b"
 
 
-def review(ask, title, description, diff, commits):
-    """Return (approved, explanation). `commits` is the message and changes of every commit."""
+def review(ask, title, description, diff, commits, previous=""):
+    """Return (approved, explanation).
+
+    `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
+    """
     if not diff.strip():
         return False, "There are no changes to review."
     if re.search(BINARY_FILE, f"{diff}\n{commits}", re.MULTILINE):
@@ -46,12 +50,14 @@ def review(ask, title, description, diff, commits):
         return False, f"{problem} If it is in a commit, take it out of the branch's history too, and replace it if it is real."
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
+    if previous:
+        message += f"\n\nYour last review, of an earlier version:\n{previous}"
     verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
     return verdict == "APPROVE", reply.partition("\n")[2].strip()
 
 
 def as_comment(approved, explanation, sha):
-    heading = "✅ Approval bot: approved" if approved else "❌ Approval bot: changes needed"
+    heading = "✅ Approval bot: approved" if approved else CHANGES_HEADING
     return (
         f"### {heading}\n\n{hide_azure_details(explanation)}\n\n"
         f"_Reviewed commit {sha[:7]}. Every new commit is reviewed again._\n"
@@ -82,18 +88,28 @@ def read_commits(sha):
     return "\n".join([messages, *added, *binary])
 
 
+def last_review(comments):
+    """Return this workflow's own last comment if it asked for changes."""
+    own = [comment["body"] for comment in comments if comment["viewerDidAuthor"]]
+    return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
+
+
 def main():
     from azure.core.exceptions import AzureError
     from openai import OpenAIError
 
     sha = os.environ["SHA"]
     try:
-        pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body"))
+        # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
+        # which is true if the account running this command wrote it.
+        pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body,comments"))
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
         commits = read_commits(sha)
         with connect() as ask:
-            approved, explanation = review(ask, pr["title"], pr["body"], diff, commits)
+            approved, explanation = review(
+                ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
+            )
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:

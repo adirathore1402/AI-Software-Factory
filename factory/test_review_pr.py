@@ -125,7 +125,8 @@ def run_main(monkeypatch, tmp_path):
     comment, output = tmp_path / "comment.md", tmp_path / "output"
 
     def output_of(*command):
-        return json.dumps({"title": "Add add", "body": ""}) if command[0] == "gh" else DIFF
+        pr = {"title": "Add add", "body": "", "comments": run.comments}
+        return json.dumps(pr) if command[0] == "gh" else DIFF
 
     def run(ask):
         @contextmanager
@@ -136,10 +137,36 @@ def run_main(monkeypatch, tmp_path):
         review_pr.main()
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
+    run.comments = []
     monkeypatch.setattr(review_pr, "output_of", output_of)
     for name, value in {"SHA": "abcdef1234", "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+OWN_REQUEST, OWN_APPROVAL, OTHER_REQUEST = (True, False), (True, True), (False, False)
+
+
+@pytest.mark.parametrize("comments, given", [
+    ([OWN_REQUEST], True),
+    ([OWN_APPROVAL, OWN_REQUEST], True),
+    ([OWN_REQUEST, OWN_APPROVAL], False),
+    ([OTHER_REQUEST], False),
+    ([], False),
+])
+def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, given):
+    asked = []
+
+    def ask(agent, message):
+        asked.append(message)
+        return "DECISION: APPROVE"
+
+    run_main.comments = [
+        {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, "Handle zero", "abcdef1234")}
+        for own, approved in comments
+    ] + [{"viewerDidAuthor": False, "body": "Thanks"}]
+    run_main(ask)
+    assert ("Handle zero" in asked[0]) == given
 
 
 @pytest.mark.parametrize("reply, heading, result", [
