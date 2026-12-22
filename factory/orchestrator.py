@@ -1,0 +1,164 @@
+"""Run the agents as a team.
+
+python factory/orchestrator.py "what you want built"
+
+Security-Guard -> Planner -> Developer -> fixed checks -> Security-Guard -> tests -> Reviewer
+
+Failed checks, failed tests and CHANGES go back to the Developer, up to MAX_RETRIES times.
+Files are saved in product/ only after the Reviewer approves them.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
+
+MAX_RETRIES = 3
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Stopped(Exception):
+    """The factory stopped and a person needs to look."""
+
+
+def build(ask, request, existing):
+    """Return the approved files. `ask(agent, message)` returns an agent's reply."""
+    guard(ask, f"Request: {request}")
+    plan = ask_for_plan(ask, request)
+
+    current, problems = dict(existing), ""
+    for attempt in range(MAX_RETRIES + 1):
+        if attempt:
+            print(f"\n--- Retry {attempt} of {MAX_RETRIES} ---\n{problems}")
+
+        reply = ask("Developer", developer_message(request, plan, current, problems))
+        try:
+            changed, notes = parse_files(reply)
+            if not changed:
+                raise Stopped(f"The Developer made no changes: {notes}")
+            candidate = {**current, **changed}
+            check_secrets(candidate)
+            check_safe_to_run(candidate)
+        except Problem as problem:
+            problems = str(problem)
+            continue
+        current = candidate
+
+        changes = {path: text for path, text in current.items() if existing.get(path) != text}
+        if not changes:
+            raise Stopped("The Developer's files are the same as the ones already there")
+        review = f"Request: {request}\n\n"
+        if existing:
+            review += f"Files before the change:\n{show(existing)}\n\n"
+        review += f"Code change:\n{show(changes)}"
+
+        guard(ask, review)
+
+        passed, output = run_tests(current)
+        print(f"\n=== Tests ===\n{output}")
+        if not passed:
+            problems = f"The tests failed:\n{output}"
+            continue
+
+        verdict, reply = ask_for_decision(
+            ask, "Reviewer", f"{review}\n\nTest results: all passed", ["APPROVE", "CHANGES", "REJECT"]
+        )
+        if verdict == "APPROVE":
+            return changes
+        if verdict == "REJECT":
+            raise Stopped("The Reviewer rejected this change")
+        problems = f"The Reviewer asked for changes:\n{reply}"
+
+    raise Stopped(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}")
+
+
+def guard(ask, message):
+    verdict, _ = ask_for_decision(ask, "Security-Guard", message, ["ALLOW", "BLOCK"])
+    if verdict == "BLOCK":
+        raise Stopped("The Security Guard blocked this")
+
+
+def ask_for_decision(ask, agent, message, allowed):
+    for _ in range(2):
+        reply = ask(agent, message)
+        first_line = reply.partition("\n")[0].strip()
+        for word in allowed:
+            if first_line == f"DECISION: {word}":
+                return word, reply
+    raise Stopped(f"{agent} did not give a clear decision")
+
+
+def ask_for_plan(ask, request):
+    for _ in range(2):
+        plan = ask("Planner", request)
+        if plan.startswith("1."):
+            return plan
+    raise Stopped("The Planner did not give a numbered plan")
+
+
+def developer_message(request, plan, current, problems):
+    parts = [f"Request: {request}", f"Plan:\n{plan}"]
+    if current:
+        parts.append(f"Current files:\n{show(current)}")
+    if problems:
+        parts.append(f"Problems to fix:\n{problems}")
+    return "\n\n".join(parts)
+
+
+def show(files):
+    return "\n\n".join(f"# {path}\n{content}" for path, content in sorted(files.items()))
+
+
+def read_product():
+    return {
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for folder in ("src", "tests")
+        for path in sorted((ROOT / "product" / folder).glob("*.py"))
+    }
+
+
+def save(files):
+    for path, content in files.items():
+        target = ROOT / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+        print(f"saved {path}")
+
+
+def main():
+    from azure.ai.projects import AIProjectClient
+    from azure.identity import AzureCliCredential
+    from dotenv import load_dotenv
+
+    if len(sys.argv) != 2 or not sys.argv[1].strip():
+        raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
+    sys.stdout.reconfigure(errors="replace")
+    load_dotenv(ROOT / ".env")
+
+    with AzureCliCredential() as credential, AIProjectClient(
+        endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential
+    ) as project, project.get_openai_client() as client:
+
+        def ask(agent, message):
+            print(f"\n=== {agent} ===", flush=True)
+            response = client.responses.create(
+                input=message,
+                extra_body={"agent_reference": {"name": agent, "type": "agent_reference"}},
+                store=False,
+            )
+            reply = response.output_text.strip()
+            print(reply, flush=True)
+            return reply
+
+        try:
+            files = build(ask, sys.argv[1].strip(), read_product())
+        except Stopped as reason:
+            raise SystemExit(f"\nSTOPPED: {reason}") from None
+
+    print("\nAPPROVED")
+    save(files)
+
+
+if __name__ == "__main__":
+    main()
