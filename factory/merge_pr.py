@@ -6,6 +6,7 @@ python factory/merge_pr.py --check  only say what would happen
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -117,6 +118,18 @@ def start_releases(names):
         raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
 
 
+def close_issues(description):
+    """Close the issues that the pull request names. GitHub does not do it when a workflow merges.
+
+    A problem here is only a warning, so it never stops the releases.
+    """
+    for number in dict.fromkeys(re.findall(r"\bcloses #(\d+)\b", description, re.IGNORECASE)):
+        for command in (["close", number], ["edit", number, "--remove-label", "in-review", "--add-label", "done"]):
+            if subprocess.run(["gh", "issue", *command]).returncode:
+                print(f"::warning::Could not {command[0]} issue #{number}. Do it by hand")
+                break
+
+
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
@@ -151,6 +164,7 @@ def main():
     )
     print(f"Merged #{number}")
     if on_github:
+        close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
         start_releases(needed_releases(paths))
 
 
