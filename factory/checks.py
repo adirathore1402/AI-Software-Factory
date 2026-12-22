@@ -162,13 +162,34 @@ def run_tests(files):
         }
         if "SYSTEMROOT" in os.environ:
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-        command = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider"]
+        command = ["-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", "product"]
+        image = os.environ.get("TEST_IMAGE")
+        if image:
+            Path(folder).chmod(0o755)
+            command = [*_sealed_container(folder, image), *command]
+            env = None
+        else:
+            command = [sys.executable, *command]
         try:
             done = subprocess.run(
-                [*command, "product"], cwd=folder, env=env, capture_output=True,
-                encoding="utf-8", errors="replace", timeout=60,
+                command, cwd=folder, env=env, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=120 if image else 60,
             )
         except subprocess.TimeoutExpired:
-            return False, "The tests took longer than 60 seconds."
+            return False, "The tests took too long."
+        if image and done.returncode in {125, 126, 127}:
+            raise RuntimeError(f"The test container did not start: {done.stderr}")
         output = (done.stdout + done.stderr).replace(folder, "")
-        return done.returncode == 0, output.strip()[-3000:]
+        return done.returncode == 0, output.strip()[-3000:] or "The tests stopped without a message."
+
+
+def _sealed_container(folder, image):
+    """No network, no logins, nothing to write to except a small temporary folder."""
+    return [
+        "docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--user=65534:65534", "--memory=512m",
+        "--cpus=1", "--pids-limit=128", "--tmpfs=/tmp:size=64m",
+        f"--volume={folder}:/work:ro", "--workdir=/work", "--env=PYTHONPATH=/work/product/src",
+        "--env=PYTHONDONTWRITEBYTECODE=1", "--env=PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+        image, "timeout", "--kill-after=5", "60", "python",
+    ]
