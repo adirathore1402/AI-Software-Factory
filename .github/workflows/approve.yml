@@ -59,30 +59,21 @@ jobs:
             -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"
           gh auth setup-git
           git fetch --quiet origin "refs/pull/$PR_NUMBER/head"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/get-factory
+        id: factory
         with:
-          python-version: '3.13'
-      - name: Install packages
-        run: pip install -r factory/requirements.txt
-      - name: Sign in to Azure without a password
-        env:
-          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-        run: |
-          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
-          echo "::add-mask::$token"
-          az login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
-            --federated-token "$token" --allow-no-subscriptions --output none
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       - name: Ask the Approver
         id: review
         timeout-minutes: 5
         env:
+          FACTORY: ${{ steps.factory.outputs.path }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
           COMMENT_FILE: ${{ runner.temp }}/comment.md
-        run: python factory/review_pr.py
+        run: python "$FACTORY/review_pr.py"
       - name: Comment and set the check
         env:
           GH_TOKEN: ${{ github.token }}
