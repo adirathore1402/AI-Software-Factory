@@ -1,0 +1,85 @@
+"""Ask the Approver agent about a pull request. Runs on GitHub only.
+
+Reads the pull request as text and never runs its code.
+Writes the comment to COMMENT_FILE and the result for the approval check to GITHUB_OUTPUT.
+"""
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from checks import Problem, check_secrets
+from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
+
+MAX_DIFF = 200_000
+
+# IDs of roles built into Azure. They are the same for everyone, so they are not secret.
+PUBLIC_IDS = {
+    "de139f84-1756-47ae-9be6-808fbbe84772",  # Website Contributor
+    "53ca6127-db72-4b80-b1b0-d745d6d5456d",  # Foundry User
+    "eed3b665-ab3a-47b6-8f48-c9382fb1dad6",  # Foundry Agent Consumer
+}
+
+
+def review(ask, title, description, diff):
+    """Return (approved, explanation)."""
+    if not diff.strip():
+        return False, "There are no changes to review."
+    if len(diff) > MAX_DIFF:
+        return False, "This is too big to review properly. Split it into smaller pull requests."
+    if re.search(r"^Binary files .* differ$", diff, re.MULTILINE):
+        return False, "It contains a file that is not text, so I cannot check it."
+    # GitHub keeps every commit, so a secret must be caught before the merge.
+    # The title and description become the commit message on main.
+    added = "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+"))
+    parts = {"The title": title, "The description": description, "The change": added}
+    for public_id in PUBLIC_IDS:
+        parts = {name: text.replace(public_id, "") for name, text in parts.items()}
+    try:
+        check_secrets(parts)
+    except Problem as problem:
+        return False, str(problem)
+
+    message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
+    verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
+    return verdict == "APPROVE", reply.partition("\n")[2].strip()
+
+
+def as_comment(approved, explanation, sha):
+    heading = "✅ Approval bot: approved" if approved else "❌ Approval bot: changes needed"
+    return (
+        f"### {heading}\n\n{hide_azure_details(explanation)}\n\n"
+        f"_Reviewed commit {sha[:7]}. Every new commit is reviewed again._\n"
+    )
+
+
+def output_of(*command):
+    return subprocess.run(command, check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
+
+
+def main():
+    from azure.core.exceptions import AzureError
+    from openai import OpenAIError
+
+    sha = os.environ["SHA"]
+    pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body"))
+    # The large -U shows each changed file in full.
+    diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
+
+    try:
+        with connect() as ask:
+            approved, explanation = review(ask, pr["title"], pr["body"], diff)
+    except Stopped as reason:
+        approved, explanation = False, f"The review stopped: {reason}"
+    except (AzureError, OpenAIError) as error:
+        raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
+
+    Path(os.environ["COMMENT_FILE"]).write_text(as_comment(approved, explanation, sha), encoding="utf-8")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"state={'success' if approved else 'failure'}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,100 @@
+name: Approval bot
+
+# Reviews every pull request from this repo, comments on it and sets the "Approval bot" check.
+# pull_request_target always uses this file from main, so a pull request cannot change its own reviewer.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions: {}
+
+concurrency:
+  group: approval-${{ inputs.pr || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  GH_REPO: ${{ github.repository }}
+  PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  review:
+    # Pull requests from other people's copies of the repo are reviewed only when started by hand.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.id == github.repository_id)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: factory
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+      statuses: write
+    steps:
+      # This is main. The pull request is only downloaded to compare it, and never run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mark the check as waiting
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GH_REPO/statuses/$sha" --silent -f context="Approval bot" \
+            -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"
+          gh auth setup-git
+          git fetch --quiet origin "refs/pull/$PR_NUMBER/head"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install packages
+        run: pip install -r factory/requirements.txt
+      - name: Sign in to Azure without a password
+        env:
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+          echo "::add-mask::$token"
+          az login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
+            --federated-token "$token" --allow-no-subscriptions --output none
+      - name: Ask the Approver
+        id: review
+        timeout-minutes: 5
+        env:
+          FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          COMMENT_FILE: ${{ runner.temp }}/comment.md
+        run: python factory/review_pr.py
+      - name: Comment and set the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          STATE: ${{ steps.review.outputs.state }}
+        run: |
+          gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body-file "$RUNNER_TEMP/comment.md"
+          if [ "$STATE" = success ]; then text="Approved"; else text="Changes needed, see the comment"; fi
+          gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
+            -f state="$STATE" -f description="$text" -f target_url="$RUN_URL"
+      - name: Fail the check if the review broke
+        if: failure() && steps.pr.outputs.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
+            -f state=error -f description="The review did not finish, see the log" -f target_url="$RUN_URL"
