@@ -187,6 +187,13 @@ def test_secrets_are_refused_without_repeating_them(text):
     assert text not in str(problem.value)
 
 
+def test_azure_ids_are_hidden_in_errors():
+    account_id = "-".join(["0a1b2c3d", "0a1b", "0a1b", "0a1b", "0a1b2c3d4e5f"])
+    assert orchestrator.hide_ids(f"Identity(object id: {account_id}) refused") == (
+        "Identity(object id: [id hidden]) refused"
+    )
+
+
 def test_tests_cannot_see_the_callers_settings(monkeypatch):
     monkeypatch.setenv("FACTORY_SECRET", "hidden")
     passed, output = checks.run_tests({

@@ -10,6 +10,7 @@ Files are saved in product/ only after the Reviewer approves them.
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -127,11 +128,17 @@ def save(files):
         print(f"saved {path}")
 
 
+def hide_ids(text):
+    """Azure errors can contain account IDs, and GitHub logs may be public."""
+    return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
+
+
 def main():
     from azure.ai.projects import AIProjectClient
+    from azure.core.exceptions import AzureError
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
-    from openai import BadRequestError
+    from openai import BadRequestError, OpenAIError
 
     if len(sys.argv) != 2 or not sys.argv[1].strip():
         raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
@@ -139,17 +146,15 @@ def main():
     load_dotenv(ROOT / ".env")
 
     with AzureCliCredential() as credential, AIProjectClient(
-        endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential
-    ) as project, project.get_openai_client() as client:
+        endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
+    ) as project:
 
         def ask(agent, message):
             print(f"\n=== {agent} ===", flush=True)
             try:
-                response = client.responses.create(
-                    input=message,
-                    extra_body={"agent_reference": {"name": agent, "type": "agent_reference"}},
-                    store=False,
-                )
+                # Each agent's own endpoint needs only permission to talk to it, not to edit it.
+                with project.get_openai_client(agent_name=agent) as client:
+                    response = client.responses.create(input=message, store=False)
             except BadRequestError as error:
                 if error.code != "content_filter":
                     raise
@@ -162,6 +167,8 @@ def main():
             files = build(ask, sys.argv[1].strip(), read_product())
         except Stopped as reason:
             raise SystemExit(f"\nSTOPPED: {reason}") from None
+        except (AzureError, OpenAIError) as error:
+            raise SystemExit(f"\nAZURE ERROR: {hide_ids(str(error))}") from None
 
     print("\nAPPROVED")
     save(files)

@@ -6,8 +6,8 @@ param tags object
 // Built-in "Foundry User" role: can use and update agents, cannot grant access to others.
 var foundryUserRoleId = '53ca6127-db72-4b80-b1b0-d745d6d5456d'
 
-// Built-in "Foundry Project Runtime User" role: can run agents, cannot change or delete them.
-var runtimeUserRoleId = '142bfaed-a13f-4c2d-bed2-6db62c4a1009'
+// Built-in "Foundry Agent Consumer" role: can talk to agents, cannot change or delete them.
+var agentConsumerRoleId = 'eed3b665-ab3a-47b6-8f48-c9382fb1dad6'
 
 var foundryName = '${workloadName}-foundry-${uniqueString(resourceGroup().id)}'
 
@@ -92,10 +92,10 @@ resource githubTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federated
 }
 
 resource agentsAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(project.id, agentsIdentity.id, runtimeUserRoleId)
+  name: guid(project.id, agentsIdentity.id, agentConsumerRoleId)
   scope: project
   properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', runtimeUserRoleId)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', agentConsumerRoleId)
     principalId: agentsIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
