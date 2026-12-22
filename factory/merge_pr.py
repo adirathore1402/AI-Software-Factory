@@ -13,6 +13,15 @@ import time
 BOT_LOGIN = "github-actions[bot]"
 WAIT_MINUTES = 15
 
+# A merge made by a workflow does not start these, so this script starts the ones that are needed.
+# Keep this the same as the paths in each workflow.
+RELEASES = {
+    "release.yml": ("product/", ".github/workflows/release.yml"),
+    "release-agents.yml": (
+        "factory/agents/", "factory/deploy_agents.py", ".github/workflows/release-agents.yml",
+    ),
+}
+
 
 def decide(pr, reviews, threads, statuses, checks):
     """Return ("merge", "wait" or "stop", reason)."""
@@ -81,15 +90,27 @@ def comments(number):
     return tuple(part["nodes"] for part in parts)
 
 
+def needed_releases(paths):
+    return [name for name, starts in RELEASES.items() if any(path.startswith(starts) for path in paths)]
+
+
+def changed_paths(number):
+    """Return every changed path. A renamed file counts under both its names."""
+    files = api_list(f"pulls/{number}/files?per_page=100")
+    return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
+
+
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
+    on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
         statuses = api_list(f"commits/{sha}/statuses?per_page=100")
         checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+        paths = changed_paths(number)
         # Read last, because GitHub's merge request cannot refuse a comment added after this.
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
@@ -103,12 +124,19 @@ def main():
             raise SystemExit(f"::error::Not merged. {reason}")
         time.sleep(15)
 
+    if on_github and any(path.startswith(".github/workflows/") for path in paths):
+        raise SystemExit("::error::Not merged. A workflow may not merge changes to workflows, so run this script on a PC")
+
     # GitHub refuses this if a new commit arrived after the check above.
     api(
         f"pulls/{number}/merge", "-X", "PUT", "-f", "merge_method=squash", "-f", f"sha={sha}",
         "-f", f"commit_title={pr['title']} (#{number})", "-f", f"commit_message={pr['body'] or ''}",
     )
     print(f"Merged #{number}")
+    if on_github:
+        for name in needed_releases(paths):
+            subprocess.run(["gh", "workflow", "run", name, "--ref", "main"], check=True)
+            print(f"Started {name}")
 
 
 if __name__ == "__main__":
