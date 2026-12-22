@@ -97,10 +97,10 @@ def main():
         print(f"{action}: {reason}", flush=True)
         if only_check:
             return
-        if action == "stop" or time.monotonic() > deadline:
-            raise SystemExit(f"::error::Not merged. {reason}")
         if action == "merge":
             break
+        if action == "stop" or time.monotonic() > deadline:
+            raise SystemExit(f"::error::Not merged. {reason}")
         time.sleep(15)
 
     # GitHub refuses this if a new commit arrived after the check above.
