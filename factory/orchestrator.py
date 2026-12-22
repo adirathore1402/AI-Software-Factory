@@ -132,7 +132,7 @@ def save(files):
 AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure\.(com|us|cn)|azurewebsites\.net|windows\.net)\b"
 
 
-def hide_ids(text):
+def hide_azure_details(text):
     """Azure errors can contain account IDs and addresses, and GitHub logs may be public."""
     text = re.sub(AZURE_ADDRESS, "[address hidden]", text)
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
@@ -183,7 +183,7 @@ def main():
     except Stopped as reason:
         raise SystemExit(f"\nSTOPPED: {reason}") from None
     except (AzureError, OpenAIError) as error:
-        raise SystemExit(f"\nAZURE ERROR: {hide_ids(str(error))}") from None
+        raise SystemExit(f"\nAZURE ERROR: {hide_azure_details(str(error))}") from None
 
     print("\nAPPROVED")
     save(files)
