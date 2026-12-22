@@ -1,0 +1,41 @@
+name: Get the factory
+description: >-
+  Makes the factory's scripts ready to run and signs in to Azure without a password.
+  Another repo gets the scripts too, because GitHub downloads this whole repo to run the action.
+inputs:
+  client-id:
+    description: Client ID of the identity that calls the agents
+    required: true
+  tenant-id:
+    description: Tenant ID of that identity
+    required: true
+outputs:
+  path:
+    description: The folder with the factory's scripts
+    value: ${{ steps.find.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Find the scripts
+      id: find
+      shell: bash
+      run: echo "path=$(realpath "$GITHUB_ACTION_PATH/../../../factory")" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+    - name: Install packages
+      shell: bash
+      env:
+        FACTORY: ${{ steps.find.outputs.path }}
+      run: pip install -r "$FACTORY/requirements.txt"
+    - name: Sign in to Azure without a password
+      shell: bash
+      env:
+        CLIENT_ID: ${{ inputs.client-id }}
+        TENANT_ID: ${{ inputs.tenant-id }}
+      run: |
+        token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+        echo "::add-mask::$token"
+        az login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
+          --federated-token "$token" --allow-no-subscriptions --output none
