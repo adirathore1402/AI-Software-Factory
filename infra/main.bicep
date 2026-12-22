@@ -58,6 +58,7 @@ module foundry 'foundry.bicep' = {
     location: foundryLocation
     workloadName: workloadName
     githubSubject: githubAgentsSubject
+    deployerPrincipalId: resources.outputs.deployerPrincipalId
     tags: tags
   }
 }
