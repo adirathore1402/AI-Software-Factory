@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
-from project import PROJECT, ROOT
+from project import PROJECT, ROOT, real_path
 
 MAX_RETRIES = 3
 
@@ -123,7 +123,7 @@ def read_files():
 
 def save(files):
     for path, content in files.items():
-        target = ROOT / path
+        target = real_path(ROOT, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8", newline="\n")
         print(f"saved {path}")

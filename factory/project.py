@@ -5,7 +5,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+FACTORY = Path(__file__).resolve().parent
+ROOT = FACTORY.parent
 
 # Names cannot start with a dot, so ".." and ".github" are refused.
 FOLDER = re.compile(r"[A-Za-z0-9_][\w-]*(/[A-Za-z0-9_][\w-]*)*", re.ASCII)
@@ -23,6 +24,17 @@ class Project:
         return re.fullmatch(allowed, path) is not None
 
 
+def real_path(root, path):
+    """The full path, refused if a link leads somewhere else or if it is part of the factory itself."""
+    expected = root.resolve() / path
+    actual = (root / path).resolve()
+    if actual != expected:
+        raise ValueError(f"{path} is or goes through a link, which the factory.toml folders may not")
+    if actual.is_relative_to(FACTORY):
+        raise ValueError(f"{path} is part of the factory itself, which the factory.toml folders may not be")
+    return actual
+
+
 def read_project(root):
     settings = tomllib.loads((root / "factory.toml").read_text(encoding="utf-8"))
     if settings.keys() != {"source", "tests"}:
@@ -30,6 +42,7 @@ def read_project(root):
     for name, folder in settings.items():
         if not isinstance(folder, str) or not FOLDER.fullmatch(folder):
             raise ValueError(f'"{name}" in factory.toml must be a folder such as "product/src"')
+        real_path(root, folder)
     if settings["source"] == settings["tests"]:
         raise ValueError('"source" and "tests" in factory.toml must be different folders')
     return Project(**settings)

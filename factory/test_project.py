@@ -35,6 +35,54 @@ def test_settings_that_are_refused(tmp_path, settings):
         read_project(tmp_path)
 
 
+@pytest.fixture
+def factory_folder(monkeypatch, tmp_path):
+    folder = tmp_path / "factory"
+    (folder / "inner").mkdir(parents=True)
+    (folder / "checks.py").write_text("SAFE = True\n", encoding="utf-8")
+    monkeypatch.setattr("project.FACTORY", folder.resolve())
+    return folder
+
+
+def link(path, target):
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("This computer does not allow links")
+
+
+@pytest.mark.parametrize("settings", [
+    'source = "factory"\ntests = "tests"',
+    'source = "factory/inner"\ntests = "tests"',
+    'source = "src"\ntests = "factory"',
+])
+def test_the_factorys_own_folder_is_refused(factory_folder, tmp_path, settings):
+    (tmp_path / "factory.toml").write_text(settings, encoding="utf-8")
+    with pytest.raises(ValueError, match="part of the factory itself"):
+        read_project(tmp_path)
+
+
+def test_a_folder_that_links_to_the_factory_is_refused(factory_folder, tmp_path):
+    link(tmp_path / "src", factory_folder)
+    (tmp_path / "factory.toml").write_text('source = "src"\ntests = "tests"', encoding="utf-8")
+    with pytest.raises(ValueError, match="link"):
+        read_project(tmp_path)
+
+
+def test_nothing_is_saved_into_the_factory(other_project, factory_folder):
+    with pytest.raises(ValueError, match="part of the factory itself"):
+        orchestrator.save({"factory/checks.py": "SAFE = False\n"})
+    assert (factory_folder / "checks.py").read_text(encoding="utf-8") == "SAFE = True\n"
+
+
+def test_nothing_is_saved_through_a_link(other_project, factory_folder, tmp_path):
+    (tmp_path / "checks").mkdir()
+    link(tmp_path / "checks" / "test_prices.py", factory_folder / "checks.py")
+    with pytest.raises(ValueError, match="link"):
+        orchestrator.save({"checks/test_prices.py": "SAFE = False\n"})
+    assert (factory_folder / "checks.py").read_text(encoding="utf-8") == "SAFE = True\n"
+
+
 def test_the_factory_works_in_the_projects_own_folders(other_project):
     files = {
         "app/my-code/prices.py": "def double(price):\n    return price * 2\n",
