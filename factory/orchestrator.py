@@ -129,7 +129,7 @@ def save(files):
         print(f"saved {path}")
 
 
-AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure\.[a-z]+|azurewebsites\.net|windows\.net)\b"
+AZURE_ADDRESS = r"(?i)[\w-]+(\.[\w-]+)*\.(azure[\w-]*\.[a-z]+|windows\.net)\b"
 
 
 def hide_azure_details(text):
@@ -146,7 +146,6 @@ def connect():
     from dotenv import load_dotenv
     from openai import BadRequestError
 
-    sys.stdout.reconfigure(errors="replace")
     load_dotenv(ROOT / ".env")
 
     with AzureCliCredential() as credential, AIProjectClient(
@@ -176,6 +175,7 @@ def main():
 
     if len(sys.argv) != 2 or not sys.argv[1].strip():
         raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
+    sys.stdout.reconfigure(errors="replace")
 
     try:
         with connect() as ask:
