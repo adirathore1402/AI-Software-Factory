@@ -13,7 +13,7 @@ from pathlib import Path
 from checks import Problem, check_secrets
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 
-MAX_DIFF = 200_000
+MAX_SIZE = 200_000
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -33,8 +33,6 @@ def review(ask, title, description, diff, commits):
     """Return (approved, explanation). `commits` is the message and changes of every commit."""
     if not diff.strip():
         return False, "There are no changes to review."
-    if len(diff) > MAX_DIFF:
-        return False, "This is too big to review properly. Split it into smaller pull requests."
     if re.search(BINARY_FILE, f"{diff}\n{commits}", re.MULTILINE):
         return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
@@ -61,7 +59,15 @@ def as_comment(approved, explanation, sha):
 
 
 def output_of(*command):
-    return subprocess.run(command, check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
+    """Return what a command prints. Stops reading at MAX_SIZE, so a huge change cannot fill the memory."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as process:
+        output = process.stdout.read(MAX_SIZE + 1)
+        if len(output) > MAX_SIZE:
+            process.kill()
+            raise Problem("This is too big to review properly. Split it into smaller pull requests.")
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return output
 
 
 def read_commits(sha):
@@ -81,14 +87,14 @@ def main():
     from openai import OpenAIError
 
     sha = os.environ["SHA"]
-    pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body"))
-    # The large -U shows each changed file in full.
-    diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
-
     try:
+        pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body"))
+        # The large -U shows each changed file in full.
+        diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
+        commits = read_commits(sha)
         with connect() as ask:
-            approved, explanation = review(ask, pr["title"], pr["body"], diff, read_commits(sha))
-    except Stopped as reason:
+            approved, explanation = review(ask, pr["title"], pr["body"], diff, commits)
+    except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
         raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None

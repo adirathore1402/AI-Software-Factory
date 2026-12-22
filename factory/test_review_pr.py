@@ -6,6 +6,7 @@ import pytest
 from azure.core.exceptions import AzureError
 
 import review_pr
+from checks import Problem
 from orchestrator import Stopped
 
 DIFF = "+def add(a, b):\n+    return a + b\n"
@@ -48,7 +49,6 @@ def test_unclear_answer_is_not_an_approval():
 
 @pytest.mark.parametrize("title, description, diff, commits", [
     ("Add add", "", "", ""),
-    ("Add add", "", "+" * (review_pr.MAX_DIFF + 1), ""),
     ("Add add", "", DIFF + "Binary files a/x.png and b/x.png differ\n", ""),
     ("Add add", "Ask someone@" + "company.com", DIFF, ""),
     ("Add add", "", DIFF, "OWNER = 'someone@" + "company.com'\n"),
@@ -106,6 +106,19 @@ def test_binary_file_that_was_removed_again_is_refused(commit):
     assert "not text" in explanation
 
 
+def test_big_file_that_was_removed_again_is_refused(commit, monkeypatch):
+    monkeypatch.setattr(review_pr, "MAX_SIZE", 1000)
+    commit("Add a big file", b"new line\n" * 200)
+    commit("Take it out", b"old line\n")
+    with pytest.raises(Problem, match="too big"):
+        review_pr.read_commits("HEAD")
+
+
+def test_a_command_that_fails_stops_the_review(commit):
+    with pytest.raises(subprocess.CalledProcessError):
+        review_pr.output_of("git", "log", "no-such-commit")
+
+
 @pytest.fixture
 def run_main(monkeypatch, tmp_path):
     """Run the script with a pretend GitHub and agent. Returns the comment and the check result."""
@@ -138,6 +151,16 @@ def test_comment_and_check_follow_the_decision(run_main, reply, heading, result)
     comment, output = run_main(answer(reply))
     assert f"Approval bot: {heading}" in comment
     assert output == result
+
+
+def test_too_big_changes_are_not_approved(run_main, monkeypatch):
+    def too_big(*command):
+        raise Problem("This is too big")
+
+    monkeypatch.setattr(review_pr, "output_of", too_big)
+    comment, output = run_main(never_asked)
+    assert "too big" in comment
+    assert output == "state=failure\n"
 
 
 def test_azure_errors_stop_the_review_without_showing_ids(run_main):
