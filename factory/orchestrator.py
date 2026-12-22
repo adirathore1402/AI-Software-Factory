@@ -143,6 +143,17 @@ def hide_azure_details(text):
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
 
 
+def final_answer(response):
+    """Models may first say what they are about to do. `response.output_text` joins that to the answer."""
+    return "".join(
+        part.text
+        for item in response.output
+        if item.type == "message" and item.phase in (None, "final_answer")
+        for part in item.content
+        if part.type == "output_text"
+    ).strip()
+
+
 @contextmanager
 def connect():
     """Sign in to Foundry and give back `ask(agent, message)`."""
@@ -167,7 +178,7 @@ def connect():
                 if error.code != "content_filter":
                     raise
                 raise Stopped("Azure's safety filter blocked this") from None
-            reply = response.output_text.strip()
+            reply = final_answer(response)
             print(reply, flush=True)
             return reply
 
