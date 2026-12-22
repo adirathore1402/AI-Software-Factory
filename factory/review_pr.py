@@ -15,6 +15,9 @@ from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 
 MAX_DIFF = 200_000
 
+# Git writes this line in place of the contents of a file that is not text.
+BINARY_FILE = r"^Binary files .* differ$"
+
 # IDs of roles built into Azure. They are the same for everyone, so they are not secret.
 PUBLIC_IDS = {
     "de139f84-1756-47ae-9be6-808fbbe84772",  # Website Contributor
@@ -32,8 +35,8 @@ def review(ask, title, description, diff, commits):
         return False, "There are no changes to review."
     if len(diff) > MAX_DIFF:
         return False, "This is too big to review properly. Split it into smaller pull requests."
-    if re.search(r"^Binary files .* differ$", diff, re.MULTILINE):
-        return False, "It contains a file that is not text, so I cannot check it."
+    if re.search(BINARY_FILE, f"{diff}\n{commits}", re.MULTILINE):
+        return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
     # The title and description become the commit message on main.
     parts = {"The title": title, "The description": description, "A commit": commits}
@@ -62,13 +65,15 @@ def output_of(*command):
 
 
 def read_commits(sha):
-    """Return every commit message and every line the commits add, even if a later commit removes it."""
+    """Return every commit's message, added lines and notes about binary files, even if later commits undo them."""
     commits = f"origin/main..{sha}"
     messages = output_of("git", "log", "--format=%B", commits)
     # Without -m, git leaves out what a merge commit changes.
     patches = output_of("git", "log", "--patch", "-m", "--no-ext-diff", "--no-textconv", "--format=", commits)
-    added = [line[1:] for line in patches.splitlines() if line.startswith("+")]
-    return "\n".join([messages, *added])
+    lines = patches.splitlines()
+    added = [line[1:] for line in lines if line.startswith("+")]
+    binary = [line for line in lines if re.search(BINARY_FILE, line)]
+    return "\n".join([messages, *added, *binary])
 
 
 def main():

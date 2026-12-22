@@ -68,27 +68,42 @@ def test_only_known_ids_and_noreply_addresses_are_allowed():
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
 
 
-def test_commits_include_messages_and_lines_that_were_removed_again(monkeypatch, tmp_path):
+@pytest.fixture
+def commit(monkeypatch, tmp_path):
+    """A real git repo with one commit on main. Returns a function that adds a commit."""
     def git(*command):
         identity = "-c", "user.name=Test", "-c", "user.email=test@example.com"
         subprocess.run(["git", *identity, *command], check=True, capture_output=True)
 
-    def commit(message, text):
-        (tmp_path / "file.txt").write_text(text, encoding="utf-8")
-        git("add", "file.txt")
+    def commit(message, content):
+        (tmp_path / "file").write_bytes(content)
+        git("add", "file")
         git("commit", "-m", message)
 
     monkeypatch.chdir(tmp_path)
     git("init")
-    commit("On main", "old line\n")
+    commit("On main", b"old line\n")
     git("update-ref", "refs/remotes/origin/main", "HEAD")
-    commit("Add a line", "old line\nremoved later\n")
-    commit("Take it out", "old line\n")
+    return commit
+
+
+def test_commits_include_messages_and_lines_that_were_removed_again(commit):
+    commit("Add a line", b"old line\nremoved later\n")
+    commit("Take it out", b"old line\n")
 
     commits = review_pr.read_commits("HEAD")
     assert all(text in commits for text in ("Add a line", "Take it out", "removed later"))
     assert "On main" not in commits
     assert "old line" not in commits
+
+
+def test_binary_file_that_was_removed_again_is_refused(commit):
+    commit("Add a binary file", b"\0\1\2")
+    commit("Take it out", b"old line\n")
+
+    approved, explanation = review_pr.review(never_asked, "Add add", "", DIFF, review_pr.read_commits("HEAD"))
+    assert not approved
+    assert "not text" in explanation
 
 
 @pytest.fixture
