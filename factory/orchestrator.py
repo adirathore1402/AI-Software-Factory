@@ -8,6 +8,7 @@ Failed checks, failed tests and CHANGES go back to the Developer, up to MAX_RETR
 Files are saved in product/ only after the Reviewer approves them.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -164,6 +165,9 @@ def main():
 
     print("\nAPPROVED")
     save(files)
+    if result_file := os.environ.get("RESULT_FILE"):
+        listed = [{"path": path, "content": content} for path, content in files.items()]
+        Path(result_file).write_text(json.dumps({"files": listed}), encoding="utf-8")
 
 
 if __name__ == "__main__":
