@@ -33,7 +33,7 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path):
     script = (
         "import sys, open_pr\n"
         "real = open_pr.run\n"
-        "open_pr.run = lambda *command: print(*command[:3]) if command[0] == 'gh' else real(*command)\n"
+        "open_pr.run = lambda *command: print(*command[:-1]) if command[0] == 'gh' else real(*command)\n"
         "sys.argv = ['open_pr.py', sys.argv[1]]\n"
         "open_pr.main()\n"
     )
@@ -41,7 +41,8 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path):
         [sys.executable, "-c", script, str(result)], cwd=FACTORY, env=env, capture_output=True, encoding="utf-8",
     )
     assert done.returncode == 0, done.stderr
-    assert "gh pr create" in done.stdout
+    # No --base, so the pull request goes to the project's default branch, whatever its name is.
+    assert "gh pr create --head agent/issue-7 --title Add double --body\n" in done.stdout
     assert git("--git-dir", str(remote), "show", "agent/issue-7:lib/double.py") == code.strip()
     assert git("--git-dir", str(remote), "show", "--format=%s", "--name-only", "agent/issue-7").split("\n\n") == [
         "Add double", "lib/double.py",
