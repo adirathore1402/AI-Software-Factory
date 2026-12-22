@@ -257,6 +257,16 @@ def test_connect_asks_the_chosen_agent(foundry):
     foundry.__exit__.assert_called_once()
 
 
+def test_the_projects_own_env_file_is_not_used(foundry, monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text("FOUNDRY_PROJECT_ENDPOINT=https://wrong.example\n", encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "ROOT", tmp_path)
+    read = []
+    monkeypatch.setattr("dotenv.load_dotenv", read.append)
+    with orchestrator.connect():
+        pass
+    assert read == [orchestrator.FACTORY.parent / ".env"]
+
+
 @pytest.mark.parametrize("error", [AzureError, OpenAIError])
 def test_connect_signs_out_and_passes_errors_on(foundry, error):
     foundry.client.responses.create.side_effect = error("refused")

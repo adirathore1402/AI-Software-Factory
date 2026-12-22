@@ -2,6 +2,8 @@
 
 python factory/orchestrator.py "what you want built"
 
+Set PROJECT_DIR to work on a project in another folder. It needs its own factory.toml.
+
 Security-Guard -> Planner -> Developer -> fixed checks -> Security-Guard -> tests -> Reviewer
 
 Failed checks, failed tests and CHANGES go back to the Developer, up to MAX_RETRIES times.
@@ -16,7 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
-from project import PROJECT, ROOT, real_path
+from project import FACTORY, PROJECT, ROOT, real_path
 
 MAX_RETRIES = 3
 
@@ -162,7 +164,8 @@ def connect():
     from dotenv import load_dotenv
     from openai import BadRequestError
 
-    load_dotenv(ROOT / ".env")
+    # The factory's own settings, never those of the project.
+    load_dotenv(FACTORY.parent / ".env")
 
     with AzureCliCredential() as credential, AIProjectClient(
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True

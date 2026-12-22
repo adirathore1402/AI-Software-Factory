@@ -12,10 +12,11 @@ from pathlib import Path
 
 from checks import check_safe_to_run, check_secrets, parse_files
 from orchestrator import read_files, save
+from project import ROOT
 
 
 def run(*command):
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, cwd=ROOT)
 
 
 def description(number, paths):
@@ -54,8 +55,8 @@ def main():
     run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}")
     run("git", "push", "origin", branch)
 
-    body = description(number, files)
-    run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body)
+    # Without --base, gh uses the repo's default branch.
+    run("gh", "pr", "create", "--head", branch, "--title", title, "--body", description(number, files))
 
 
 if __name__ == "__main__":
