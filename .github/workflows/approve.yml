@@ -20,7 +20,6 @@ concurrency:
 
 env:
   GH_REPO: ${{ github.repository }}
-  GH_TOKEN: ${{ github.token }}
   PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -48,6 +47,8 @@ jobs:
           persist-credentials: false
       - name: Mark the check as waiting
         id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -75,11 +76,13 @@ jobs:
         timeout-minutes: 5
         env:
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
           COMMENT_FILE: ${{ runner.temp }}/comment.md
         run: python factory/review_pr.py
       - name: Comment and set the check
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
           STATE: ${{ steps.review.outputs.state }}
         run: |
@@ -90,6 +93,7 @@ jobs:
       - name: Fail the check if the review broke
         if: failure() && steps.pr.outputs.sha
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
         run: |
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
