@@ -1,0 +1,36 @@
+name: Build
+
+# Tests every change. The release and the factory also run it.
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install packages
+        run: pip install -r factory/requirements.txt
+      - name: Test the factory
+        run: python -m pytest factory
+      - name: Test the app in a sealed container
+        run: |
+          docker build --quiet --tag factory-tests factory/sandbox
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --user=65534:65534 --memory=512m --tmpfs=/tmp \
+            --volume="$PWD/product:/work/product:ro" --workdir=/work \
+            --env=PYTHONDONTWRITEBYTECODE=1 factory-tests \
+            timeout 120 python -m pytest -p no:cacheprovider product
+      - name: Check the Azure code
+        run: az bicep build --file infra/main.bicep --stdout > /dev/null
