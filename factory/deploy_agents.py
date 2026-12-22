@@ -86,8 +86,12 @@ def main():
             print(f"{name}: {status} -> created version {created.version}")
 
 
-if __name__ == "__main__":
+def run():
     try:
         main()
     except AzureError as error:
         raise SystemExit(f"AZURE ERROR: {hide_ids(str(error))}") from None
+
+
+if __name__ == "__main__":
+    run()
