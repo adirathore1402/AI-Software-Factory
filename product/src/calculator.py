@@ -7,6 +7,11 @@ def add(a, b):
     return a + b
 
 
+def subtract(a, b):
+    """Return b subtracted from a."""
+    return a - b
+
+
 def multiply(a, b):
     """Return the product of two numeric values.
 
