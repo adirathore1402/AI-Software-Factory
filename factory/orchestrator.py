@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
@@ -129,46 +130,56 @@ def save(files):
 
 
 def hide_ids(text):
-    """Azure errors can contain account IDs, and GitHub logs may be public."""
+    """Azure errors can contain account IDs and addresses, and GitHub logs may be public."""
+    text = re.sub(r"(?i)[\w-]+(\.[\w-]+)*\.azure\.com", "[address hidden]", text)
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
 
 
-def main():
+@contextmanager
+def connect():
+    """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.core.exceptions import AzureError
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
     from openai import BadRequestError, OpenAIError
 
-    if len(sys.argv) != 2 or not sys.argv[1].strip():
-        raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
     sys.stdout.reconfigure(errors="replace")
     load_dotenv(ROOT / ".env")
 
-    with AzureCliCredential() as credential, AIProjectClient(
-        endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
-    ) as project:
+    try:
+        with AzureCliCredential() as credential, AIProjectClient(
+            endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
+        ) as project:
 
-        def ask(agent, message):
-            print(f"\n=== {agent} ===", flush=True)
-            try:
-                # Each agent's own endpoint needs only permission to talk to it, not to edit it.
-                with project.get_openai_client(agent_name=agent) as client:
-                    response = client.responses.create(input=message, store=False)
-            except BadRequestError as error:
-                if error.code != "content_filter":
-                    raise
-                raise Stopped("Azure's safety filter blocked this") from None
-            reply = response.output_text.strip()
-            print(reply, flush=True)
-            return reply
+            def ask(agent, message):
+                print(f"\n=== {agent} ===", flush=True)
+                try:
+                    # Each agent's own endpoint needs only permission to talk to it, not to edit it.
+                    with project.get_openai_client(agent_name=agent) as client:
+                        response = client.responses.create(input=message, store=False)
+                except BadRequestError as error:
+                    if error.code != "content_filter":
+                        raise
+                    raise Stopped("Azure's safety filter blocked this") from None
+                reply = response.output_text.strip()
+                print(reply, flush=True)
+                return reply
 
+            yield ask
+    except (AzureError, OpenAIError) as error:
+        raise SystemExit(f"\nAZURE ERROR: {hide_ids(str(error))}") from None
+
+
+def main():
+    if len(sys.argv) != 2 or not sys.argv[1].strip():
+        raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
+
+    with connect() as ask:
         try:
             files = build(ask, sys.argv[1].strip(), read_product())
         except Stopped as reason:
             raise SystemExit(f"\nSTOPPED: {reason}") from None
-        except (AzureError, OpenAIError) as error:
-            raise SystemExit(f"\nAZURE ERROR: {hide_ids(str(error))}") from None
 
     print("\nAPPROVED")
     save(files)

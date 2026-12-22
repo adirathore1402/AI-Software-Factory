@@ -38,7 +38,7 @@ def main():
     listed = "\n".join(f"- `{path}`" for path in sorted(files))
     body = (
         f"Closes #{number}\n\nBuilt by the factory.\n\n{listed}\n\n"
-        "The tests passed in a sealed container, and the Security-Guard and Reviewer approved it."
+        "The tests passed in a sealed container."
     )
     run("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body)
 

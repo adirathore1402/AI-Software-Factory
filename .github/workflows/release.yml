@@ -1,10 +1,14 @@
 name: Release
 
-# Puts the app live after a merge changes it. Can also be started by hand.
+# Puts the app and the agents live after a merge changes them. Can also be started by hand.
 on:
   push:
     branches: [main]
-    paths: ['product/**', '.github/workflows/release.yml']
+    paths:
+      - 'product/**'
+      - 'factory/agents/**'
+      - 'factory/deploy_agents.py'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 permissions: {}
@@ -17,6 +21,39 @@ jobs:
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
+
+  deploy-agents:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: azure-dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install packages
+        run: pip install -r factory/requirements.txt
+      - name: Sign in to Azure without a password
+        env:
+          CLIENT_ID: ${{ secrets.AZURE_DEPLOY_CLIENT_ID }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+          echo "::add-mask::$token"
+          az login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
+            --federated-token "$token" --allow-no-subscriptions --output none
+      - name: Deploy the agents that changed
+        env:
+          FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
+        run: python factory/deploy_agents.py --apply
 
   deploy:
     needs: build

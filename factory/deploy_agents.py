@@ -11,9 +11,11 @@ from pathlib import Path
 import yaml
 from azure.ai.projects import AIProjectClient
 from azure.ai.projects.models import PromptAgentDefinition, Reasoning
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.identity import AzureCliCredential
 from dotenv import load_dotenv
+
+from orchestrator import hide_ids
 
 FACTORY = Path(__file__).resolve().parent
 SETTINGS = {"name", "model", "reasoning", "tools"}
@@ -85,4 +87,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AzureError as error:
+        raise SystemExit(f"AZURE ERROR: {hide_ids(str(error))}") from None

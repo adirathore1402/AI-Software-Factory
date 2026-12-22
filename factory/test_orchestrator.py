@@ -194,6 +194,13 @@ def test_azure_ids_are_hidden_in_errors():
     )
 
 
+def test_azure_addresses_are_hidden_in_errors():
+    address = "my-foundry.services.ai." + "azure.com"
+    assert orchestrator.hide_ids(f"Cannot reach https://{address}/api") == (
+        "Cannot reach https://[address hidden]/api"
+    )
+
+
 def test_tests_cannot_see_the_callers_settings(monkeypatch):
     monkeypatch.setenv("FACTORY_SECRET", "hidden")
     passed, output = checks.run_tests({
