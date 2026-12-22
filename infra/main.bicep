@@ -17,6 +17,9 @@ param workloadName string
 @description('GitHub OIDC subject allowed to deploy. Uses permanent owner and repo IDs, plus the environment name.')
 param githubSubject string
 
+@description('GitHub OIDC subject allowed to run the agents. Same format as githubSubject.')
+param githubAgentsSubject string
+
 @description('Monthly budget for this resource group, in the billing currency of the subscription.')
 @minValue(1)
 param monthlyBudget int
@@ -54,6 +57,7 @@ module foundry 'foundry.bicep' = {
   params: {
     location: foundryLocation
     workloadName: workloadName
+    githubSubject: githubAgentsSubject
     tags: tags
   }
 }

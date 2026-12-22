@@ -1,9 +1,13 @@
 param location string
 param workloadName string
+param githubSubject string
 param tags object
 
 // Built-in "Foundry User" role: can use and update agents, cannot grant access to others.
 var foundryUserRoleId = '53ca6127-db72-4b80-b1b0-d745d6d5456d'
+
+// Built-in "Foundry Project Runtime User" role: can run agents, cannot change or delete them.
+var runtimeUserRoleId = '142bfaed-a13f-4c2d-bed2-6db62c4a1009'
 
 var foundryName = '${workloadName}-foundry-${uniqueString(resourceGroup().id)}'
 
@@ -50,6 +54,7 @@ resource model 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
       name: 'gpt-6-luna'
       version: '2026-09-22'
     }
+    raiPolicyName: 'Microsoft.DefaultV2' // Azure's safety filter.
     versionUpgradeOption: 'OnceCurrentVersionExpired'
   }
   dependsOn: [
@@ -65,6 +70,34 @@ resource ownerAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', foundryUserRoleId)
     principalId: deployer().objectId
     principalType: 'User'
+  }
+}
+
+resource agentsIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${workloadName}-agents'
+  location: location
+  tags: tags
+}
+
+resource githubTrust 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+  parent: agentsIdentity
+  name: 'github-actions'
+  properties: {
+    issuer: 'https://token.actions.githubusercontent.com'
+    subject: githubSubject
+    audiences: [
+      'api://AzureADTokenExchange'
+    ]
+  }
+}
+
+resource agentsAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(project.id, agentsIdentity.id, runtimeUserRoleId)
+  scope: project
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', runtimeUserRoleId)
+    principalId: agentsIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
