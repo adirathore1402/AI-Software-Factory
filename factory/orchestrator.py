@@ -130,6 +130,7 @@ def main():
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
+    from openai import BadRequestError
 
     if len(sys.argv) != 2 or not sys.argv[1].strip():
         raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
@@ -142,11 +143,16 @@ def main():
 
         def ask(agent, message):
             print(f"\n=== {agent} ===", flush=True)
-            response = client.responses.create(
-                input=message,
-                extra_body={"agent_reference": {"name": agent, "type": "agent_reference"}},
-                store=False,
-            )
+            try:
+                response = client.responses.create(
+                    input=message,
+                    extra_body={"agent_reference": {"name": agent, "type": "agent_reference"}},
+                    store=False,
+                )
+            except BadRequestError as error:
+                if error.code != "content_filter":
+                    raise
+                raise Stopped("Azure's safety filter blocked this") from None
             reply = response.output_text.strip()
             print(reply, flush=True)
             return reply
