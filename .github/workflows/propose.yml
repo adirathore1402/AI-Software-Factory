@@ -1,0 +1,39 @@
+name: Propose
+
+# Opens a pull request from a branch as the bot. GitHub does not let people approve their own
+# pull requests, so the owner can approve only the ones the bot opens.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        required: true
+        type: string
+      title:
+        required: true
+        type: string
+      body:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  open-pr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open the pull request and start its tests
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+        run: |
+          gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          # GitHub does not start the tests for pull requests opened by a workflow.
+          gh workflow run build.yml --ref "$BRANCH"
