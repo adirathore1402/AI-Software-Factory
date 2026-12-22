@@ -102,6 +102,18 @@ def test_reads_comments_right_before_merging(github):
     assert github.paths[-2:] == ["graphql", "repos/owner/repo/pulls/7/merge"]
 
 
+@pytest.mark.parametrize("statuses, merges", [([status()], 1), ([], 0)])
+def test_after_the_time_limit_merges_only_if_ready(github, monkeypatch, statuses, merges):
+    github.statuses = [statuses]
+    monkeypatch.setattr(merge_pr, "WAIT_MINUTES", -1)
+    if merges:
+        merge_pr.main()
+    else:
+        with pytest.raises(SystemExit, match="Waiting for the Approval bot"):
+            merge_pr.main()
+    assert len(github.merges) == merges
+
+
 def test_check_only_reports(github, monkeypatch, capsys):
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--check"])
     merge_pr.main()
