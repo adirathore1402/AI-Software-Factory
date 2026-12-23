@@ -35,9 +35,14 @@ Do not rewrite approved requests, reopen completed work or change who can approv
 
 ## Verification
 
-Before release, try the example above with a simulated approval and Issue. Check that the Issue and review include the test and both criteria. Retry after editing the Issue. Expect one Issue and the original requirements. Leave out evidence for the second criterion and expect review to stop. Check an old request with two tasks still works. Replace it with a new request and expect one new Issue linking both previous tasks. Check the guide and agent instructions.
+Before release:
 
-Remove Tests, swap two headings or give 100 criteria: each stops before agent review. With 99 criteria the last one is AC-99. For agent checks after release, use the example as written, then change just the ask to "Make it better". The first should pass and the second should be rejected as unclear. Neither check needs to create real work.
+- AC-01: Try the example as a first request and as its next revision. Both should pass the form check. Remove Tests, swap headings, leave a bullet empty, add Tasks, use the old form or give 100 criteria. Each should stop before agent review. With 99 criteria the last one is AC-99.
+- AC-02: Read the updated agent instructions. The validator and approver should judge outcomes and examples, not require a design. The Planner should choose the steps and how to check them without changing the ask.
+- AC-03: Simulate approval and retry after editing the Issue. Expect one T01 Issue and a review with the original ask, example and both numbered criteria. Omit evidence for AC-02 and expect review to stop. Replace an old two-task request with one open and one completed task. Expect only the open one to close, one new Issue linking both and no further work against the old version.
+- AC-04: Read the guide's example. It should explain checking work against the original request and keeping rejected work blocked. Check that it fits the new form without technical instructions.
+
+After release, try the example with the validator and approver. Expect acceptance without a design. Ask the Planner for a plan and expect steps to capture the tested version and check what happens when a newer version arrives. Try three separate changes: replace the ask with "Make it better", add a rule saying the result must show B instead of A, or replace the test with "Open the page. It should load." Expect validation to stop each time. These checks do not create real work.
 
 ## Tasks
 
