@@ -192,6 +192,10 @@ def tracked_review(request, message, requirements):
     history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + message}]
     response = request("Approver", history.copy())
     calls = [item for item in response.output if item.type == "function_call"]
+    early_text = "".join(part.text for item in response.output if item.type == "message"
+                         for part in item.content if part.type == "output_text")
+    if re.search(r"\bDECISION\s*:", early_text, re.I):
+        reject_lookups(calls, "Unexpected verdict before task lookup")
     if (response.status != "completed" or len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
             or not re.fullmatch(r"[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*", calls[0].arguments or "")):
         if not calls:

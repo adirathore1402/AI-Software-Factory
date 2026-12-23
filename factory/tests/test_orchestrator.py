@@ -288,6 +288,21 @@ def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
     assert "HiddenMarker" not in logs and "private" not in logs
 
 
+@pytest.mark.parametrize("phase, text", [("final_answer", "DECISION: CHANGES"),
+                                        ("commentary", "DECISION: APPROVE")])
+def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, phase, text):
+    first = lookup()
+    first.output.extend(response((phase, text)).output[1:])
+    create = foundry.client.responses.create
+    create.side_effect = [first, response((None, "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
+    with orchestrator.connect(task_requirements="GoalMarker") as ask, pytest.raises(orchestrator.Stopped):
+        ask("Approver", "Check report")
+    assert create.call_count == 1 and "GoalMarker" not in str(create.call_args)
+    logs = capsys.readouterr().out
+    assert "get_task_context: failed" in logs and "get_task_context: success" not in logs
+    assert "GoalMarker" not in logs
+
+
 @pytest.mark.parametrize("first_turn", [True, False])
 def test_multiple_lookups_are_individually_refused(foundry, capsys, first_turn):
     batch = lookup()
@@ -326,6 +341,7 @@ def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     decision = response((None, f"DECISION: {verdict}"))
     approve = response((None, "DECISION: APPROVE"))
     initial = lookup()
+    initial.output.extend(response(("commentary", "Checking the requirements.")).output[1:])
     create.side_effect = [initial, decision, approve, lookup('{"task":"T01"}')]
     with orchestrator.connect(task_requirements=requirements) as ask:
         assert ask("Approver", "Check report") == f"DECISION: {verdict}"
