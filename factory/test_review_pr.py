@@ -87,8 +87,13 @@ def commit(monkeypatch, tmp_path):
     return commit
 
 
-def test_commits_include_messages_and_lines_that_were_removed_again(commit):
+@pytest.mark.parametrize("branch", ["main", "trunk"])
+def test_commits_include_messages_and_lines_that_were_removed_again(commit, monkeypatch, branch):
+    monkeypatch.setenv("DEFAULT_BRANCH", branch)
+    subprocess.run(["git", "update-ref", f"refs/remotes/origin/{branch}", "HEAD"], check=True)
     commit("Add a line", b"old line\nremoved later\n")
+    if branch != "main":
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
     commit("Take it out", b"old line\n")
 
     commits = review_pr.read_commits("HEAD")

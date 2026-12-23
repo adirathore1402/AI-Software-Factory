@@ -40,7 +40,7 @@ def review(ask, title, description, diff, commits, previous=""):
     if re.search(BINARY_FILE, f"{diff}\n{commits}", re.MULTILINE):
         return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
-    # The title and description become the commit message on main.
+    # The title and description become the squash commit message.
     parts = {"The title": title, "The description": description, "A commit": commits}
     for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
         parts = {name: re.sub(public, "", text) for name, text in parts.items()}
@@ -76,9 +76,13 @@ def output_of(*command):
     return output
 
 
+def review_base():
+    return "refs/remotes/origin/" + os.environ.get("DEFAULT_BRANCH", "main")
+
+
 def read_commits(sha):
     """Return every commit's message, added lines and notes about binary files, even if later commits undo them."""
-    commits = f"origin/main..{sha}"
+    commits = f"{review_base()}..{sha}"
     messages = output_of("git", "log", "--format=%B", commits)
     # Without -m, git leaves out what a merge commit changes.
     patches = output_of("git", "log", "--patch", "-m", "--no-ext-diff", "--no-textconv", "--format=", commits)
@@ -104,7 +108,7 @@ def main():
         # which is true if the account running this command wrote it.
         pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body,comments"))
         # The large -U shows each changed file in full.
-        diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"origin/main...{sha}")
+        diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         with connect() as ask:
             approved, explanation = review(
