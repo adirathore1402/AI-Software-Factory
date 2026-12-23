@@ -76,7 +76,9 @@ Describe one change: **what you want, how to try it, and what counts as success*
 
 Use the current number from the comment, not this example. Put `/answer` first, with no quoted text above it. `yes` accepts the suggestion. To change a suggested goal, give the full goal instead. Use short plain text and no private information. You can answer a subset, then use the updated comment for the rest. Editing the draft starts a fresh round.
 
-The factory keeps the confirmed goal in Product ask and records each detail question and answer under Tests. The Planner can use different wording. The independent Spec Validator checks the criteria against those decisions before approval. Check the **Clarify a draft request** run if it stops. Don't mark an incomplete draft ready yourself.
+The factory keeps the confirmed goal in Product ask and records each detail question and answer under Tests. The Planner can use different wording. The independent Spec Validator checks the criteria against those decisions before approval.
+
+After saving the spec, the publisher waits briefly if GitHub still shows the previous commit. It requests review only when the draft shows the exact saved commit. If it stops, compare the PR head with the **Clarify a draft request** run before retrying. Don't mark an incomplete draft ready yourself.
 
 Here is [SPEC-012](specs/SPEC-012-r1.md) in the new form. This is an example, not a replacement for the approved record.
 
