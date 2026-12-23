@@ -33,11 +33,6 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Check the project uses the branch required by review and merge
-        if: github.event.repository.default_branch != 'main'
-        run: |
-          echo "::error::The factory requires main as the default branch for approval and merge."
-          exit 1
       - name: Mark the Issue as in progress
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,6 +117,7 @@ jobs:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -130,7 +126,7 @@ jobs:
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
           number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
-          gh workflow run approve.yml --ref main -f pr="$number"
+          gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$number"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
 
   stopped:
