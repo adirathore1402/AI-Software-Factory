@@ -16,6 +16,7 @@ Show who did the work, what passed and what needs attention on each tracked fact
 
 ## Acceptance criteria
 
-- Update the linked Issue and PR with separate opener and implementation roles, distinguishing verified factory generation, declared authorship and unknown work.
-- Show current test, review, merge and release evidence with links and a clear next step. Keep pending, failed and successful outcomes distinct across revisions.
-- Refresh automatically as work progresses. Support manual refresh, preserve other comments, publish only safe summaries on verified links and never use activity reports to grant approval.
+- Show the approved spec and waiting state on a new task Issue. Once linked, show the Issue and PR numbers and opener role on both pages. Identify declared chat assistance as reported, unknown work as unknown, and verified factory generation as the original Developer proposal only.
+- Show test and Approval bot results for the current revision, the merge actor role and release outcome for the merge commit. Link to the evidence. Ask for corrections on rejection or failed tests, wait for missing checks and flag failed releases.
+- Automatically update a single activity comment on each page at task creation, PR opening, check completion, merge and release completion. Manual refresh must give the same result without changing other comments.
+- Verify the task or original product Issue link independently of closing text. Omit names, private inputs and logs. Never use comments as approval evidence.
