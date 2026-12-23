@@ -2,6 +2,10 @@
 
 The factory turns an owner's GitHub Issue into a tested pull request. A second repository can use the same agents and review rules without copying the factory or deploying the sample app.
 
+## Verify GitHub MCP
+
+As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `main`. The official server runs locally on the runner with only the job's read-only token. It lists the root and reads `README.md` at the run commit. A pass means the returned text matched the checkout. The checkout is only a comparison, never a substitute for an MCP read. No agent or Azure login is needed for this check.
+
 ## Configure Azure locally
 
 For a new deployment, copy [the example](infra/main.example.bicepparam) to `infra/main.local.bicepparam`. For an existing deployment, preserve the original parameters under that local name before updating the checkout. Only the example is tracked. Back up the local settings privately.
