@@ -37,11 +37,13 @@ env:
 
 jobs:
   review:
-    # Pull requests from other people's copies of the repo are reviewed only when started by hand.
+    # workflow_call preserves the caller's payload. Only a manual run can review a fork.
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.pr > 0) ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.base.ref == 'main' &&
+      ((contains(fromJSON('["workflow_dispatch","workflow_call"]'), github.event_name) &&
+      !github.event.pull_request && inputs.pr > 0) ||
+      (contains(fromJSON('["pull_request_target","workflow_call"]'), github.event_name) &&
+      github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.repo.id == github.repository_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
