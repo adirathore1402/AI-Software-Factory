@@ -253,14 +253,13 @@ def connect(*, on_usage=None, verbatim=False, question=False, task_requirements=
             if task_requirements and agent == "Approver" and not question and not verbatim:
                 return tracked_review(request, message, task_requirements)
             response = request(agent, message)
-            denied = [item for item in response.output
-                      if item.type == "function_call" and item.name == "get_task_context"]
-            if denied:
-                reject_lookups(denied, "Unexpected tool request outside tracked review")
+            calls = [item for item in response.output if item.type == "function_call"]
+            if any(item.name == "get_task_context" for item in calls):
+                reject_lookups(calls, "Unexpected tool request outside tracked review")
             if question:
                 return response
-            if any(item.type == "function_call" for item in response.output):
-                raise Stopped("Unexpected tool request outside question mode")
+            if calls:
+                reject_lookups(calls, "Unexpected tool request outside question mode")
             return final_answer(response, verbatim=verbatim)
 
         yield ask

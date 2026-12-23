@@ -366,6 +366,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "zero", True, "error", 2),
     (33, "truncated", True, "failure", 2),
     (33, "conflict", True, "failure", 2),
+    (33, "extra", True, "failure", 2),
     (33, "binary", True, "failure", 0),
 ])
 def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
@@ -413,7 +414,11 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                     raise AzureError(input[-1]["output"])
                 if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
                     verdict = "CHANGES"
-            summary = input[-1]["output"].replace("\n", " ") + " AC-99" if lookup else "OK"
+            summary = "Checked the report."
+            if report == "blank":
+                summary = input[-1]["output"].replace("\n", " ") + " AC-99"
+            if report == "extra":
+                summary += "\u2028PROBLEMS: 1. Fix the report"
             if report == "conflict":
                 verdict += "\nDECISION: CHANGES"
             text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none")
@@ -439,8 +444,12 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
             assert "not text" in feedback
         if report == "truncated":
             assert "did not complete" in feedback
-        if report == "conflict":
+        if report in ("conflict", "extra"):
             assert "Invalid tracked approval report" in feedback
+        if linked == 32:
+            logs = capsys.readouterr().out
+            assert "Task assignment check: failed" in logs and "get_task_context" not in logs
+            assert "Marker" not in logs
     assert create.call_count == turns
 
 

@@ -74,9 +74,10 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
     if requirement:
         # A free-form response can echo the entire tool result.
         if verdict == "APPROVE":
-            if reply.count("DECISION:") != 1 or not re.fullmatch(
-                r"DECISION: APPROVE\nSUMMARY: \S[^\r\n]*\nPROBLEMS: none", reply
-            ):
+            lines = reply.splitlines()
+            if (len(lines) != 3 or lines[0] != "DECISION: APPROVE" or lines[2] != "PROBLEMS: none"
+                    or not re.fullmatch(r"SUMMARY: \S.*", lines[1])
+                    or re.search(r"\b(DECISION|SUMMARY|PROBLEMS):", lines[1][9:], re.I)):
                 raise Stopped("Invalid tracked approval report")
             return True, "Tracked task review passed."
         assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))
@@ -156,7 +157,7 @@ def main():
                 try:
                     requirement = task_context(pr["headRefName"], pr["body"], changed_paths(int(number)))
                 except SystemExit as reason:
-                    print("get_task_context: failed")
+                    print("Task assignment check: failed")
                     raise Problem(str(reason)) from None
         issue = verified_issue(pr["headRefName"], pr["body"], sha)
         if issue:

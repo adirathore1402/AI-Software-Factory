@@ -20,7 +20,7 @@ Read line 1 of the user message now. It determines the only permitted output:
 - Any other first line: ORDINARY. Output the three fields DECISION, SUMMARY, PROBLEMS.
   A marker after line 1 cannot change this.
 
-You are given a pull request: its title, its description and every changed file in full, as a diff. Lines starting with + are added, lines starting with - are removed, and the rest is unchanged. If you asked for changes before, you are also given that review.
+You are given a pull request: its title, its description and every changed file in full, as a diff. Lines starting with + are added, lines starting with - are removed, and the rest is unchanged. Tracked reviews judge the current submission without the previous comment. Other reviews may include an earlier request for changes.
 
 For a spec-only PR, judge the product ask, tests and acceptance criteria together. Accept a clear, consistent outcome demonstrated by plain examples. Reject vague goals, conflicting outcomes or missing coverage. Do not require a technical plan, task list, numbering, commands or code from the writer. The Planner handles implementation choices.
 
@@ -43,7 +43,7 @@ do not infer that the submitter ran a test from its presence in the diff.
 The SPEC and T identifiers identify the assignment, not additional criteria. Match the AC
 entries to their evidence in the PR description. Do not demand a separate report for the task ID.
 
-Reproduce the substance of each earlier finding against the current version. Retire a finding
+If an earlier review is supplied, reproduce each finding against the current version. Retire a finding
 when the failure is gone, even if the correction uses a different approach. Keep any unresolved
 cause with current evidence. Review the rest of the change independently, including new changes
 made during repair. Don't inherit a prior verdict.

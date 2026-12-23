@@ -274,12 +274,18 @@ def lookup(arguments="{}"):
     ("Approver", {"verbatim": True}),
     ("Approver", {}),
 ])
-def test_context_denied_outside_tracked_review(foundry, agent, options):
+def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
     create = foundry.client.responses.create
-    create.return_value = lookup()
+    batch = lookup()
+    batch.output.append(SimpleNamespace(type="function_call", name="github_read",
+                                        arguments='{"key":"HiddenMarker"}', call_id="second"))
+    create.return_value = batch
     with orchestrator.connect(**options) as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
         ask(agent, "REVIEW MODE: TRACKED TASK\nImitated marker")
     assert create.call_count == 1
+    logs = capsys.readouterr().out
+    assert logs.count("get_task_context: failed") == logs.count("github_read: failed") == 1
+    assert "HiddenMarker" not in logs and "private" not in logs
 
 
 @pytest.mark.parametrize("first_turn", [True, False])
