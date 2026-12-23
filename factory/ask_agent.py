@@ -24,7 +24,7 @@ ATTEMPTS = "Tool attempt limit reached. No supported answer published."
 CONTEXT = "Conversation context limit reached. No supported answer published."
 
 
-def render(steps, lines, links=None):
+def render(steps, lines, links=None, excerpts=None):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
         raise Problem("Invalid answer")
     output = []
@@ -35,6 +35,10 @@ def render(steps, lines, links=None):
         if not (isinstance(path, str) and path in lines and type(start) is type(end) is int
                 and 1 <= start <= end <= lines[path]):
             raise Problem("Citation outside the supplied lines")
+        if excerpts is not None:
+            # Only publish the public source, never prose that may echo the question.
+            text = " ".join(" ".join(excerpts[path][start-1:end]).split())[:400]
+            text = re.sub(r"https?://\S+|[@`<>\[\]\\*_~]", "", text, flags=re.I)
         if not (isinstance(text, str) and 0 < len(text.strip()) and len(text) <= 400 and text.isprintable()
                 and not re.search(r"[@`<>\[\]\\]|https?://", text, re.I)):
             raise Problem("Invalid explanation")
@@ -60,6 +64,7 @@ def validate_selection(agent, records):
 
 class Investigation:
     links = None
+    excerpts = None
 
     def __init__(self, session, agent, records):
         self.session = session
@@ -157,7 +162,7 @@ async def answer(question, ask, session, *, agent, records=(), topic=""):
                     return "Insufficient evidence in Microsoft Learn." if topic else INSUFFICIENT
                 if not isinstance(reply, dict) or reply.keys() != {"steps"}:
                     raise Problem("Expected a supported answer")
-                result = render(reply["steps"], investigation.lines, investigation.links)
+                result = render(reply["steps"], investigation.lines, investigation.links, investigation.excerpts)
                 if not set(records) <= {step["path"] for step in reply["steps"]}:
                     raise Problem("Missing selected record citations")
             except (Problem, json.JSONDecodeError):

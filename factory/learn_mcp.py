@@ -48,6 +48,7 @@ class Learn:
         self.pages = None
         self.lines = {}
         self.links = {}
+        self.excerpts = {}
 
     async def execute(self, call):
         args = json.loads(call.arguments)
@@ -89,6 +90,7 @@ class Learn:
         if not any(line.strip() for line in lines):
             raise Unavailable()
         self.lines[key] = len(lines)
+        self.excerpts[key] = lines
         self.links[key] = url
         print(f"{FETCH}: {key}")
         return "\n".join(f"{i}: {line}" for i, line in enumerate(lines, 1))

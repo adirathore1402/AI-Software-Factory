@@ -8,6 +8,8 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
+Learn answers display short excerpts from the public pages chosen by the agent, rather than model prose that could repeat a private question.
+
 The **source** menu defaults to GitHub. For public Microsoft Learn evidence, select `managed-identities` or `azure-functions`, leave records blank and ask about that topic. Only a fixed public query and official Learn result addresses go to Learn. The question goes to the selected Foundry agent, not to the documentation service. Compare the `microsoft_docs_fetch` page keys with the cited links. Documentation is not evidence of live deployment state.
 
 As the owner, choose **Actions > Ask a factory agent > Run workflow** on `main`. Select Planner, Developer, Security-Guard, Reviewer, Spec-Validator or Approver. Ask “How does the factory create GitHub Issues from approved specifications?” Leave **records** blank for code only. Compare the answer's commit-specific links with the `get_file_contents` reads in the job log.

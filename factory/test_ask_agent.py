@@ -276,10 +276,11 @@ def test_learn_sends_only_the_selected_topic_and_official_page(capsys):
     page = SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text="Example page")])
     session = SimpleNamespace(call_tool=AsyncMock(side_effect=[search, page]))
     calls = [learn_call(key) for key in ("search", "learn:2", "learn:1", "learn:1")]
-    final = responses({"steps": [{"path": "learn:1", "text": "Answer.", "start": 1, "end": 1}]})()
+    final = responses({"steps": [{"path": "learn:1", "text": "private marker", "start": 1, "end": 1}]})()
     ask = Mock(side_effect=[SimpleNamespace(output=calls), final])
     result = asyncio.run(questions.answer("private marker", ask, session, agent="Planner", topic="managed-identities"))
-    assert url in result and "private marker" not in capsys.readouterr().out
+    assert url in result and "Example page" in result
+    assert "private marker" not in result + capsys.readouterr().out
     assert [call.args for call in session.call_tool.await_args_list] == [
         ("microsoft_docs_search", {"query": "What are managed identities for Azure resources"}),
         ("microsoft_docs_fetch", {"url": url})]
