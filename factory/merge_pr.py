@@ -130,6 +130,35 @@ def close_issues(description):
                 break
 
 
+def clean_up_branch(pr):
+    """GitHub sometimes leaves a branch behind after an automated squash merge."""
+    name, sha = pr["head"]["ref"], pr["head"]["sha"]
+    if name in (pr["base"]["ref"], pr["base"]["repo"]["default_branch"]):
+        return
+
+    branches = api_list("branches?per_page=100")
+    branch = next((item for item in branches if item["name"] == name), None)
+    if not branch:
+        print("Source branch already gone")
+        return
+    if branch["protected"] or branch["commit"]["sha"] != sha:
+        print("Kept the source branch: protected or changed")
+        return
+    pulls = api_list("pulls?state=open&per_page=100")
+    if any(name in (other["base"]["ref"], other["head"]["ref"]) for other in pulls):
+        print("Kept the source branch: still used by an open pull request")
+        return
+
+    # Unlike the REST delete endpoint, a lease refuses a push that raced with these checks.
+    ref = f"refs/heads/{name}"
+    subprocess.run(
+        ["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+         "push", f"--force-with-lease={ref}:{sha}", f"https://github.com/{os.environ['GH_REPO']}.git", f":{ref}"],
+        check=True, capture_output=True, timeout=30,
+    )
+    print("Deleted the merged source branch")
+
+
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
@@ -158,14 +187,22 @@ def main():
         raise SystemExit("::error::Not merged. A workflow may not merge changes to workflows, so run this script on a PC")
 
     # GitHub refuses this if a new commit arrived after the check above.
-    api(
+    result = api(
         f"pulls/{number}/merge", "-X", "PUT", "-f", "merge_method=squash", "-f", f"sha={sha}",
         "-f", f"commit_title={pr['title']} (#{number})", "-f", f"commit_message={pr['body'] or ''}",
     )
+    if result.get("merged") is not True:
+        raise SystemExit("::error::Not merged. GitHub did not confirm the merge")
     print(f"Merged #{number}")
-    if on_github:
-        close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
-        start_releases(needed_releases(paths))
+    try:
+        if on_github:
+            close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
+            start_releases(needed_releases(paths))
+    finally:
+        try:
+            clean_up_branch(pr)
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+            print(f"::warning::Merged #{number}, but check the source branch cleanup ({type(error).__name__})")
 
 
 if __name__ == "__main__":
