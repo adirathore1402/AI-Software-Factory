@@ -124,7 +124,7 @@ def conversation(current, event):
         if item["kind"] == "goal":
             require(value.lower() != "no", "Supply a replacement goal or confirm with yes")
             state["goal"] = value
-        state["answers"].append([item["question"], value])
+        state["answers"].append({"kind": item["kind"], "question": item["question"], "answer": value})
     state["open"] = [item for i, item in enumerate(state["open"]) if i not in answered]
     return state
 
@@ -148,7 +148,13 @@ def completed(current, state, result):
         lines.extend("- " + entry for entry in original)
         lines.extend("- " + plain(entry) for entry in entries if entry not in original)
     text = "\n".join(lines) + "\n"
-    specs.parse(path, text)
+    spec = specs.parse(path, text)
+    outcomes = (*spec.tests, *spec.criteria.values())
+    for item in state["answers"]:
+        if item["kind"] == "detail":
+            phrase = re.escape(item["answer"])
+            require(any(re.search(rf"(?<!\w){phrase}(?!\w)", line) for line in outcomes),
+                    "Planner omitted a confirmed answer")
     return text
 
 
@@ -159,6 +165,10 @@ def publish(current, state, result):
         if state["open"]:
             require(state["open"] == result["questions"], "Remaining questions changed")
         state["open"] = questions(result["questions"])
+        asked = {item["question"].casefold() for item in state["answers"]}
+        for item in state["open"]:
+            require(item["question"].casefold() not in asked, "Repeated question")
+            asked.add(item["question"].casefold())
         state["round"] = os.environ["GITHUB_RUN_ID"]
         endpoint = (f"issues/comments/{current['comment']}" if current["comment"]
                     else f"issues/{number}/comments")

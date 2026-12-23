@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 import clarify
+import deploy_agents
 import specs
 from checks import Problem
 
@@ -77,8 +78,34 @@ def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
                                             "criteria": ["Do not show zero for missing prices."]}))
     result = clarify.proposal(current, answered, planner)
     assert "Not available" in planner.call_args.args[1] and GOAL in planner.call_args.args[1]
+    monkeypatch.setattr(clarify.subprocess, "run", lambda *_a, **_kw: pytest.fail("Unexpected write"))
+    with pytest.raises(SystemExit, match="omitted"):
+        clarify.publish(current, answered, {**result, "tests": ["Missing: Unknown."]})
+    with pytest.raises(SystemExit, match="Repeated"):
+        clarify.publish(current, clarify.conversation(current, event), {"questions": QUESTIONS[1:]})
+    assert draft.comments[0]["body"] == current["body"]
     final = specs.parse(PATH, clarify.completed(current, answered, result))
     assert final.ask == GOAL and final.tests == ("A price is missing.", "Missing: Not available.", "Zero: 0.")
+
+
+def test_clear_example_in_planner_contract_completes_without_questions(draft):
+    _, planner = deploy_agents.read_agent(deploy_agents.FACTORY / "agents" / "planner.md")
+    example = planner.instructions.split("Clear draft example:\n", 1)[1].splitlines()
+    current = clarify.snapshot(1, draft.event)
+    current["request"] = clarify.draft(PATH, TEXT.replace("Make reports easier to read.", GOAL)
+                                       .replace("A price is missing.", "Missing: Unknown. Zero: 0."))
+    state = clarify.conversation(current, draft.event)
+
+    def contract(agent, prompt):
+        mode, payload = prompt.split("\n")
+        assert agent == "Planner" and mode == "DRAFT SPEC"
+        assert json.loads(payload) == json.loads(example[0])
+        return example[1]
+
+    result = clarify.proposal(current, state, contract)
+    assert "questions" not in result
+    spec = specs.parse(PATH, clarify.completed(current, state, result))
+    assert spec.ask == GOAL and spec.criteria and "Unknown" in spec.tests[0]
 
 
 def test_only_a_single_owner_draft_can_start(draft):
