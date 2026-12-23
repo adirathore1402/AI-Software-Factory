@@ -23,6 +23,9 @@ def trace_line(span):
         "duration_ms": (span.end_time - span.start_time) / 1_000_000,
         "status": span.status.status_code.name,
     }
+    retry = span.attributes.get("factory.retry")
+    if type(retry) is int and retry >= 0:
+        row["retry"] = retry
     for key in ("input_tokens", "output_tokens"):
         count = span.attributes.get(f"gen_ai.usage.{key}")
         if type(count) is int and count >= 0:
