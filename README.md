@@ -10,7 +10,7 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 After the Developer release, the owner can run **Actions > Ask the Developer > Run workflow** on `main`. Try “How does the factory create GitHub Issues from approved specifications?” Give only the question, without private information. Read the answer and commit-specific links in the run summary. Compare the cited paths with the `get_file_contents` entries in the job log.
 
-The Developer chooses paths through a read-only host, starting with an empty context. The host calls GitHub MCP at the run commit, never reads checkout files as evidence, and checks citation ranges against the files supplied. These checks verify the sources, not the interpretation. The budget is 12 reads and 80,000 characters per prompt. Missing evidence produces no claims. A failed connection stops the run. This mode does not change the product build or grant the agent write access.
+The Developer chooses paths through a read-only host, starting with an empty context. The host calls GitHub MCP at the run commit, never reads checkout files as evidence, and checks citation ranges against the files supplied. These checks verify the sources, not the interpretation. Only regular files listed at 64 KiB or less are available. The budget is 12 reads and 80,000 characters per prompt. Missing evidence produces no claims. A failed connection stops the run. This mode does not change the product build or grant the agent write access.
 
 ## Configure Azure locally
 

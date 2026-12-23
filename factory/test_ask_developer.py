@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -65,3 +66,16 @@ def test_budget_stops_before_an_extra_read(reader, monkeypatch):
     reader.side_effect = ["x" * 1000]
     monkeypatch.setattr(questions, "MAX_CONTEXT", 200)
     assert run({"read": ""})[0] == questions.INSUFFICIENT
+
+
+@pytest.mark.parametrize("size", [65537, None, -1])
+def test_file_size_checked_before_requesting_content(monkeypatch, size):
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_REPOSITORY", questions.FACTORY_REPO)
+    entry = {"name": "large.py", "type": "file", "size": size}
+    listing = SimpleNamespace(type="text", text=json.dumps([entry]))
+    session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(isError=False, content=[listing])))
+    ask = Mock(side_effect=['{"read":""}', '{"read":"large.py"}'])
+    assert asyncio.run(questions.answer("Explain it.", ask, session)) == questions.INSUFFICIENT
+    session.call_tool.assert_awaited_once()
+    assert session.call_tool.await_args.args[1]["path"] == ""

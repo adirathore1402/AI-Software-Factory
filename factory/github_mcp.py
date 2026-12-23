@@ -14,6 +14,7 @@ from mcp.shared.exceptions import McpError
 from specs import FACTORY_REPO
 
 TOOL = "get_file_contents"
+MAX_FILE_BYTES = 64 * 1024
 
 
 class ReadError(Exception):
@@ -66,7 +67,15 @@ async def read(session, path):
                 return text
             raise ReadError("Invalid GitHub MCP root listing") from None
         if isinstance(entries, list) and all(isinstance(item, dict) and "name" in item and "type" in item for item in entries):
-            return [entry["name"] + ("/" if entry["type"] == "dir" else "") for entry in entries]
+            # The agent can only request children listed at this immutable commit.
+            return [
+                entry["name"] + ("/" if entry["type"] == "dir" else "")
+                for entry in entries
+                if entry["type"] == "dir" or (
+                    entry["type"] == "file" and type(entry.get("size")) is int
+                    and 0 <= entry["size"] <= MAX_FILE_BYTES
+                )
+            ]
         if path:
             return text
     raise ReadError("Unexpected GitHub MCP response")
