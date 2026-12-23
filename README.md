@@ -162,6 +162,8 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 For a tracked factory review, the Approver must call `get_task_context` without arguments before deciding. The host verifies the assignment and returns only the pinned goal, examples, identifiers and assigned criteria. Check **Ask the Approver** for `get_task_context: success`. This confirms a read, not approval. A missing or invalid call blocks approval. Questions, spec reviews and product reviews cannot use the lookup.
 
+Tracked task comments show the verdict and, for changes, any assigned criterion IDs cited by the Approver. They omit model prose so the tool result cannot be copied into feedback. Each tracked review starts without the prior comment.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

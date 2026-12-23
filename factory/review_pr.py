@@ -155,9 +155,17 @@ def main():
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(
-                ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
+                ask, pr["title"], pr["body"], diff, commits, "" if requirement else last_review(pr["comments"]),
                 product=bool(issue),
             )
+            if requirement:
+                # A free-form response can echo the entire tool result.
+                assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))
+                cited = sorted(assigned.intersection(re.findall(r"\bAC-[0-9]{2}\b", explanation)))
+                explanation = ("Tracked task review passed." if approved else
+                               "Check the implementation and reported evidence against the approved task.")
+                if not approved and cited:
+                    explanation += " Review: " + ", ".join(cited) + "."
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:

@@ -375,6 +375,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
     issues = {f"issues/{n}": {"state": "open", "body": "Show blank"} for n in (32, 33)}
     monkeypatch.setattr(spec_issues, "api", issues.__getitem__)
     run_main.body = f"Closes #{linked}\n- AC-02: Ran the empty report check and observed {report}."
+    run_main.comments = [{"viewerDidAuthor": True, "body": (
+        f"### {review_pr.CHANGES_HEADING}\nGoalMarker ExampleMarker RuleMarker")}]
     run_main.diff = f"+Report: {report}\n"
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
@@ -401,7 +403,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                     raise AzureError(input[-1]["output"])
                 if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
                     verdict = "CHANGES"
-            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}")
+            summary = input[-1]["output"] + "\nAC-99" if lookup else ""
+            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}")
             item = SimpleNamespace(type="message", phase=None, content=[text])
         return SimpleNamespace(model="m", usage=None, output=[item])
 
@@ -414,7 +417,11 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
         assert "Marker" not in logs.out + logs.err + str(stopped.value)
         assert not output.exists() and not comment.exists()
     else:
-        assert run_main(None)[1] == f"state={expected}\n"
+        feedback, state = run_main(None)
+        assert state == f"state={expected}\n"
+        assert "Marker" not in feedback and "AC-99" not in feedback
+        if report == "blank":
+            assert "AC-02" in feedback
     assert create.call_count == turns
 
 
