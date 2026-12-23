@@ -111,6 +111,7 @@ def main():
         # which is true if the account running this command wrote it.
         number = os.environ["PR_NUMBER"]
         pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
+        pr["body"] = pr["body"] or ""
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
