@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -78,6 +79,18 @@ def test_search_limits_scope_and_only_returns_paths(session):
         "query": f'"flow" repo:{mcp.FACTORY_REPO}', "perPage": 8})
     with pytest.raises(mcp.ReadError):
         asyncio.run(mcp.search(session, "flow"))
+
+
+@pytest.mark.parametrize("repo", [mcp.FACTORY_REPO, "other/repo", None])
+def test_search_repository_object_must_identify_the_factory(session, repo):
+    item = {"path": "factory/specs.py", "repository": {"full_name": repo}}
+    text = json.dumps({"items": [item]})
+    session.call_tool.side_effect = [SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=text)])]
+    if repo == mcp.FACTORY_REPO:
+        assert asyncio.run(mcp.search(session, "specs")) == ["factory/specs.py"]
+    else:
+        with pytest.raises(mcp.ReadError, match="scope"):
+            asyncio.run(mcp.search(session, "specs"))
 
 
 def test_read_plain_file_and_timeout(session, monkeypatch):

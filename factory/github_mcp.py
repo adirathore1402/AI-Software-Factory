@@ -69,7 +69,11 @@ async def search(session, query):
         raise ReadError("Invalid search results")
     paths = []
     for item in data["items"]:
-        if not isinstance(item, dict) or item.get("repository") != FACTORY_REPO:
+        # The pinned MCP server flattens repository to a string; REST-shaped results keep full_name.
+        repository = item.get("repository") if isinstance(item, dict) else None
+        if isinstance(repository, dict):
+            repository = repository.get("full_name")
+        if repository != FACTORY_REPO:
             raise ReadError("Unexpected search scope")
         path = item.get("path")
         if isinstance(path, str) and path and valid_path(path):
