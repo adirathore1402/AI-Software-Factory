@@ -1,0 +1,16 @@
+name: Install GitHub MCP
+description: Install the verified Linux server and Python stdio client
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        python -m pip install -r factory/mcp-requirements.txt
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --proto '=https' \
+          https://github.com/github/github-mcp-server/releases/download/v2.4.2/github-mcp-server_Linux_x86_64.tar.gz -o server.tar.gz
+        echo '47a084424b711175ab45c596722d8c1c0bbbde0d23002c02702d7fdf1c67da9c  server.tar.gz' | sha256sum --check
+        mkdir github-mcp
+        tar -xzf server.tar.gz -C github-mcp github-mcp-server
+        echo "$RUNNER_TEMP/github-mcp" >> "$GITHUB_PATH"

@@ -1,0 +1,101 @@
+import asyncio
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from mcp.types import ErrorData
+
+import github_mcp as mcp
+
+
+@pytest.mark.parametrize("failure", ["missing", "schema", "protocol", None])
+def test_connection_contract(monkeypatch, failure):
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "test-only")
+    transport = MagicMock()
+    transport.return_value.__aenter__.return_value = ("in", "out")
+    monkeypatch.setattr(mcp, "stdio_client", transport)
+    client = MagicMock()
+    session = AsyncMock()
+    client.return_value.__aenter__.return_value = session
+    monkeypatch.setattr(mcp, "ClientSession", client)
+    fields = dict.fromkeys(["owner", "repo", "path", "ref"], {})
+    if failure == "schema":
+        del fields["ref"]
+    tool = SimpleNamespace(name="get_file_contents", inputSchema={"properties": fields})
+    session.list_tools.return_value = SimpleNamespace(tools=[] if failure == "missing" else [tool])
+    if failure == "protocol":
+        session.initialize.side_effect = mcp.McpError(ErrorData(code=-32603, message="private error"))
+
+    async def open_session():
+        async with mcp.connect() as opened:
+            assert opened is session
+
+    if failure:
+        with pytest.raises(mcp.ReadError, match="^GitHub MCP (protocol failure|content tool unavailable)$"):
+            asyncio.run(open_session())
+    else:
+        asyncio.run(open_session())
+    server = transport.call_args.args[0]
+    assert server.args == ["stdio", "--read-only", "--tools", "get_file_contents"]
+    assert server.env == {"GITHUB_PERSONAL_ACCESS_TOKEN": os.environ["GITHUB_PERSONAL_ACCESS_TOKEN"]}
+    session.call_tool.assert_not_awaited()
+
+
+@pytest.fixture
+def session(monkeypatch):
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_REPOSITORY", mcp.FACTORY_REPO)
+    root = SimpleNamespace(type="text", text='[{"name":"README.md","type":"file"}]')
+    file = SimpleNamespace(type="resource", resource=SimpleNamespace(text="private fixture"))
+    return SimpleNamespace(call_tool=AsyncMock(side_effect=[
+        SimpleNamespace(isError=False, content=[item]) for item in (root, file)
+    ]))
+
+
+def test_check_uses_two_scoped_reads_and_logs_no_content(session, capsys):
+    asyncio.run(mcp.check(session, "private fixture"))
+    owner, repo = mcp.FACTORY_REPO.split("/")
+    assert [c.args for c in session.call_tool.call_args_list] == [
+        ("get_file_contents", {"owner": owner, "repo": repo, "ref": "a" * 40, "path": path})
+        for path in ("", "README.md")
+    ]
+    output = capsys.readouterr().out
+    assert "private fixture" not in output and "a" * 40 in output
+
+
+def test_read_plain_file_and_timeout(session, monkeypatch):
+    session.call_tool.side_effect = [SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text="# Title")])]
+    assert asyncio.run(mcp.read(session, "README.md")) == "# Title"
+    monkeypatch.setattr(mcp, "connect", lambda: (_ for _ in ()).throw(TimeoutError("private error")))
+    with pytest.raises(SystemExit, match="^GitHub MCP verification timed out$"):
+        asyncio.run(mcp.main())
+
+
+@pytest.mark.parametrize("path", [{"tool": "create_issue"}, {"repo": "other"}, {"sha": "main"}])
+def test_no_tool_or_scope_override(session, path):
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.read(session, path))
+    session.call_tool.assert_not_called()
+
+
+def test_no_fallback_on_failure_or_mismatch(session):
+    with pytest.raises(mcp.ReadError, match="mismatch"):
+        asyncio.run(mcp.check(session, "different"))
+    session.call_tool.side_effect = [SimpleNamespace(isError=True)]
+    with pytest.raises(mcp.ReadError, match="read failed"):
+        asyncio.run(mcp.check(session, "private fixture"))
+
+
+def test_invalid_scope_never_reaches_server(session, monkeypatch):
+    for path in ("../README.md", "/README.md", "README.md?ref=main"):
+        with pytest.raises(mcp.ReadError):
+            asyncio.run(mcp.read(session, path))
+    monkeypatch.setenv("GITHUB_SHA", "main")
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.read(session, "README.md"))
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "other/repo")
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.read(session, "README.md"))
+    session.call_tool.assert_not_called()
