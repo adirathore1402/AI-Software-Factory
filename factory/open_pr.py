@@ -12,6 +12,7 @@ from pathlib import Path
 
 from checks import check_safe_to_run, check_secrets, parse_files
 from orchestrator import read_files, save
+from product_request import ready_request
 from project import ROOT
 
 
@@ -40,7 +41,7 @@ The factory ran the tests in a sealed container and they passed.
 
 def main():
     number = int(os.environ["ISSUE_NUMBER"])
-    title = " ".join(os.environ["ISSUE_TITLE"].split())
+    title, digest = ready_request(number)
     branch = f"agent/issue-{number}"
 
     files, _ = parse_files(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -52,8 +53,9 @@ def main():
     run("git", "switch", "-c", branch)
     save(files)
     run("git", "add", "--", *files)
-    run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}")
-    run("git", "push", "origin", branch)
+    run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}", "-m", f"Factory-request: {digest}")
+    tag = f"refs/tags/factory-request/issue-{number}"
+    run("git", "push", "--atomic", f"--force-with-lease={tag}:", "origin", branch, f"HEAD:{tag}")
 
     # Without --base, gh uses the repo's default branch.
     run("gh", "pr", "create", "--head", branch, "--title", title, "--body", description(number, files))

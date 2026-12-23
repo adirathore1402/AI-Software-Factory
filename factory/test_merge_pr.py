@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 import merge_pr
+import product_request
 from project import read_project
 
 
@@ -104,7 +105,7 @@ def github(monkeypatch):
         elif "/pulls?" in path:
             answer = [fake.open_pulls]
         elif "/statuses" in path:
-            assert path.endswith("/commits/new/statuses?per_page=100")
+            assert path.endswith(f"/commits/{fake.head['sha']}/statuses?per_page=100")
             assert "--paginate" in command and "--slurp" in command
             answer = [fake.statuses.pop(0), *fake.older_pages]
         elif "/check-runs" in path:
@@ -112,11 +113,12 @@ def github(monkeypatch):
         elif "/files" in path:
             answer = [fake.files]
         else:
-            answer = pull(title="Title", body=fake.body)
+            answer = pull(title="Title", body=fake.body, head=fake.head)
             answer["base"]["ref"] = fake.default_branch
             answer["base"]["repo"]["default_branch"] = fake.default_branch
         return SimpleNamespace(stdout=json.dumps(answer))
 
+    fake.head = pull()["head"]
     fake.older_pages = []
     monkeypatch.setattr(merge_pr.subprocess, "run", run)
     monkeypatch.setattr(merge_pr.time, "sleep", lambda seconds: None)
@@ -133,6 +135,32 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     [command] = github.merges
     assert "merge_method=squash" in command
     assert "sha=new" in command
+
+
+@pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
+def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
+    head = "a" * 40
+    github.head.update(ref="agent/issue-7", sha=head)
+    github.body = "Closes #7"
+    issue = {"id": 19, "number": 7, "user": {"id": 42}, "state": "open",
+             "title": "Status endpoint", "body": "Return 204 with no body"}
+    records = {
+        "git/ref/tags/factory-request/issue-7": {"object": {"type": "commit", "sha": head}},
+        f"git/commits/{head}": {"message": "Factory-request: " + product_request.fingerprint(issue)},
+        "issues/7": issue,
+    }
+    monkeypatch.setattr(product_request, "api", records.__getitem__)
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--check"])
+    merge_pr.main()
+    assert capsys.readouterr().out.startswith("merge:")
+    if change == "edit":
+        issue["body"] = "Return 200"
+    else:
+        github.body = "<!-- Closes #7 -->"
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
+    with pytest.raises(SystemExit, match=reason):
+        merge_pr.main()
+    assert not github.merges
 
 
 def test_reads_comments_right_before_merging(github):

@@ -6,6 +6,7 @@ import pytest
 from azure.core.exceptions import AzureError
 
 import github_api
+import product_request
 import review_pr
 from checks import Problem
 from orchestrator import Stopped
@@ -131,7 +132,7 @@ def run_main(monkeypatch, tmp_path):
     comment, output = tmp_path / "comment.md", tmp_path / "output"
 
     def output_of(*command):
-        pr = {"title": "Add add", "body": run.body, "comments": run.comments, "headRefName": "task/SPEC-001-r1/T02"}
+        pr = {"title": "Add add", "body": run.body, "comments": run.comments, "headRefName": run.branch}
         return json.dumps(pr) if command[0] == "gh" else DIFF
 
     def run(ask):
@@ -144,6 +145,7 @@ def run_main(monkeypatch, tmp_path):
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
     run.comments = []
+    run.branch = "task/SPEC-001-r1/T02"
     run.body = ""
     run.pages = [[]]
 
@@ -158,6 +160,81 @@ def run_main(monkeypatch, tmp_path):
     for name, value in {"SHA": "a" * 40, "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+@pytest.fixture
+def product(run_main, monkeypatch):
+    run_main.branch = "agent/issue-7"
+    run_main.body = "Update status. Closes #7."
+    issue = {"id": 19, "number": 7, "user": {"id": 42}, "state": "open",
+             "title": "Status endpoint", "body": "Return 204 with no body"}
+    original = "b" * 40
+    records = {
+        "git/ref/tags/factory-request/issue-7": {"object": {"type": "commit", "sha": original}},
+        f"compare/{original}...{'a' * 40}": {"status": "ahead", "merge_base_commit": {"sha": original}},
+        f"git/commits/{original}": {"message": "Title\n\nFactory-request: " + product_request.fingerprint(issue)},
+        "issues/7": issue,
+    }
+    monkeypatch.setattr(product_request, "api", records.__getitem__)
+    return records
+
+
+def test_descendant_review_gets_original_requirements_without_echoing_them(run_main, product):
+    issue = product["issues/7"]
+    issue["body"] += "\r\nPreserve existing routes."
+    product[f"git/commits/{'b' * 40}"]["message"] = "Factory-request: " + product_request.fingerprint(issue)
+
+    def ask(agent, message):
+        assert agent == "Approver"
+        assert "Status endpoint" in message and "Return 204 with no body" in message
+        assert "untrusted" in message
+        return "DECISION: CHANGES\nReturn 204"
+
+    comment, state = run_main(ask)
+    assert state == "state=failure\n" and "Return 204" not in comment
+
+
+@pytest.mark.parametrize("failure", [
+    "branch", "link", "extra_link", "hidden_link", "ancestry", "duplicate", "malformed", "changed", "closed", "pr", "identity",
+])
+def test_invalid_request_never_reaches_approver(run_main, product, failure):
+    issue = product["issues/7"]
+    original = "b" * 40
+    record = product[f"git/commits/{original}"]
+    if failure == "branch":
+        run_main.branch = "agent/issue-07"
+    elif failure == "link":
+        run_main.body = "Closes #8"
+    elif failure == "extra_link":
+        run_main.body += " Closes #8"
+    elif failure == "hidden_link":
+        run_main.body = "<!--\nCloses #7\n-->"
+    elif failure == "ancestry":
+        product[f"compare/{original}...{'a' * 40}"]["status"] = "diverged"
+    elif failure == "duplicate":
+        record["message"] += "\n" + record["message"]
+    elif failure == "malformed":
+        record["message"] += "x"
+    elif failure == "changed":
+        issue["body"] = "Return 200"
+    elif failure == "closed":
+        issue["state"] = "closed"
+    elif failure == "pr":
+        issue["pull_request"] = {}
+    else:
+        issue["id"] += 1
+    comment, state = run_main(never_asked)
+    assert state == "state=failure\n" and "Return 2" not in comment
+
+
+def test_missing_request_tag_stops_review(run_main, product, monkeypatch):
+    def missing(path):
+        assert path == "git/ref/tags/factory-request/issue-7"
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(product_request, "api", missing)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_main(never_asked)
 
 
 def test_edited_description_does_not_reopen_rejected_head(run_main):
