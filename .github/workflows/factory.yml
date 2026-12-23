@@ -2,6 +2,14 @@ name: Factory
 
 # Starts when the owner adds the "ready" label to their own Issue.
 on:
+  workflow_call:
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      FOUNDRY_PROJECT_ENDPOINT:
+        required: true
   issues:
     types: [labeled]
 
@@ -9,15 +17,17 @@ permissions: {}
 
 env:
   GH_REPO: ${{ github.repository }}
+  PROJECT_DIR: ${{ github.workspace }}
   ISSUE_NUMBER: ${{ github.event.issue.number }}
 
 jobs:
   start:
-    # 150662857 is the owner's permanent GitHub ID. Nobody else can start the factory.
     if: >-
+      github.event_name == 'issues' && github.event.action == 'labeled' &&
+      github.ref == 'refs/heads/main' &&
       github.event.label.name == 'ready' &&
-      github.event.sender.id == 150662857 &&
-      github.event.issue.user.id == 150662857
+      github.event.sender.id == github.event.repository.owner.id &&
+      github.event.issue.user.id == github.event.repository.owner.id
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -42,17 +52,24 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       - name: Build the sealed test container
         env:
-          FACTORY: ${{ steps.factory.outputs.path }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
         run: docker build --quiet --tag factory-tests "$FACTORY/sandbox"
       - name: Run the agents
         env:
-          FACTORY: ${{ steps.factory.outputs.path }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
           TEST_IMAGE: factory-tests
           RESULT_FILE: ${{ runner.temp }}/result.json
@@ -82,7 +99,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
         with:
           sign-in: 'false'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -91,7 +114,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Open the pull request
         env:
-          FACTORY: ${{ steps.factory.outputs.path }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
         run: |
