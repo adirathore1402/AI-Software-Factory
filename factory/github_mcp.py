@@ -72,10 +72,12 @@ async def record(session, key, allowed):
         raise ReadError("Invalid live record")
     if kind == "checks":
         runs = data.get("check_runs")
-        if not isinstance(runs, list) or data.get("total_count") != len(runs) or not all(isinstance(run, dict) for run in runs):
+        count = data.get("total_count")
+        if (not isinstance(runs, list) or type(count) is not int or count != len(runs)
+                or not all(isinstance(run, dict) for run in runs)):
             raise ReadError("Incomplete check results")
         return json.dumps([{k: run.get(k) for k in ("name", "status", "conclusion")} for run in runs], indent=2)
-    if data.get("number") != number or (kind == "issue" and data.get("pull_request")):
+    if type(data.get("number")) is not int or data["number"] != number or (kind == "issue" and data.get("pull_request")):
         raise ReadError("Wrong live record")
     fields = ("number", "title", "state", "body", "merged", "draft", "updated_at")
     return json.dumps({k: data[k] for k in fields if k in data}, indent=2, ensure_ascii=False)

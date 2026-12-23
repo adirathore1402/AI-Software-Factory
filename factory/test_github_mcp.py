@@ -113,6 +113,11 @@ def test_record_scope_and_responses_fail_closed(session, monkeypatch):
 
 @pytest.mark.parametrize("key,body", [
     ("issue:1", '{"number":2}'),
+    ("issue:1", '{"number":true}'),
+    ("issue:1", '{"number":1.0}'),
+    ("pr:1", '{"number":true}'),
+    ("pr:1", '{"number":1.0}'),
+    ("checks:1", '{"total_count":false,"check_runs":[]}'),
     ("checks:1", '{"total_count":2,"check_runs":[]}'),
     ("pr:1", "x" * 65537),
 ])
