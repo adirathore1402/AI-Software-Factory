@@ -45,7 +45,11 @@ def snapshot(root):
 
 
 def tests_clamp(text):
-    for function in ast.parse(text).body:
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    for function in module.body:
         if not isinstance(function, ast.FunctionDef) or not function.name.startswith("test_") or function.name == "test_":
             continue
         pending = list(function.body)

@@ -78,6 +78,15 @@ def test_assignment_and_qualified_call_reach_grading(run, capsys):
     assert not pilot.delivered({**GOOD, TEST: assigned[TEST]}, assigned)
 
 
+def test_invalid_test_syntax_does_not_abort_pair(run, capsys):
+    malformed = {**CHANGE, TEST: "def test_invalid(:"}
+    assert not pilot.tests_clamp(malformed[TEST])
+    run(*map(answer, [ALLOW, as_reply(malformed), ALLOW, "1. Plan", REPLY, ALLOW, APPROVE]))
+    pair = json.loads(capsys.readouterr().out)["batch"]["tasks"][0]
+    assert not pair["single"]["completed"] and pair["team"]["completed"]
+    pilot.grader.grade.assert_called_once_with(GOOD, CHANGE)
+
+
 def test_threshold_and_refusal_are_scored(run, capsys, monkeypatch):
     monkeypatch.setattr(pilot, "monotonic_ns", Mock(side_effect=[0, 35_800_000, 40_000_000, 44_000_000]))
     run(answer(ALLOW, inputs=49990), answer(BLOCK))
