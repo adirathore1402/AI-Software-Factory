@@ -2,7 +2,7 @@
 
 ## Product ask
 
-Make the Developer prove requested behavior with meaningful tests and fix reported failures without losing working behavior.
+Have the Developer return complete changed project files with tests for the requested results and boundaries. On retry, correct the reported failure without weakening the tests or removing unrelated behavior.
 
 ## Tests
 
