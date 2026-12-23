@@ -172,6 +172,9 @@ def main():
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
+        ready = os.getenv("MERGE_READY_SHA")
+        if ready and ready != sha:
+            raise SystemExit("::error::Head changed while waiting for tests")
         statuses = api_list(f"commits/{sha}/statuses?per_page=100")
         checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
         paths = changed_paths(number)
@@ -210,14 +213,18 @@ def main():
                     print("::warning::Pre-merge activity update failed")
                 continue  # Recheck all gates after publication.
             break
-        if action == "stop" or time.monotonic() > deadline:
+        if ready or action == "stop" or time.monotonic() > deadline:
             raise SystemExit(f"::error::Not merged. {reason}")
         time.sleep(15)
 
     # GitHub refuses this if a new commit arrived after the check above.
+    releases = needed_releases(paths)
+    message = pr["body"] or ""
+    if on_github and os.environ["GH_REPO"] == FACTORY_REPO:
+        message += "\n\nFactory-releases: " + (",".join(releases) or "none")
     result = api(
         f"pulls/{number}/merge", "-X", "PUT", "-f", "merge_method=squash", "-f", f"sha={sha}",
-        "-f", f"commit_title={pr['title']} (#{number})", "-f", f"commit_message={pr['body'] or ''}",
+        "-f", f"commit_title={pr['title']} (#{number})", "-f", f"commit_message={message}",
     )
     if result.get("merged") is not True:
         raise SystemExit("::error::Not merged. GitHub did not confirm the merge")
@@ -230,7 +237,7 @@ def main():
                     ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
                     check=True,
                 )
-            start_releases(needed_releases(paths), pr["base"]["ref"])
+            start_releases(releases, pr["base"]["ref"])
     finally:
         try:
             clean_up_branch(pr)

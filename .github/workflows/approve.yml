@@ -61,6 +61,7 @@ jobs:
     outputs:
       state: ${{ steps.review.outputs.state }}
       branch: ${{ steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
     environment: factory
     permissions:
       contents: read
@@ -150,10 +151,32 @@ jobs:
     with:
       pr: ${{ github.event.pull_request.number || inputs.pr }}
 
+  wait-for-tests:
+    needs: review
+    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    permissions:
+      checks: read
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.review.outputs.sha }}
+        run: |
+          for attempt in {1..60}; do
+            test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$SHA"
+            state=$(gh api --paginate --slurp "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '[.[].check_runs[] | select(.name=="test" and .app.slug=="github-actions")] | max_by(.id).status')
+            if [ "$state" = completed ]; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+
   merge:
-    needs: [review, reviewed]
+    needs: [review, reviewed, wait-for-tests]
     if: >-
-      !cancelled() && needs.review.result == 'success' &&
+      !cancelled() && needs.review.result == 'success' && needs.wait-for-tests.result == 'success' &&
       needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
@@ -186,6 +209,7 @@ jobs:
           sign-in: 'false'
       - name: Merge and start the needed releases
         env:
+          MERGE_READY_SHA: ${{ needs.review.outputs.sha }}
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"

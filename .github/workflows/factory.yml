@@ -87,10 +87,15 @@ jobs:
   # Can write to the repo. Has no Azure login and never runs the agents' code.
   open-pr:
     needs: build
+    concurrency:
+      group: activity-agent/issue-${{ github.event.issue.number }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
+      checks: read
+      statuses: read
       contents: write
       issues: write
       pull-requests: write
@@ -123,9 +128,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
           python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json"
+          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
+          if [ "$GH_REPO" = 'adirathore1402/AI-Software-Factory' ]; then
+            ACTIVITY_BRANCH="agent/issue-$ISSUE_NUMBER" TARGET_PR="$number" python "$FACTORY/activity.py" \
+              || echo "::warning::Could not publish initial activity"
+          fi
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
-          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
           gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$number"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
 

@@ -29,12 +29,12 @@ def branches(number, event):
     if run["head_branch"] != "main":
         return []
     if run["path"] == ".github/workflows/spec-issues.yml":
-        if run["conclusion"] != "success":
-            return []
         match = re.fullmatch(r"Spec handoff PR ([0-9]+)", run["display_title"])
         require(match, "Missing handoff identity")
         spec, _ = approved_spec(match[1])
-        return [(f"task/{spec.key}/{task}", 0) for task in spec.tasks]
+        return [(f"task/{spec.key}/{task}", 0) for task in spec.tasks
+                if run["conclusion"] == "success" or any(
+                    "/issue-" in ref["ref"] for ref in api(f"git/matching-refs/tags/factory-task/{spec.key}/{task}/"))]
     return [(pr["head"]["ref"], pr["number"]) for pr in api_list(f"commits/{sha}/pulls")
             if pr["merge_commit_sha"] == sha]
 
@@ -75,8 +75,14 @@ def checks(sha):
         bot = next(s for s in trusted if s["state"] == "failure")
     elif bot:
         review = {"success": "approved", "error": "error"}.get(bot["state"], "pending")
-    if tests == "failed" or review == "changes requested":
+    latest = next((s for s in statuses if s["context"] == "Approval bot"), None)
+    blocked = latest and (latest["creator"] or {}).get("login") != BOT_LOGIN
+    if blocked:
+        review += " (gate blocked: untrusted latest status)"
+    if tests == "failed" or review.startswith("changes requested"):
         action = "Make corrections on a new commit."
+    elif blocked:
+        action = "Investigate the conflicting approval status."
     elif review == "error":
         action = "Investigate the review run."
     elif "pending" in (tests, review):
@@ -102,7 +108,16 @@ def release(name, sha):
     return label, "passed" if run["conclusion"] == "success" else "failed"
 
 
-def historical_releases(merge, paths):
+def historical_releases(merge, paths, automated=False):
+    if automated:
+        message = api(f"git/commits/{merge}")["message"]
+        marker = re.fullmatch(r"Factory-releases: ([\w.,-]+)", message.rstrip().splitlines()[-1])
+        if marker:
+            if marker[1] != "none":
+                for name in marker[1].split(","):
+                    require(re.fullmatch(r"[\w.-]+\.ya?ml", name), "Unexpected release name")
+                    yield name
+            return
     blob = api(f"contents/factory.toml?ref={merge}")
     require(blob["encoding"] == "base64", "Missing release configuration")
     rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
@@ -124,7 +139,8 @@ def progress(pr, writer):
         merge = pr["merge_commit_sha"]
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
-        for name in historical_releases(merge, changed_paths(n)):
+        automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
+        for name in historical_releases(merge, changed_paths(n), automated):
             link, state = release(name, merge)
             lines.append(f"- Release {link}: {state}")
             states.add(state)

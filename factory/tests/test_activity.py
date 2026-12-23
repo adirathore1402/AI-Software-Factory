@@ -67,6 +67,8 @@ def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkey
     bot = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")
     data["commits/A/statuses"].append(bot)
     data["commits/A/statuses"].insert(0, dict(bot, creator=dict(login="other"), state="failure"))
+    expect("passed", "approved", "gate blocked", "conflicting approval")
+    data["commits/A/statuses"].pop(0)
     expect("passed", "approved", "Await merge")
     pr["head"]["sha"] = "B"
     pr["user"]["login"] = "SampleAuthor"
@@ -149,6 +151,11 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
     run = dict(path=".github/workflows/spec-issues.yml", display_title="Spec handoff PR 17",
                head_sha="advanced", head_branch="main", conclusion="success")
     assert a.branches(None, {"workflow_run": run}) == [(branch, 0)]
+    run["conclusion"] = "failure"
+    spec.tasks.append("T02")
+    with monkeypatch.context() as m:
+        m.setattr(a, "api", lambda path: [{"ref": path + "issue-20-99"}] if "T01" in path else [])
+        assert a.branches(None, {"workflow_run": run}) == [(branch, 0)]
     a.refresh(branch)
     data["pulls"].extend([pr, dict(pr, number=22)])
     assert a.branches("21", {}) == [(branch, 21)]
@@ -187,6 +194,8 @@ def test_release_rules_pinned_to_merge(monkeypatch):
         return dict(encoding="base64", content=base64.b64encode(text.encode()))
     monkeypatch.setattr(a, "api", read)
     assert list(a.historical_releases("M", {"src/a"})) == ["old.yml"]
+    monkeypatch.setattr(a, "api", lambda path: dict(message="Change release rules\n\nFactory-releases: prior.yml"))
+    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["prior.yml"]
 
 
 def test_activity_never_replaces_review_feedback():
