@@ -14,10 +14,11 @@ import subprocess
 import sys
 import time
 
+from github_api import BOT_LOGIN, api, api_list
 from project import PROJECT
+from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
 
-BOT_LOGIN = "github-actions[bot]"
 WAIT_MINUTES = 15
 
 
@@ -54,17 +55,6 @@ def decide(pr, reviews, threads, statuses, checks):
     if not newest or newest["status"] != "completed":
         return "wait", "Waiting for the tests"
     return "merge", "The Approval bot approved, the tests passed and no comment is unresolved"
-
-
-def api(path, *options):
-    command = ["gh", "api", f"repos/{os.environ['GH_REPO']}/{path}", *options]
-    done = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
-    return json.loads(done.stdout)
-
-
-def api_list(path, key=None):
-    pages = api(path, "--paginate", "--slurp")
-    return [item for page in pages for item in (page[key] if key else page)]
 
 
 def comments(number):
@@ -171,6 +161,8 @@ def main():
         statuses = api_list(f"commits/{sha}/statuses?per_page=100")
         checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
         paths = changed_paths(number)
+        if os.environ["GH_REPO"] == FACTORY_REPO:
+            task_context(pr["head"]["ref"], pr["body"] or "", paths)
         # Read last, because GitHub's merge request cannot refuse a comment added after this.
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)

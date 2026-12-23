@@ -130,7 +130,7 @@ def run_main(monkeypatch, tmp_path):
     comment, output = tmp_path / "comment.md", tmp_path / "output"
 
     def output_of(*command):
-        pr = {"title": "Add add", "body": "", "comments": run.comments}
+        pr = {"title": "Add add", "body": "", "comments": run.comments, "headRefName": "task/SPEC-001-r1/T02"}
         return json.dumps(pr) if command[0] == "gh" else DIFF
 
     def run(ask):
@@ -148,6 +148,21 @@ def run_main(monkeypatch, tmp_path):
     for name, value in {"SHA": "abcdef1234", "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+def test_tracked_requirements_reach_the_approver(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-07: Pinned requirement")
+    messages = []
+
+    def ask(agent, message):
+        messages.append(message)
+        return "DECISION: APPROVE"
+
+    run_main(ask)
+    assert "AC-07: Pinned requirement" in messages[0]
 
 
 @pytest.mark.parametrize("verdict, expected", [

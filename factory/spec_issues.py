@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from merge_pr import BOT_LOGIN, api, api_list
+from github_api import BOT_LOGIN, api, api_list
 from specs import FACTORY_REPO, PATH, parse
 
 
@@ -77,7 +77,57 @@ def linked(refs):
     return issue["number"]
 
 
-def handoff(spec, sha, task):
+def load_spec(key, ref):
+    blob = api(f"contents/specs/{key}.md?ref={ref}")
+    require(blob["encoding"] == "base64", "Cannot read specification")
+    return parse(f"specs/{key}.md", base64.b64decode(blob["content"]).decode("utf-8"))
+
+
+def tracked(key, task):
+    prefix = f"factory-task/{key}/{task}/"
+    sha = api(f"git/ref/tags/{prefix}claim")["object"]["sha"]
+    return sha, linked(records(prefix, sha))
+
+
+def task_context(branch, body, paths):
+    """Both review and merge resolve the requirement independently of editable Issue text."""
+    match = re.fullmatch(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})", branch)
+    if not match and not branch.startswith("task/"):
+        if (len(paths) == 1 and PATH.fullmatch(next(iter(paths)))) or (
+            paths and all(path.startswith("product/") for path in paths)
+        ):
+            return ""
+    require(match, "Use a tracked task branch: task/SPEC-001-r1/T01")
+    key, task = match.groups()
+    sha, number = tracked(key, task)
+    spec = load_spec(key, sha)
+    active(spec, sha)
+    require(task in spec.tasks, "Task not assigned in this revision")
+    require(api(f"issues/{number}")["state"] == "open", "Task Issue is not open")
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    require(re.findall(r"\bcloses #(\d+)\b", body, re.I) == [str(number)], f"Expected Closes #{number}")
+    lines = [f"{key} / {task}: {spec.ask}"]
+    for rule in spec.tasks[task]:
+        require(re.search(rf"^- {rule}: [^\s].+", body, re.MULTILINE), f"Missing evidence for {rule}")
+        lines.append(f"{rule}: {spec.criteria[rule]}")
+    return "\n".join(lines)
+
+
+def supersede(spec):
+    name, revision = spec.key.split("-r")
+    if revision == "1":
+        return []
+    prior = load_spec(f"{name}-r{int(revision) - 1}", "main")
+    numbers = [tracked(prior.key, task)[1] for task in prior.tasks]
+    for task, number in zip(prior.tasks, numbers, strict=True):
+        if api(f"issues/{number}")["state"] == "open":
+            title = f"{prior.key} / {task} (superseded by {spec.key})"
+            api(f"issues/{number}", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=not_planned",
+                "-f", f"title={title}")
+    return numbers
+
+
+def handoff(spec, sha, task, previous=()):
     prefix = f"factory-task/{spec.key}/{task}/"
     marker = f"<!-- {prefix}{sha} -->"
     refs = records(prefix, sha)
@@ -85,6 +135,8 @@ def handoff(spec, sha, task):
         return linked(refs)
     if not refs and reserve(prefix, "claim", sha):
         lines = [f"- {key}: {spec.criteria[key]}" for key in spec.tasks[task]]
+        if previous:
+            lines.extend(["", "Previous tasks: " + ", ".join(f"#{number}" for number in previous)])
         url = f"https://github.com/{FACTORY_REPO}/blob/{sha}/specs/{spec.key}.md"
         body = "\n".join([marker, "", spec.ask, "", f"[{spec.key}]({url}) / {task}", "", *lines])
         issue = api("issues", "-X", "POST", "-f", f"title={spec.key} / {task}", "-f", f"body={body}")
@@ -114,9 +166,11 @@ def main():
     require(os.environ["GH_REPO"] == FACTORY_REPO and os.environ["GITHUB_REF"] == "refs/heads/main",
             "Expected a factory workflow on main")
     spec, sha = approved_spec(os.environ["PR_NUMBER"])
+    active(spec, sha)
+    previous = supersede(spec)
     for task in spec.tasks:
         active(spec, sha)
-        number = handoff(spec, sha, task)
+        number = handoff(spec, sha, task, previous)
         print(f"{spec.key} {task}: Issue #{number}")
 
 

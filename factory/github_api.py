@@ -1,0 +1,18 @@
+"""Repository-scoped GitHub requests shared by review, merge and spec handoff."""
+
+import json
+import os
+import subprocess
+
+BOT_LOGIN = "github-actions[bot]"
+
+
+def api(path, *options):
+    command = ["gh", "api", f"repos/{os.environ['GH_REPO']}/{path}", *options]
+    done = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+    return json.loads(done.stdout)
+
+
+def api_list(path, key=None):
+    pages = api(path, "--paginate", "--slurp")
+    return [item for page in pages for item in (page[key] if key else page)]
