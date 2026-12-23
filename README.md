@@ -68,6 +68,12 @@ Each task has a repository-local tag prefix such as `factory-task/SPEC-001-r1/T0
 
 After a lost response, replay looks for the exact bot-created marker across open and closed Issues. A unique match repairs the link. No match, multiple matches or conflicting records stop the run. Inspect the original run and task records before resolving uncertainty; never clear a claim just to retry. Replays of linked tasks reuse the number without reopening closed Issues.
 
+### Implement a factory task
+
+Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual linked Issue number) in the PR and one line per assigned criterion under **How it was tested**, for example `- AC-07: test_missing_evidence passed and rejected the missing result.` Include the actual checks and observed outcomes. The Approver receives the criteria from the pinned spec. The merge script rechecks the task, active revision and evidence lines. The factory's spec-only and product-only PRs and other repositories do not need a task branch.
+
+A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

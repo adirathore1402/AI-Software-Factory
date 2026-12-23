@@ -130,7 +130,7 @@ def run_main(monkeypatch, tmp_path):
     comment, output = tmp_path / "comment.md", tmp_path / "output"
 
     def output_of(*command):
-        pr = {"title": "Add add", "body": "", "comments": run.comments}
+        pr = {"title": "Add add", "body": run.body, "comments": run.comments, "headRefName": "task/SPEC-001-r1/T02"}
         return json.dumps(pr) if command[0] == "gh" else DIFF
 
     def run(ask):
@@ -143,11 +143,42 @@ def run_main(monkeypatch, tmp_path):
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
     run.comments = []
+    run.body = ""
     monkeypatch.setenv("GH_REPO", "owner/project")
     monkeypatch.setattr(review_pr, "output_of", output_of)
     for name, value in {"SHA": "abcdef1234", "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+def test_null_task_description_reports_missing_link(run_main, monkeypatch):
+    import spec_issues
+
+    run_main.body = None
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
+    monkeypatch.setattr(spec_issues, "tracked", lambda key, task: ("abc", 67))
+    monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: review_pr.specs.Spec(key, "", {}, {"T02": []}))
+    monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
+    monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open"})
+    comment, state = run_main(never_asked)
+    assert "Expected Closes #67" in comment and state == "state=failure\n"
+
+
+def test_tracked_requirements_reach_the_approver(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-07: Pinned requirement")
+    messages = []
+
+    def ask(agent, message):
+        messages.append(message)
+        return "DECISION: APPROVE"
+
+    run_main(ask)
+    assert "AC-07: Pinned requirement" in messages[0]
 
 
 @pytest.mark.parametrize("verdict, expected", [

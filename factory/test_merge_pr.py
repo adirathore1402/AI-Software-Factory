@@ -286,6 +286,18 @@ def test_only_a_merged_factory_spec_dispatches_its_pr_number(github, monkeypatch
     assert calls == [["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", "pr=7"]]
 
 
+def test_rechecks_task_revision_before_merge_even_with_green_checks(github, monkeypatch):
+    monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
+
+    def outdated(*args):
+        raise SystemExit("superseded")
+
+    monkeypatch.setattr(merge_pr, "task_context", outdated)
+    with pytest.raises(SystemExit, match="superseded"):
+        merge_pr.main()
+    assert not github.merges
+
+
 def test_workflow_changes_are_merged_on_a_pc(github):
     github.files = [{"filename": ".github/workflows/build.yml"}]
     merge_pr.main()

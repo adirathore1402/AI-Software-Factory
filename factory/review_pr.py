@@ -12,7 +12,9 @@ from pathlib import Path
 
 import specs
 from checks import Problem, check_secrets
+from merge_pr import changed_paths
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
+from spec_issues import task_context
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -107,13 +109,22 @@ def main():
     try:
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
-        pr = json.loads(output_of("gh", "pr", "view", os.environ["PR_NUMBER"], "--json", "title,body,comments"))
+        number = os.environ["PR_NUMBER"]
+        pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
+        pr["body"] = pr["body"] or ""
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         spec = None
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
             spec = specs.candidate(output_of, review_base(), sha)
+            if spec is None:
+                try:
+                    requirement = task_context(pr["headRefName"], pr["body"], changed_paths(int(number)))
+                except SystemExit as reason:
+                    raise Problem(str(reason)) from None
+                if requirement:
+                    pr["body"] += "\n\nApproved requirements and evidence to check:\n" + requirement
         with connect() as ask:
             if spec is not None:
                 specs.validate(ask, spec)

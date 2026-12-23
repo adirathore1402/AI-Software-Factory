@@ -100,3 +100,44 @@ def test_unmerged_and_replaced_specs_cannot_dispatch(monkeypatch):
     monkeypatch.setattr(jobs, "api", lambda path: {"truncated": False, "tree": tree})
     with pytest.raises(SystemExit, match="superseded"):
         jobs.active(SPEC, "abc")
+
+
+def test_review_uses_pinned_task_and_requires_all_evidence(monkeypatch):
+    branch = "task/SPEC-002-r1/T01"
+    paths = {"factory/review_pr.py"}
+    body = "Closes #32\n- AC-01: Revision test passed, showing A."
+    monkeypatch.setattr(jobs, "tracked", lambda key, task: ("abc", 32))
+    monkeypatch.setattr(jobs, "load_spec", lambda key, ref: SPEC if ref == "abc" else None)
+    monkeypatch.setattr(jobs, "active", lambda spec, sha: None)
+    monkeypatch.setattr(jobs, "api", lambda path: {"state": "open", "body": "Edited requirement"})
+    assert jobs.task_context(branch, body, paths) == "SPEC-002-r1 / T01: Record the revision.\nAC-01: Keep A."
+    with pytest.raises(SystemExit, match="Missing evidence for AC-01"):
+        jobs.task_context(branch, "Closes #32\n<!-- - AC-01: hidden -->", paths)
+    with pytest.raises(SystemExit, match="Closes #32"):
+        jobs.task_context(branch, body.replace("#32", "#33"), paths)
+    with pytest.raises(SystemExit, match="tracked task"):
+        jobs.task_context("feature/change", body, paths)
+    assert jobs.task_context("agent/issue-1", "", {"product/src/app.py"}) == ""
+
+
+def test_replacement_links_all_prior_work_and_only_closes_unfinished_tasks(github, monkeypatch):
+    previous = Spec("SPEC-002-r2", SPEC.ask, SPEC.criteria, SPEC.tasks)
+    monkeypatch.setattr(jobs, "load_spec", lambda key, ref: SPEC)
+    monkeypatch.setattr(jobs, "tracked", lambda key, task: ("abc", {"T01": 31, "T02": 32}[task]))
+    writes = []
+    original = jobs.api
+
+    def api(path, *args):
+        if path in ("issues/31", "issues/32"):
+            if args:
+                writes.append((path, args))
+            return {"state": "open" if path == "issues/31" else "closed"}
+        return original(path, *args)
+
+    monkeypatch.setattr(jobs, "api", api)
+    numbers = jobs.supersede(previous)
+    [(path, args)] = writes
+    assert path == "issues/31" and "state=closed" in args and "state_reason=not_planned" in args
+    assert "superseded by SPEC-002-r2" in args[-1]
+    jobs.handoff(previous, "def", "T01", numbers)
+    assert "Previous tasks: #31, #32" in github.issues[0]["body"]
