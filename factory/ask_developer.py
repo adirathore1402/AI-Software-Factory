@@ -45,7 +45,7 @@ async def answer(question, ask, session):
         raise Problem("Invalid question")
     check_secrets({"Question": question})
     reads, lines = {}, {}
-    available = {""}
+    directories = {"": True}
     for remaining in range(MAX_READS, -1, -1):
         prompt = json.dumps({"question": question, "reads": reads, "remaining": remaining}, ensure_ascii=False)
         if len(prompt) > MAX_CONTEXT:
@@ -58,14 +58,17 @@ async def answer(question, ask, session):
         if not isinstance(reply, dict) or reply.keys() != {"read"}:
             raise Problem("Expected a content read")
         path = reply["read"]
-        if not remaining or not isinstance(path, str) or path not in available or path in reads:
+        if not remaining or not isinstance(path, str) or path not in directories or path in reads:
             return INSUFFICIENT
         async with asyncio.timeout(30):
-            data = await github_mcp.read(session, path)
+            data = await github_mcp.read(session, path, directory=directories[path])
+        if isinstance(data, list) != directories[path]:
+            raise ReadError("Unexpected repository entry type")
         if isinstance(data, list):
             names = [name for name in data if re.fullmatch(r"[\w.-]+/?", name, re.ASCII)
                      and name.rstrip("/") not in (".", "..")]
-            available.update((path + "/" if path else "") + name.rstrip("/") for name in names)
+            for name in names:
+                directories[(path + "/" if path else "") + name.rstrip("/")] = name.endswith("/")
             reads[path] = names
         else:
             if len(data) > MAX_CONTEXT:

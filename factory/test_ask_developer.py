@@ -63,7 +63,7 @@ def test_budget_stops_before_an_extra_read(reader, monkeypatch):
     monkeypatch.setattr(questions, "MAX_READS", 1)
     assert run({"read": ""}, {"read": "src"})[0] == questions.INSUFFICIENT
     reader.assert_awaited_once()
-    reader.side_effect = ["x" * 1000]
+    reader.side_effect = [["x" * 1000]]
     monkeypatch.setattr(questions, "MAX_CONTEXT", 200)
     assert run({"read": ""})[0] == questions.INSUFFICIENT
 
@@ -79,3 +79,30 @@ def test_file_size_checked_before_requesting_content(monkeypatch, size):
     assert asyncio.run(questions.answer("Explain it.", ask, session)) == questions.INSUFFICIENT
     session.call_tool.assert_awaited_once()
     assert session.call_tool.await_args.args[1]["path"] == ""
+
+
+def test_json_that_looks_like_a_listing_is_still_a_file(monkeypatch):
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_REPOSITORY", questions.FACTORY_REPO)
+    listing = '[{"name":"config.json","type":"file","size":60}]'
+    content = '[{"name":"target","type":"file","size":10}]'
+    session = SimpleNamespace(call_tool=AsyncMock(side_effect=[
+        SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=value)])
+        for value in (listing, content)
+    ]))
+    ask = Mock(side_effect=['{"read":""}', '{"read":"config.json"}',
+                            '{"steps":[{"text":"A target.","path":"config.json","start":1,"end":1}]}'])
+    assert "config.json#L1-L1" in asyncio.run(questions.answer("What is configured?", ask, session))
+    assert json.loads(ask.call_args.args[1].split("\n", 1)[1])["reads"]["config.json"] == "1: " + content
+
+
+def test_unavailable_mcp_stops_before_calling_developer(monkeypatch, tmp_path):
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(questions.github_mcp, "connect", Mock(side_effect=ReadError("private error")))
+    agent = Mock()
+    monkeypatch.setattr(questions.orchestrator, "connect", agent)
+    with pytest.raises(SystemExit, match=r"^GitHub MCP or agent unavailable\. No fallback used\.$"):
+        asyncio.run(questions.main())
+    agent.assert_not_called()
+    assert not summary.exists()

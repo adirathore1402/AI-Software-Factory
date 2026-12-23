@@ -40,7 +40,7 @@ async def connect():
         raise ReadError("GitHub MCP protocol failure") from None
 
 
-async def read(session, path):
+async def read(session, path, *, directory=False):
     """Only the path is caller-controlled. The runner supplies the immutable scope."""
     sha = os.environ["GITHUB_SHA"]
     if os.environ["GITHUB_REPOSITORY"] != FACTORY_REPO or not re.fullmatch("[0-9a-f]{40}", sha):
@@ -58,14 +58,12 @@ async def read(session, path):
             return item.resource.text
     if len(result.content) == 1 and result.content[0].type == "text":
         text = result.content[0].text
-        if path and not text.lstrip().startswith("["):
+        if path and not directory:
             return text
         try:
             entries = json.loads(text)
         except json.JSONDecodeError:
-            if path:
-                return text
-            raise ReadError("Invalid GitHub MCP root listing") from None
+            raise ReadError("Invalid GitHub MCP directory listing") from None
         if isinstance(entries, list) and all(isinstance(item, dict) and "name" in item and "type" in item for item in entries):
             # The agent can only request children listed at this immutable commit.
             return [
@@ -76,8 +74,6 @@ async def read(session, path):
                     and 0 <= entry["size"] <= MAX_FILE_BYTES
                 )
             ]
-        if path:
-            return text
     raise ReadError("Unexpected GitHub MCP response")
 
 
