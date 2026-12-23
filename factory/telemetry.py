@@ -10,7 +10,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 from opentelemetry.trace import StatusCode, set_span_in_context
 
-AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver"}
+AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver", "Spec-Validator"}
 
 # Azure Global Standard, 2026-12-23: nanodollars per ordinary input, cache hit and output token.
 LUNA_RATES = {"short": (100, 10, 500), "long": (200, 20, 750)}
