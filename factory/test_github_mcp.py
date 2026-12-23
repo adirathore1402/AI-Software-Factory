@@ -81,6 +81,12 @@ def test_search_limits_scope_and_only_returns_paths(session):
         asyncio.run(mcp.search(session, "flow"))
 
 
+def test_only_index_refusal_is_recoverable(session):
+    session.call_tool.side_effect = [SimpleNamespace(isError=True)]
+    with pytest.raises(mcp.SearchUnavailable):
+        asyncio.run(mcp.search(session, "handoff"))
+
+
 @pytest.mark.parametrize("repo", [mcp.FACTORY_REPO, "other/repo", None])
 def test_search_repository_object_must_identify_the_factory(session, repo):
     item = {"path": "factory/specs.py", "repository": {"full_name": repo}}

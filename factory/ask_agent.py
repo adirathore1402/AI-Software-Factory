@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from azure.core.exceptions import AzureError
-from openai import OpenAIError
+from openai import OpenAIError, RateLimitError
 
 import github_mcp
 import orchestrator
@@ -75,7 +75,11 @@ class Investigation:
             return "Already read. Use the previous result or choose another key."
         if field == "query":
             check_secrets({"Search": value})
-            paths = await github_mcp.search(self.session, value)
+            try:
+                paths = await github_mcp.search(self.session, value)
+            except github_mcp.SearchUnavailable:
+                print("GitHub MCP search unavailable")
+                return "Search unavailable. Browse pinned files using github_read from the root."
             self.seen.add((field, value))
             print(f"{self.agent} -> {github_mcp.SEARCH}: {len(paths)} hints")
             if not paths:
@@ -121,10 +125,20 @@ async def answer(question, ask, session, *, agent, records=()):
     prompt = json.dumps({"question": question, "records": records}, ensure_ascii=False)
     history = [{"role": "user", "content": "FACTORY QUESTION\n" + prompt}]
     remaining = MAX_READS
+    corrected = False
+    waited = False
     while True:
         if len(json.dumps(history, ensure_ascii=False)) > MAX_CONTEXT:
             return CONTEXT
-        response = ask(agent, history.copy())
+        try:
+            response = ask(agent, history.copy())
+        except RateLimitError:
+            if waited:
+                raise
+            waited = True
+            print("Agent rate limited; waiting once before retrying the same model turn.")
+            await asyncio.sleep(60)
+            continue
         calls = [item for item in response.output if item.type == "function_call"]
         if not calls:
             reply = json.loads(orchestrator.final_answer(response))
@@ -132,7 +146,19 @@ async def answer(question, ask, session, *, agent, records=()):
                 return INSUFFICIENT if remaining else ATTEMPTS
             if not isinstance(reply, dict) or reply.keys() != {"steps"}:
                 raise Problem("Expected a supported answer")
-            result = render(reply["steps"], investigation.lines)
+            try:
+                result = render(reply["steps"], investigation.lines)
+            except Problem:
+                if corrected or not investigation.lines or not remaining:
+                    raise
+                corrected = True
+                print("Answer validation failed; requesting one corrected answer.")
+                history.append({"role": "user", "content": (
+                    "Return the final steps again using only numbered evidence already read. "
+                    "Use exact keys and valid line ranges. Plain text only, up to 400 characters per step. "
+                    "No Markdown, backticks, links, code, brackets, private values or special formatting."
+                )})
+                continue
             if not set(records) <= {step["path"] for step in reply["steps"]}:
                 raise Problem("Missing selected record citations")
             return result
@@ -159,10 +185,24 @@ async def main():
         async with github_mcp.connect(records=records, discovery=True) as session:
             with orchestrator.connect(question=True) as ask:
                 result = await answer(os.environ["QUESTION"], ask, session, agent=agent, records=records)
-    except* (github_mcp.ReadError, OSError, TimeoutError):
+    except* github_mcp.ReadError as errors:
+        cause = errors.exceptions[0]
+        while isinstance(cause, BaseExceptionGroup):
+            cause = cause.exceptions[0]
+        safe = str(cause) if str(cause) in {
+            "Invalid search scope", "Unexpected search scope", "Invalid search results",
+            "GitHub MCP search failed", "Search response too large", "GitHub MCP read failed",
+            "Invalid GitHub MCP directory listing", "Unexpected GitHub MCP response"
+        } else "GitHub MCP or agent unavailable"
+        raise SystemExit(f"{safe}. No fallback used.") from None
+    except* (OSError, TimeoutError):
         raise SystemExit("GitHub MCP or agent unavailable. No fallback used.") from None
-    except* (Problem, ValueError, orchestrator.Stopped, OpenAIError, AzureError):
-        raise SystemExit("Agent question failed. No supported answer published.") from None
+    except* RateLimitError:
+        raise SystemExit("Agent rate limit persisted. No supported answer published.") from None
+    except* (OpenAIError, AzureError, orchestrator.Stopped):
+        raise SystemExit("Agent request failed. No supported answer published.") from None
+    except* (Problem, ValueError):
+        raise SystemExit("Invalid question, tool request or answer. No supported answer published.") from None
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as report:
         print(f"## {agent} answer (advisory only)\n", result, sep="\n", file=report)
     for path, start, end in re.findall(r"\[([\w./-]+):(\d+)-(\d+)\]", result):

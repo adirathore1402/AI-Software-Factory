@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 import ask_agent as questions
@@ -59,9 +60,9 @@ def test_agent_selects_paths_and_only_sees_results_after_each_read(reader, capsy
 @pytest.mark.parametrize("path,start,end", [("src", 1, 1), ("other.py", 1, 1),
                                               ("src/flow.py", 0, 1), ("src/flow.py", 2, 3)])
 def test_reject_unread_or_invented_lines(reader, path, start, end):
+    invalid = {"steps": [{"path": path, "text": "Unsupported.", "start": start, "end": end}]}
     with pytest.raises(Problem, match="Citation"):
-        run({"read": ""}, {"read": "src"}, {"read": "src/flow.py"},
-            {"steps": [{"path": path, "text": "Unsupported.", "start": start, "end": end}]})
+        run({"read": ""}, {"read": "src"}, {"read": "src/flow.py"}, invalid, invalid)
 
 
 def test_no_writes_or_fallback(reader):
@@ -78,9 +79,37 @@ def test_no_writes_or_fallback(reader):
 
 def test_empty_file_has_no_citable_line(reader):
     reader.side_effect = [["empty.py"], ""]
+    invalid = {"steps": [{"path": "empty.py", "text": "Unsupported.", "start": 1, "end": 1}]}
     with pytest.raises(Problem, match="Citation outside"):
-        run({"read": ""}, {"read": "empty.py"},
-            {"steps": [{"text": "Unsupported.", "path": "empty.py", "start": 1, "end": 1}]})
+        run({"read": ""}, {"read": "empty.py"}, invalid, invalid)
+
+
+def test_index_failure_and_rejected_format_can_recover(reader, monkeypatch, capsys):
+    search = AsyncMock(side_effect=questions.github_mcp.SearchUnavailable("private failure"))
+    monkeypatch.setattr(questions.github_mcp, "search", search)
+    step = {"path": "src/flow.py", "start": 1, "end": 1}
+    output, ask = run({"search": "flow"}, {"read": ""}, {"read": "src"}, {"read": "src/flow.py"},
+                      {"steps": [{**step, "text": "`private answer`"}]},
+                      {"steps": [{**step, "text": "Corrected."}]})
+    history = ask.call_args.args[1]
+    assert "Search unavailable" in history[2]["output"]
+    assert "Plain text" in history[-1]["content"]
+    assert "Corrected." in output and reader.await_count == 3
+    captured = capsys.readouterr().out + json.dumps(history)
+    assert "private answer" not in captured and "private failure" not in captured
+
+
+def test_throttling_retries_only_one_model_turn(reader, monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(questions.asyncio, "sleep", sleep)
+    response = httpx.Response(429, request=httpx.Request("GET", "https://example.org"))
+    error = questions.RateLimitError("limited", response=response, body=None)
+    ask = Mock(side_effect=[responses({"read": ""})(), error, error])
+    with pytest.raises(questions.RateLimitError):
+        asyncio.run(questions.answer("Check.", ask, None, agent="Planner"))
+    sleep.assert_awaited_once()
+    reader.assert_awaited_once()
+    assert ask.call_args_list[1] == ask.call_args_list[2]
 
 
 def test_budget_stops_before_an_extra_read(reader, monkeypatch):
