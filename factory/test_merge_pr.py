@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 import merge_pr
+from project import read_project
 
 
 def pull(**changes):
@@ -289,12 +290,26 @@ def test_unresolved_comments_still_fail_before_handoff(github, monkeypatch, caps
     assert not github.merges
 
 
-@pytest.mark.parametrize("name", merge_pr.RELEASES)
+@pytest.mark.parametrize("rules, expected", [
+    ("", []),
+    ('[releases]\n"bundle.yml" = ["api/"]', ["bundle.yml"]),
+    ('[releases]\n"bundle.yml" = ["api/server.py"]', []),
+])
+def test_release_rules_belong_to_the_target_repo(github, monkeypatch, tmp_path, rules, expected):
+    (tmp_path / "factory.toml").write_text(f'source = "api"\ntests = "tests"\n{rules}', encoding="utf-8")
+    monkeypatch.setattr(merge_pr, "PROJECT", read_project(tmp_path))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.files = [{"filename": "api/server.py.old"}, {"filename": "product/app.py"}]
+    merge_pr.main()
+    assert github.started == expected
+
+
+@pytest.mark.parametrize("name", merge_pr.PROJECT.releases)
 def test_releases_start_for_the_same_files_as_their_workflows(name):
     workflow = Path(__file__).parents[1] / ".github" / "workflows" / name
     # YAML reads the word "on" as True.
     listed = yaml.safe_load(workflow.read_text(encoding="utf-8"))[True]["push"]["paths"]
-    assert listed == [path + "**" if path.endswith("/") else path for path in merge_pr.RELEASES[name]]
+    assert listed == [path + "**" if path.endswith("/") else path for path in merge_pr.PROJECT.releases[name]]
 
 
 @pytest.mark.parametrize("changes", [{"threads": [thread(False)]}, {"more_threads": True}])

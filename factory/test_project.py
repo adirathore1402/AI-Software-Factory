@@ -25,6 +25,10 @@ def test_settings_are_read(tmp_path):
     'source = "src"\ntests = "tests"\nextra = "x"',
     'source = "src"\ntests = "src"',
     'source = "src"\ntests = 1',
+    *(f'source = "src"\ntests = "tests"\n{bad}' for bad in (
+        'releases = []', '[releases]\n"--help.yml" = ["src/"]', '[releases]\n"job.yml" = "src/"',
+        '[releases]\n"job.yml" = ["../src/"]', '[releases]\n"job.yml" = []',
+    )),
     *(f'source = {folder}\ntests = "tests"' for folder in (
         '""', '"/src"', '"src/"', '"../src"', '"src/../x"', '".github"', '"C:/src"', "'src\\x'", '"src\\n"',
     )),

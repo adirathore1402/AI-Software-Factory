@@ -1,3 +1,13 @@
 # The only folders the factory may read and change. Both start at the top of the repo.
 source = "product/src"
 tests = "product/tests"
+
+# Match exact files or folders ending in /. Keep these in sync with each workflow's push paths.
+[releases]
+"release.yml" = ["product/", ".github/workflows/release.yml"]
+"release-agents.yml" = [
+    ".github/skills/pr-review/SKILL.md",
+    "factory/agents/",
+    "factory/deploy_agents.py",
+    ".github/workflows/release-agents.yml",
+]
