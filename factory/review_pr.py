@@ -134,15 +134,15 @@ def main():
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         spec = None
+        requirement = ""
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
             spec = specs.candidate(output_of, review_base(), sha)
             if spec is None:
                 try:
                     requirement = task_context(pr["headRefName"], pr["body"], changed_paths(int(number)))
                 except SystemExit as reason:
+                    print("get_task_context: failed")
                     raise Problem(str(reason)) from None
-                if requirement:
-                    pr["body"] += "\n\nApproved requirements and evidence to check:\n" + requirement
         issue = verified_issue(pr["headRefName"], pr["body"], sha)
         if issue:
             request = json.dumps({"title": issue["title"], "body": issue["body"] or ""}, ensure_ascii=False)
@@ -151,7 +151,7 @@ def main():
                 "Request changes if the implementation contradicts these requirements. "
                 "Do not quote the Issue text:\n" + request
             )
-        with connect(verbatim=bool(issue)) as ask:
+        with connect(verbatim=bool(issue), task_requirements=requirement) as ask:
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(

@@ -137,8 +137,9 @@ def run_main(monkeypatch, tmp_path):
 
     def run(ask):
         @contextmanager
-        def connect(*, verbatim=False):
+        def connect(*, verbatim=False, task_requirements=""):
             run.verbatim = verbatim
+            run.requirements = task_requirements
             yield ask
 
         monkeypatch.setattr(review_pr, "connect", connect)
@@ -346,19 +347,35 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     assert "Expected Closes #67" in comment and state == "state=failure\n"
 
 
-def test_tracked_requirements_reach_the_approver(run_main, monkeypatch):
+@pytest.mark.parametrize("linked", [32, 33])
+def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(run_main, monkeypatch, linked):
+    import spec_issues
+
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
     monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
     monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
-    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-07: Pinned requirement")
+    spec = review_pr.specs.Spec("SPEC-001-r1", "GoalMarker", {"AC-01": "Other", "AC-02": "Show zero"},
+                                {"T01": ["AC-01"], "T02": ["AC-02"]}, ("ExampleMarker",))
+    monkeypatch.setattr(spec_issues, "tracked", lambda key, task: ("abc", {"T01": 32, "T02": 33}[task]))
+    monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
+    monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
+    issues = {f"issues/{n}": {"state": "open", "body": "Show blank"} for n in (32, 33)}
+    monkeypatch.setattr(spec_issues, "api", issues.__getitem__)
+    run_main.body = f"Closes #{linked}\n- AC-02: Checked the report."
+    if linked == 32:
+        assert run_main(never_asked)[1] == "state=failure\n"
+        assert not hasattr(run_main, "requirements")
+        return
     messages = []
 
     def ask(agent, message):
         messages.append(message)
         return "DECISION: APPROVE"
 
-    run_main(ask)
-    assert "AC-07: Pinned requirement" in messages[0]
+    assert run_main(ask)[1] == "state=success\n"
+    assert all(text not in messages[0] for text in ("GoalMarker", "ExampleMarker", "Show zero", "Show blank"))
+    assert run_main.requirements == (
+        "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-02: Show zero")
 
 
 @pytest.mark.parametrize("verdict, expected", [

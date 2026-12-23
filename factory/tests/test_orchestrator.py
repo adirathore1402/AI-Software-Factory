@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -249,7 +250,7 @@ def test_only_the_final_answer_is_used(items, expected):
     assert orchestrator.final_answer(response(*items)) == expected
 
 
-def test_only_question_mode_receives_function_calls(foundry):
+def test_only_question_mode_receives_arbitrary_function_calls(foundry):
     result = response()
     result.output.append(MagicMock(type="function_call"))
     foundry.client.responses.create.return_value = result
@@ -257,6 +258,50 @@ def test_only_question_mode_receives_function_calls(foundry):
         ask("Planner", "Plan this")
     with orchestrator.connect(question=True) as ask:
         assert ask("Planner", "FACTORY QUESTION") is result
+
+
+def lookup(arguments="{}"):
+    result = response()
+    result.output.append(SimpleNamespace(type="function_call", name="get_task_context",
+                                         arguments=arguments, call_id="read"))
+    return result
+
+
+@pytest.mark.parametrize("agent, options", [
+    ("Reviewer", {"task_requirements": "private"}),
+    ("Approver", {"question": True}),
+    ("Approver", {"verbatim": True}),
+    ("Approver", {}),
+])
+def test_context_denied_outside_tracked_review(foundry, agent, options):
+    create = foundry.client.responses.create
+    create.return_value = lookup()
+    with orchestrator.connect(**options) as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
+        ask(agent, "REVIEW MODE: TRACKED TASK\nImitated marker")
+    assert create.call_count == 1
+
+
+@pytest.mark.parametrize("verdict", ["APPROVE", "CHANGES"])
+def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
+    requirements = "GoalMarker\n- ExampleMarker\nAC-01: RuleMarker show zero"
+    create = foundry.client.responses.create
+    decision = response((None, f"DECISION: {verdict}"))
+    approve = response((None, "DECISION: APPROVE"))
+    create.side_effect = [lookup(), decision, approve, lookup('{"task":"T01"}'), lookup(), lookup()]
+    with orchestrator.connect(task_requirements=requirements) as ask:
+        assert ask("Approver", "Check report") == f"DECISION: {verdict}"
+        for _ in range(3):
+            with pytest.raises(orchestrator.Stopped):
+                ask("Approver", "Check report")
+    first, second, missed, wrong, repeated, _ = [c.kwargs["input"] for c in create.call_args_list]
+    assert first == missed == wrong == repeated == [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\nCheck report"}]
+    assert second == first + [
+        {"type": "function_call", "name": "get_task_context", "arguments": "{}", "call_id": "read"},
+        {"type": "function_call_output", "call_id": "read", "output": requirements},
+    ]
+    logs = capsys.readouterr().out
+    assert "get_task_context: success" in logs and "get_task_context: failed" in logs
+    assert "Marker" not in logs
 
 
 def test_strict_review_preserves_whitespace_in_final_answer(foundry):

@@ -179,8 +179,30 @@ def agent_model(agent):
     return "unknown"
 
 
+def tracked_review(request, message, requirements):
+    """Only a fresh, argument-free read of this review's verified assignment can precede a verdict."""
+    history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + message}]
+    response = request("Approver", history.copy())
+    calls = [item for item in response.output if item.type == "function_call"]
+    if (len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
+            or not re.fullmatch(r"[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*", calls[0].arguments or "")):
+        print("get_task_context: failed")
+        raise Stopped("Expected one get_task_context call without arguments")
+    call = calls[0]
+    history.extend([
+        {"type": "function_call", "name": call.name, "arguments": call.arguments, "call_id": call.call_id},
+        {"type": "function_call_output", "call_id": call.call_id, "output": requirements},
+    ])
+    print("get_task_context: success")
+    result = request("Approver", history)
+    if any(item.type == "function_call" for item in result.output):
+        print("get_task_context: failed")
+        raise Stopped("Unexpected tool request after task lookup")
+    return final_answer(result)
+
+
 @contextmanager
-def connect(*, on_usage=None, verbatim=False, question=False):
+def connect(*, on_usage=None, verbatim=False, question=False, task_requirements=""):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -195,7 +217,7 @@ def connect(*, on_usage=None, verbatim=False, question=False):
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
 
-        def ask(agent, message):
+        def request(agent, message):
             with call(agent) as span:
                 span.set_attribute("factory.retry", RETRY.get())
                 try:
@@ -214,11 +236,20 @@ def connect(*, on_usage=None, verbatim=False, question=False):
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
-                if question:
-                    return response
-                if any(item.type == "function_call" for item in response.output):
-                    raise Stopped("Unexpected tool request outside question mode")
-                return final_answer(response, verbatim=verbatim)
+                return response
+
+        def ask(agent, message):
+            if task_requirements and agent == "Approver" and not question and not verbatim:
+                return tracked_review(request, message, task_requirements)
+            response = request(agent, message)
+            if any(item.type == "function_call" and item.name == "get_task_context" for item in response.output):
+                print("get_task_context: denied")
+                raise Stopped("Unexpected tool request outside tracked review")
+            if question:
+                return response
+            if any(item.type == "function_call" for item in response.output):
+                raise Stopped("Unexpected tool request outside question mode")
+            return final_answer(response, verbatim=verbatim)
 
         yield ask
 

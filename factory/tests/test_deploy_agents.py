@@ -14,8 +14,13 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
         roles.add(name)
         assert agent.instructions.startswith(contract)
         assert agent.instructions.endswith(deploy_agents.read_instructions(path)[1])
-        assert {tool.name: tool.parameters["required"] for tool in agent.tools} == {
+        expected = {
             "github_read": ["key"], "github_search": ["query"], "learn_read": ["key"], "azure_read": ["key"]}
+        if name == "Approver":
+            expected["get_task_context"] = []
+            [lookup] = [tool for tool in agent.tools if tool.name == "get_task_context"]
+            assert lookup.parameters["properties"] == {}
+        assert {tool.name: tool.parameters["required"] for tool in agent.tools} == expected
         assert all(tool.strict and not tool.parameters["additionalProperties"] for tool in agent.tools)
     assert roles == AGENTS
 
