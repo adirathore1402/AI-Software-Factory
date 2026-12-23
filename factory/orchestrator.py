@@ -194,11 +194,11 @@ def tracked_review(request, message, requirements):
     history.append({"type": "function_call_output", "call_id": call.call_id, "output": requirements})
     print("get_task_context: success")
     result = request("Approver", history)
-    if result.status != "completed":
-        raise Stopped("Tracked task review did not complete")
     if any(item.type == "function_call" for item in result.output):
         print("get_task_context: failed")
         raise Stopped("Unexpected tool request after task lookup")
+    if result.status != "completed":
+        raise Stopped("Tracked task review did not complete")
     return final_answer(result)
 
 

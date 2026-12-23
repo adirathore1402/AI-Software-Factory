@@ -282,6 +282,19 @@ def test_context_denied_outside_tracked_review(foundry, agent, options):
     assert create.call_count == 1
 
 
+@pytest.mark.parametrize("status", ["completed", "incomplete"])
+def test_repeated_lookup_is_always_audited(foundry, capsys, status):
+    repeat = lookup()
+    repeat.status = status
+    foundry.client.responses.create.side_effect = [lookup(), repeat]
+    with orchestrator.connect(task_requirements="GoalMarker ExampleMarker RuleMarker") as ask:
+        with pytest.raises(orchestrator.Stopped, match="Unexpected tool request"):
+            ask("Approver", "Check report")
+    logs = capsys.readouterr().out
+    assert logs.index("get_task_context: success") < logs.index("get_task_context: failed")
+    assert "Marker" not in logs
+
+
 @pytest.mark.parametrize("verdict", ["APPROVE", "CHANGES"])
 def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     requirements = "GoalMarker\n- ExampleMarker\nAC-01: RuleMarker show zero"
@@ -289,14 +302,14 @@ def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     decision = response((None, f"DECISION: {verdict}"))
     approve = response((None, "DECISION: APPROVE"))
     initial = lookup()
-    create.side_effect = [initial, decision, approve, lookup('{"task":"T01"}'), lookup(), lookup()]
+    create.side_effect = [initial, decision, approve, lookup('{"task":"T01"}')]
     with orchestrator.connect(task_requirements=requirements) as ask:
         assert ask("Approver", "Check report") == f"DECISION: {verdict}"
-        for _ in range(3):
+        for _ in range(2):
             with pytest.raises(orchestrator.Stopped):
                 ask("Approver", "Check report")
-    first, second, missed, wrong, repeated, _ = [c.kwargs["input"] for c in create.call_args_list]
-    assert first == missed == wrong == repeated == [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\nCheck report"}]
+    first, second, missed, wrong = [c.kwargs["input"] for c in create.call_args_list]
+    assert first == missed == wrong == [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\nCheck report"}]
     assert create.call_args_list[0].kwargs["include"] == ["reasoning.encrypted_content"]
     assert second[1].encrypted_content == "opaque-state"
     assert second == first + initial.output + [
