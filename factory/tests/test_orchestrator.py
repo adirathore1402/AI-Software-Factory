@@ -292,7 +292,7 @@ def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
                                         ("commentary", "DECISION: APPROVE")])
 def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, phase, text):
     first = lookup()
-    first.output.extend(response((phase, text)).output[1:])
+    first.output.extend(response(("commentary", "Checking"), (phase, text)).output[1:])
     create = foundry.client.responses.create
     create.side_effect = [first, response((None, "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
     with orchestrator.connect(task_requirements="GoalMarker") as ask, pytest.raises(orchestrator.Stopped):
@@ -301,6 +301,15 @@ def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, phase, t
     logs = capsys.readouterr().out
     assert "get_task_context: failed" in logs and "get_task_context: success" not in logs
     assert "GoalMarker" not in logs
+
+
+def test_continuation_cannot_override_a_commentary_rejection(foundry):
+    create = foundry.client.responses.create
+    create.side_effect = [lookup(), response(("commentary", "DECISION: CHANGES"),
+                                              ("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
+    with orchestrator.connect(task_requirements="Pinned") as ask, pytest.raises(orchestrator.Stopped):
+        ask("Approver", "Check report")
+    assert create.call_count == 2
 
 
 @pytest.mark.parametrize("first_turn", [True, False])
@@ -338,7 +347,7 @@ def test_repeated_lookup_is_always_audited(foundry, capsys, status):
 def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     requirements = "GoalMarker\n- ExampleMarker\nAC-01: RuleMarker show zero"
     create = foundry.client.responses.create
-    decision = response((None, f"DECISION: {verdict}"))
+    decision = response(("commentary", "Checked"), (None, f"DECISION: {verdict}"))
     approve = response((None, "DECISION: APPROVE"))
     initial = lookup()
     initial.output.extend(response(("commentary", "Checking the requirements.")).output[1:])
