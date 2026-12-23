@@ -288,11 +288,14 @@ def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
     assert "HiddenMarker" not in logs and "private" not in logs
 
 
-@pytest.mark.parametrize("phase, text", [("final_answer", "DECISION: CHANGES"),
-                                        ("commentary", "DECISION: APPROVE")])
-def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, phase, text):
+@pytest.mark.parametrize("items", [
+    [("final_answer", "DECISION: CHANGES")],
+    [("commentary", "DECISION: APPROVE")],
+    [("final_answer", "DECI"), ("final_answer", "SION: APPROVE")],
+])
+def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, items):
     first = lookup()
-    first.output.extend(response(("commentary", "Checking"), (phase, text)).output[1:])
+    first.output.extend(response(("commentary", "Checking"), *items).output[1:])
     create = foundry.client.responses.create
     create.side_effect = [first, response((None, "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
     with orchestrator.connect(task_requirements="GoalMarker") as ask, pytest.raises(orchestrator.Stopped):

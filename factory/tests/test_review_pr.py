@@ -371,6 +371,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "trailing", True, "failure", 2),
     (33, "separator", True, "failure", 2),
     (33, "crlf", True, "success", 2),
+    (33, "quoted", True, "success", 2),
     (33, "malformed", True, "failure", 2),
     (33, "binary", True, "failure", 0),
 ])
@@ -420,6 +421,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                 if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
                     verdict = "CHANGES"
             summary = "Checked the report."
+            if report == "quoted":
+                summary = "The host now handles `DECISION: CHANGES` correctly."
             if report == "blank":
                 summary = input[-1]["output"].replace("\n", " ") + " AC-99"
             if report == "extra":
