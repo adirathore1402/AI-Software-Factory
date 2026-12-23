@@ -54,6 +54,12 @@ The PR installing approval cannot review itself. Run the pinned factory Approver
 
 Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, inspect the linked run. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
 
+## Propose a factory requirement
+
+In the factory repository add one new file, `specs/SPEC-001-r1.md`, in a spec-only PR. Use `# SPEC-001-r1` and these six `##` sections in order: Product ask, Scope, Non-goals, Acceptance criteria, Verification, Tasks. Keep the ask to one line (400 characters or fewer). Give observable examples, including failure cases, and say what proves each criterion. Use one `- AC-01: expected result` per criterion and one `- T01: AC-01, AC-02` per task, up to ten tasks. Use stable task IDs. A replacement adds the next revision and starts Scope with `Supersedes: SPEC-001-r1` for revision two.
+
+The trusted approval workflow reads the proposed Git blob, not executable PR code. The Spec Validator must pass before the Approver can approve the same head. An invalid or ambiguous response blocks the approval. This check does not change the owner-only product Issue flow.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

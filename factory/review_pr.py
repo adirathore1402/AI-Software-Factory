@@ -10,6 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import specs
 from checks import Problem, check_secrets
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 
@@ -110,10 +111,17 @@ def main():
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
+        spec = None
+        if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
+            spec = specs.candidate(output_of, review_base(), sha)
         with connect() as ask:
+            if spec is not None:
+                specs.validate(ask, spec)
             approved, explanation = review(
                 ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
             )
+            if spec is not None and approved:
+                explanation = "Spec Validator: approved.\n\n" + explanation
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:

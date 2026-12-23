@@ -143,10 +143,32 @@ def run_main(monkeypatch, tmp_path):
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
     run.comments = []
+    monkeypatch.setenv("GH_REPO", "owner/project")
     monkeypatch.setattr(review_pr, "output_of", output_of)
     for name, value in {"SHA": "abcdef1234", "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+@pytest.mark.parametrize("verdict, expected", [
+    ("DECISION: APPROVE", True),
+    ("DECISION: APPROVE\nDECISION: CHANGES", False),
+    ("DECISION: CHANGES AMBIGUOUS", False),
+    ("unrecognized response", False),
+])
+def test_spec_requires_an_explicit_pass_before_approval(run_main, monkeypatch, verdict, expected):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: "product requirement")
+    called = []
+
+    def ask(agent, text):
+        called.append(agent)
+        return verdict if agent == "Spec-Validator" else "DECISION: APPROVE"
+
+    comment, state = run_main(ask)
+    assert called == (["Spec-Validator", "Approver"] if expected else ["Spec-Validator"])
+    assert state == ("state=success\n" if expected else "state=failure\n")
+    assert ("Spec Validator: approved." in comment) == expected
 
 
 OWN_REQUEST, OWN_APPROVAL, OTHER_REQUEST = (True, False), (True, True), (False, False)

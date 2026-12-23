@@ -1,0 +1,85 @@
+"""Read the factory's append-only product specifications as data, never as code."""
+
+import re
+from dataclasses import dataclass
+
+from checks import Problem, check_secrets
+
+FACTORY_REPO = "adirathore1402/AI-Software-Factory"
+PATH = re.compile(r"specs/(SPEC-[0-9]{3})-r([1-9][0-9]{0,3})\.md")
+HEADINGS = ("Product ask", "Scope", "Non-goals", "Acceptance criteria", "Verification", "Tasks")
+
+
+@dataclass(frozen=True)
+class Spec:
+    key: str
+    ask: str
+    criteria: dict[str, str]
+    tasks: dict[str, list[str]]
+
+
+def parse(path, text):
+    match = PATH.fullmatch(path)
+    if not match or len(text) > 30000:
+        raise Problem("Use specs/SPEC-001-r1.md naming and at most 30000 characters.")
+    key = path[6:-3]
+    check_secrets({"Spec": text})
+    parts = re.split(r"^## (.+)$", text, flags=re.MULTILINE)
+    if parts[0].strip() != f"# {key}" or tuple(parts[1::2]) != HEADINGS:
+        raise Problem("Use the file stem as title and the six required spec headings in order.")
+    sections = [item.strip() for item in parts[2::2]]
+    ask, scope, _, criteria, _, tasks = sections
+    if not all(sections) or len(ask.splitlines()) != 1 or len(ask) > 400:
+        raise Problem("Fill every section and give a single-line product ask of at most 400 characters.")
+    number, revision = match.groups()
+    if revision != "1" and scope.splitlines()[0] != f"Supersedes: {number}-r{int(revision) - 1}":
+        raise Problem("Start Scope with Supersedes: followed by the preceding spec key.")
+
+    rules = {}
+    for line in criteria.splitlines():
+        rule = re.fullmatch(r"- (AC-[0-9]{2}): (.+)", line)
+        if not rule or not rule[2].strip() or rule[1] in rules:
+            raise Problem("Use one unique '- AC-01: observable result' per line.")
+        rules[rule[1]] = rule[2]
+
+    mapping = {}
+    for line in tasks.splitlines():
+        task = re.fullmatch(r"- (T[0-9]{2}): (AC-[0-9]{2}(?:, AC-[0-9]{2})*)", line)
+        if not task or task[1] in mapping:
+            raise Problem("Use one unique '- T01: AC-01, AC-02' per task.")
+        assigned = task[2].split(", ")
+        if len(assigned) != len(set(assigned)):
+            raise Problem("A task cannot repeat a criterion.")
+        mapping[task[1]] = assigned
+    if len(mapping) > 10 or set().union(*mapping.values()) != rules.keys():
+        raise Problem("Map every criterion and no unknown ones to at most ten tasks.")
+    return Spec(key, ask, rules, mapping)
+
+
+def candidate(read, base, head):
+    files = read("git", "diff", "--name-only", "-z", "--no-renames", f"{base}...{head}").split("\0")
+    paths = [path for path in files if path]
+    if not any(path.startswith("specs/") for path in paths):
+        return None
+    if len(paths) != 1 or not (match := PATH.fullmatch(paths[0])):
+        raise Problem("Add one spec in its own PR, without implementation changes.")
+    path = paths[0]
+    existing = read("git", "ls-tree", "-r", "--name-only", base, "specs/").splitlines()
+    revisions = [int(m[2]) for name in existing if (m := PATH.fullmatch(name)) and m[1] == match[1]]
+    if int(match[2]) != max(revisions, default=0) + 1:
+        raise Problem("Add the next revision. Do not replace a merged spec.")
+    if not read("git", "ls-tree", head, "--", path).startswith("100644 blob "):
+        raise Problem("The spec must be a regular Markdown file.")
+    text = read("git", "show", f"{head}:{path}")
+    parse(path, text)
+    return text
+
+
+def validate(ask, text):
+    reply = ask("Spec-Validator", text)
+    if reply == "DECISION: APPROVE":
+        return
+    reason = re.fullmatch(r"DECISION: CHANGES (SAFETY|CONTRADICTION|AMBIGUOUS|COVERAGE|FEASIBILITY)", reply)
+    if not reason:
+        raise Problem("Spec Validator returned an invalid decision.")
+    raise Problem(f"Spec Validator requested changes: {reason[1]}.")
