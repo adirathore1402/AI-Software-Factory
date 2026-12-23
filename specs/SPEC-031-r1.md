@@ -6,9 +6,10 @@ Group all Python tests under the tests folder of the component they check, witho
 
 ## Tests
 
-- Look for the scorecard tests under factory/tests and the calculator and web page tests under product/tests. Expect no test modules beside the factory or product source files.
-- Run the factory and product suites separately before and after the move. Compare the test names and parameter cases in each suite, ignoring the folder change. Expect the same cases exactly once, all passing. The factory suite must still exercise the scorecard command and the product suite must still check the web page.
-- Check which tests the product agent can edit. Expect calculator tests to remain editable, but web page and factory tests to stay outside its allowed files.
+- List all tracked Python test modules before and after the move. Expect all 14 factory modules under factory/tests and both product modules under product/tests. No module should be missing, copied or left next to source code.
+- Run the existing separate factory and product checks in CI. Compare each suite's test names and parameter cases with the original suite, ignoring the folder change. Expect all 449 factory cases and 23 product cases exactly once, all passing. A missing scorecard command test or a duplicate web page test must fail the comparison even if the total is unchanged.
+- Compare the files supplied to the product agent before and after. Expect only the calculator source and calculator tests in both sets. Neither the web page tests nor any factory test may appear.
+- Check attempted edits to the calculator tests, web page tests and scorecard tests at their new locations. Expect only the calculator test edit to be allowed.
 
 ## Acceptance criteria
 
