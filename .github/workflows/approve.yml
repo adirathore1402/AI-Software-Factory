@@ -1,4 +1,5 @@
 name: Approval bot
+run-name: ${{ inputs.revision && format('Check spec {0} at {1}', inputs.pr, inputs.revision) || github.event.pull_request.title || 'Approval bot' }}
 
 # Reviews pull requests to the default branch and sets the "Approval bot" check.
 # Once approved, merges it if the tests pass and no comment is unresolved.
@@ -26,6 +27,10 @@ on:
         description: Pull request number
         required: true
         type: number
+      revision:
+        description: Exact head when dispatching a completed draft
+        required: false
+        type: string
 
 permissions: {}
 
@@ -44,6 +49,8 @@ jobs:
       ((contains(fromJSON('["workflow_dispatch","workflow_call"]'), github.event_name) &&
       !github.event.pull_request && inputs.pr > 0) ||
       (contains(fromJSON('["pull_request_target","workflow_call"]'), github.event_name) &&
+      !(github.repository == 'adirathore1402/AI-Software-Factory' && github.event.pull_request.draft &&
+        github.event.pull_request.user.id == github.event.repository.owner.id) &&
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.head.repo.id == github.repository_id))
     runs-on: ubuntu-24.04
@@ -71,10 +78,15 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ inputs.revision }}
         run: |
-          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid)
+          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,isDraft)
           test "$(jq -r .baseRefName <<< "$pr")" = "$DEFAULT_BRANCH" || { echo "::error::Expected the default branch"; exit 1; }
           sha=$(jq -er .headRefOid <<< "$pr")
+          if [ -n "$EXPECTED_HEAD" ]; then
+            test "$EXPECTED_HEAD" = "$sha"
+            test "$(jq -r .isDraft <<< "$pr")" = false
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/statuses/$sha" --silent -f context="Approval bot" \
             -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"

@@ -1,0 +1,129 @@
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import clarify
+import specs
+from checks import Problem
+
+PATH = "specs/SPEC-002-r1.md"
+TEXT = """# SPEC-002-r1
+## Product ask
+Make reports easier to read.
+## Tests
+- A price is missing.
+"""
+GOAL = "Distinguish missing prices from zero."
+QUESTIONS = [
+    {"kind": "goal", "question": "Is this the goal?", "suggestion": GOAL},
+    {"kind": "detail", "question": "What should users see?", "suggestion": "Unknown"},
+]
+
+
+@pytest.fixture
+def draft(monkeypatch):
+    monkeypatch.setenv("GH_REPO", specs.FACTORY_REPO)
+    pr = {"user": {"id": 7}, "draft": True, "changed_files": 1, "state": "open", "base": {"ref": "main"},
+          "head": {"repo": {"full_name": specs.FACTORY_REPO}, "ref": "proposal", "sha": "abc"}}
+    event = {"repository": {"full_name": specs.FACTORY_REPO, "owner": {"id": 7}},
+             "sender": {"id": 7}, "pull_request": pr}
+    entry = {"path": PATH, "mode": "100644", "sha": "file"}
+    reads = {"pulls/1": pr, "pulls/1/files": [{"status": "added", "filename": PATH, "sha": "file"}],
+             "git/trees/abc?recursive=1": {"tree": [entry], "truncated": False},
+             "git/blobs/file": {"encoding": "base64", "size": len(TEXT),
+                                "content": base64.b64encode(TEXT.encode()).decode()}}
+    comments = []
+
+    def api(path, *args):
+        if args:
+            expected = ("issues/comments/9", "PATCH") if comments else ("issues/1/comments", "POST")
+            assert (path, args[1]) == expected
+            comments[:] = [{"id": 9, "user": {"login": clarify.BOT_LOGIN}, "body": args[-1].removeprefix("body=")}]
+        else:
+            return reads[path]
+
+    monkeypatch.setattr(clarify, "api", api)
+    monkeypatch.setattr(clarify, "api_list", lambda path: comments)
+    return SimpleNamespace(pr=pr, event=event, entry=entry, comments=comments)
+
+
+def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
+    event = draft.event
+    current = clarify.snapshot(1, event)
+    state = clarify.conversation(current, event)
+    monkeypatch.setenv("GITHUB_RUN_ID", "11")
+    clarify.publish(current, state, {"questions": QUESTIONS})
+    current = clarify.snapshot(1, event)
+    assert "Unknown" in current["body"] and GOAL in current["body"]
+    assert not clarify.conversation(current, event)
+    del event["pull_request"]
+    event["comment"] = {"user": {"id": 8}, "body": "/answer 11\n2: Not available"}
+    assert not clarify.conversation(current, event)
+    event["comment"]["user"]["id"] = 7
+    assert not clarify.conversation(dict(current, head="other"), event)
+    partial = clarify.conversation(current, event)
+    monkeypatch.setenv("GITHUB_RUN_ID", "12")
+    remaining = clarify.proposal(current, partial, lambda *_: pytest.fail("Do not regenerate outstanding questions"))
+    clarify.publish(current, partial, remaining)
+    current = clarify.snapshot(1, event)
+    assert len(draft.comments) == 1 and GOAL in current["body"] and "Unknown" not in current["body"]
+    assert not clarify.conversation(current, event)
+    event["comment"]["body"] = "/answer 12\n1: yes"
+    answered = clarify.conversation(current, event)
+    planner = Mock(return_value=json.dumps({"tests": ["Missing: Not available.", "Zero: 0."],
+                                            "criteria": ["Do not show zero for missing prices."]}))
+    result = clarify.proposal(current, answered, planner)
+    assert "Not available" in planner.call_args.args[1] and GOAL in planner.call_args.args[1]
+    final = specs.parse(PATH, clarify.completed(current, answered, result))
+    assert final.ask == GOAL and final.tests == ("A price is missing.", "Missing: Not available.", "Zero: 0.")
+
+
+def test_only_a_single_owner_draft_can_start(draft):
+    for field, value in [("draft", False), ("changed_files", 2), ("user", {"id": 8}), ("state", "closed")]:
+        assert not clarify.eligible(dict(draft.pr, **{field: value}), 7)
+    draft.event["sender"]["id"] = 8
+    assert clarify.snapshot(1, draft.event) is None
+    draft.event["sender"]["id"] = 7
+    draft.entry["mode"] = "120000"
+    with pytest.raises(SystemExit, match="regular spec"):
+        clarify.snapshot(1, draft.event)
+
+
+def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch):
+    current = clarify.snapshot(1, draft.event)
+    current["request"]["goal"] = GOAL
+    state = clarify.conversation(current, draft.event)
+    calls = []
+
+    def run(command, check, **options):
+        assert check
+        if "graphql" in command:
+            commit = json.loads(options["input"])["variables"]["input"]
+            assert commit["expectedHeadOid"] == "abc" and commit["branch"]["branchName"] == "proposal"
+            addition, = commit["fileChanges"]["additions"]
+            assert addition["path"] == PATH
+            assert specs.parse(PATH, base64.b64decode(addition["contents"]).decode()).ask == GOAL
+            draft.pr["head"]["sha"] = "def"
+            return SimpleNamespace(stdout=b'{"data":{"createCommitOnBranch":{"commit":{"oid":"def"}}}}')
+        calls.append(command)
+
+    monkeypatch.setattr(clarify.subprocess, "run", run)
+    clarify.publish(current, state, {"tests": ["Missing: Unknown."], "criteria": ["Never substitute zero."]})
+    assert calls == [["gh", "pr", "ready", "1"], ["gh", "workflow", "run", "build.yml", "--ref", "proposal"],
+                     ["gh", "workflow", "run", "approve.yml", "--ref", "main", "-f", "pr=1", "-f", "revision=def"]]
+    assert not draft.comments
+
+
+def test_invalid_result_cannot_be_published(draft, monkeypatch):
+    current = clarify.snapshot(1, draft.event)
+    state = clarify.conversation(current, draft.event)
+    monkeypatch.setattr(clarify.subprocess, "run", lambda *_a, **_kw: pytest.fail("Unexpected write"))
+    for value in ("", "Text\n## Another section", "person" + "@example.org"):
+        with pytest.raises((Problem, SystemExit)):
+            clarify.publish(current, state, {"tests": [value], "criteria": ["OK"]})
+    state["open"] = QUESTIONS
+    with pytest.raises(SystemExit, match="Unanswered"):
+        clarify.publish(current, state, {"tests": ["Try it."], "criteria": ["OK"]})

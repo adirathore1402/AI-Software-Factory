@@ -1,0 +1,82 @@
+name: Clarify a draft request
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, converted_to_draft]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'adirathore1402/AI-Software-Factory' &&
+      github.ref == 'refs/heads/main' && github.event.sender.id == github.event.repository.owner.id &&
+      ((github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.repository_id &&
+        github.event.pull_request.user.id == github.event.repository.owner.id) ||
+       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/answer ')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: factory
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    outputs:
+      proposed: ${{ steps.plan.outputs.proposed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
+          RESULT_FILE: ${{ runner.temp }}/draft.json
+        run: python factory/clarify.py plan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.proposed == 'true'
+        with:
+          name: draft-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.proposed == 'true'
+    concurrency:
+      group: draft-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        with:
+          sign-in: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT_FILE: ${{ runner.temp }}/draft.json
+        run: python factory/clarify.py publish
