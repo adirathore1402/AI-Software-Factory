@@ -326,6 +326,23 @@ def test_unknown_prices_explain_only_the_first_reason(foundry, capsys, model, to
     assert call["input_tokens"] == 10
 
 
+@pytest.mark.parametrize("inputs, outputs", [(None, 2), (10, None)])
+def test_missing_token_count_is_not_priced_as_zero(foundry, capsys, inputs, outputs):
+    result = response((None, "Done"))
+    result.model = "gpt-6-luna"
+    result.usage = ResponseUsage.construct(
+        input_tokens=inputs, output_tokens=outputs, total_tokens=inputs or outputs,
+        input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+    )
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect() as ask:
+        assert ask("Developer", "Add add") == "Done"
+    call = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert call["estimated_usd"] is None
+    assert call["cost_reason"] == "missing_usage"
+    assert ("input_tokens" if inputs is None else "output_tokens") not in call
+
+
 def test_trace_keeps_starting_project_revision(foundry, monkeypatch, capsys):
     monkeypatch.delenv("SHA", raising=False)
     monkeypatch.setenv("GITHUB_SHA", "A" * 40)
