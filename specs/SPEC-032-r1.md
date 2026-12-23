@@ -14,6 +14,8 @@ Show who did the work, what passed and what needs attention on each tracked fact
 - Refresh the same work twice. Expect one current activity comment per page without deleting review feedback or other comments. A forged closing reference to another Issue must not post there. Never copy submitted text, personal names, private requirements or logs into the activity report.
 - Open a task PR, finish the test and review runs and merge it without requesting updates. Expect the Issue and PR comments to advance automatically from pending checks to the actual results and merged state, with links to the PR and check evidence. Expect the release run link and outcome after it finishes.
 - Manually refresh a completed PR. Expect the same results as the automatic report. With a private marker in the PR description and a comment claiming approval but no real approval check, expect no marker, a pending review and no merge authorization.
+- For Issue 20 and PR 21, check both numbers on both pages. On revision A with green tests and approval show both successes. On revision B before either check runs show both pending and wait for checks. After automation merges B, show automation as merger and link the release for its merge commit.
+- For a product PR whose closing line names Issue 30 but whose original task record is for Issue 20, do not publish to Issue 30. For a task PR without a matching task record do not publish to either page.
 
 ## Acceptance criteria
 
