@@ -60,6 +60,7 @@ jobs:
       cancel-in-progress: true
     outputs:
       state: ${{ steps.review.outputs.state }}
+      branch: ${{ steps.pr.outputs.branch }}
     environment: factory
     permissions:
       contents: read
@@ -80,7 +81,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_HEAD: ${{ inputs.revision }}
         run: |
-          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,isDraft)
+          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,isDraft,headRefName)
+          echo "branch=$(jq -er .headRefName <<< "$pr")" >> "$GITHUB_OUTPUT"
           test "$(jq -r .baseRefName <<< "$pr")" = "$DEFAULT_BRANCH" || { echo "::error::Expected the default branch"; exit 1; }
           sha=$(jq -er .headRefOid <<< "$pr")
           if [ -n "$EXPECTED_HEAD" ]; then
@@ -136,18 +138,37 @@ jobs:
 
   reviewed:
     needs: review
-    if: always() && github.repository == 'adirathore1402/AI-Software-Factory' && needs.review.result != 'skipped'
+    if: >-
+      !cancelled() && github.repository == 'adirathore1402/AI-Software-Factory' &&
+      (startsWith(needs.review.outputs.branch, 'task/') || startsWith(needs.review.outputs.branch, 'agent/issue-'))
     runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    concurrency:
+      group: activity-${{ needs.review.outputs.branch }}
+      queue: max
     permissions:
-      actions: write
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run activity.yml --ref main -f pr="$PR_NUMBER"
+          ACTIVITY_BRANCH: ${{ needs.review.outputs.branch }}
+          TARGET_PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: python3 factory/activity.py
 
   merge:
-    needs: review
-    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
+    needs: [review, reviewed]
+    if: >-
+      !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
+      github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
     timeout-minutes: 20

@@ -141,6 +141,8 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
         a.refresh(pr["head"]["ref"])
     assert not data["issues/20/comments"] and not data["issues/21/comments"]
     pr.update(body="Closes #20")
+    records[f"compare/{original}...old"] = dict(status="diverged")
+    data["pulls"].append(dict(pr, number=19, state="closed", head=dict(pr["head"], sha="old")))
     a.refresh(pr["head"]["ref"])
     for n in [20, 21]:
         text = data[f"issues/{n}/comments"][0]["body"]
@@ -201,6 +203,31 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "Before merge: [Build passed]" in text and "Approval bot approved" in text
         assert "Release failed" in text and "/runs/3" in text and "requirements unknown" in text
+    pr.update(merged_by=dict(type="User", login="SampleAuthor"))
+    data["commits/A/statuses"].insert(0, dict(data["commits/A/statuses"][0], state="failure"))
+    a.refresh(branch, 21)
+    assert "Before merge:" not in data["issues/20/comments"][0]["body"]
+
+
+def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
+    import yaml
+    path = a.Path(a.__file__).parents[1] / ".github" / "workflows" / "approve.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    assert "reviewed" in jobs["merge"]["needs"] and "needs.reviewed" not in jobs["merge"]["if"]
+    assert "activity.py" in jobs["reviewed"]["steps"][-1]["run"]
+    branch, pr, data = work
+    data["pulls"].append(pr)
+    data["commits/A/check-runs"].append(dict(id=1, app=dict(slug="github-actions"), name="test",
+        details_url=a.URL + "/actions/runs/1/job/1", head_sha="A", status="completed", conclusion="success"))
+    data["actions/runs/1"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    a.refresh(branch, 21)
+    for n in (20, 21):
+        assert "pending" in data[f"issues/{n}/comments"][0]["body"]
+    data["commits/A/statuses"].append(dict(context="Approval bot", state="success", creator=dict(login=a.BOT_LOGIN)))
+    a.refresh(branch, 21)
+    for n in (20, 21):
+        text = data[f"issues/{n}/comments"][0]["body"]
+        assert "passed" in text and "approved" in text and "Merged" not in text
 
 
 def test_missing_product_binding_leaves_existing_comment_untouched(work, monkeypatch):

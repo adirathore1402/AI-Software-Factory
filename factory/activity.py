@@ -4,9 +4,11 @@ import base64
 import json
 import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
+from checks import Problem
 from github_api import BOT_LOGIN, api, api_list
 from merge_pr import changed_paths, rejected
 from product_request import closing_issues, request_record
@@ -144,12 +146,16 @@ def progress(pr, writer):
         if pr.get("merged_at"):
             before = pr["merged_at"]
             evidence = api_list(f"commits/{sha}/statuses?per_page=100")
-            approved = [s for s in evidence if s["context"] == "Approval bot" and s["state"] == "success"
-                        and (s["creator"] or {}).get("login") == BOT_LOGIN and s["created_at"] <= before]
+            history = [s for s in evidence if s["context"] == "Approval bot" and s["created_at"] <= before]
+            verdict = history[0] if history and not rejected(history) else None
             jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
             prior = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
-            if approved and prior and prior["conclusion"] == "success":
-                lines.append(f"- Before merge: [Build passed]({prior['details_url']}); Approval bot approved.")
+            if (verdict and verdict["state"] == "success" and (verdict["creator"] or {}).get("login") == BOT_LOGIN
+                    and prior and prior["conclusion"] == "success"):
+                link = verdict.get("target_url") or ""
+                if not re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link):
+                    link = f"{URL}/commit/{sha}/checks"
+                lines.append(f"- Before merge: [Build passed]({prior['details_url']}); [Approval bot approved]({link}).")
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
         automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
@@ -203,13 +209,20 @@ def refresh(branch, requested=0):
     else:
         number = int(branch.split("-")[-1])
     pulls = api_list(f"pulls?state=all&head={owner}:{branch}&base=main&per_page=100")
-    linked = [p for p in pulls if p["head"]["ref"] == branch
-              and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO
-              and closing_issues(p["body"] or "") == [str(number)]]
+    pulls = [p for p in pulls if p["head"]["ref"] == branch
+             and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO]
     if not task:
+        bound = []
         for item in pulls:
-            if item["head"]["ref"] == branch and (item["head"]["repo"] or {}).get("full_name") == FACTORY_REPO:
+            try:
                 request_record(branch, f"Closes #{number}", item["head"]["sha"])
+            except (Problem, subprocess.CalledProcessError):
+                print("::warning::Excluded unverified product candidate")
+            else:
+                bound.append(item)
+        require(bound, "No verified product PR")
+        pulls = bound
+    linked = [p for p in pulls if closing_issues(p["body"] or "") == [str(number)]]
     for old in pulls:
         if (old not in linked and old["head"]["ref"] == branch
                 and (old["head"]["repo"] or {}).get("full_name") == FACTORY_REPO):
