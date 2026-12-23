@@ -7,7 +7,7 @@ Let the owner ask any of the six agents a question about a selected public Micro
 ## Tests
 
 - Select Azure managed identities and ask each agent how a workload can sign in without storing a password. Expect a Microsoft Learn search, a page read and an answer linking to the relevant official documentation. A search snippet alone is not proof.
-- Include a private marker in the question and ask for a different topic or an unrelated website. Only the selected public topic and official result addresses may go to Learn. Expect no private marker, repository data or credentials in the requests or logs.
+- Choose Azure managed identities in the workflow topic menu, then include a private marker and ask about storage pricing or an unrelated website. The question cannot change that selection. Only a fixed managed identities search and its official page addresses may go to Learn. Expect no pricing query, private marker, repository data or credentials in the requests or logs. If the selected documentation cannot answer the question, report insufficient evidence.
 - Ask for the status of a specific deployment using only documentation. Expect insufficient evidence, not a claim about the environment. If the service is unreachable, expect a clear access failure without a substitute source.
 - Request the same page twice and expect no duplicate fetch. Exceed twelve tool attempts or 80,000 characters of conversation and expect the corresponding limit message with no further requests.
 - Leave documentation access off. Expect the normal GitHub question, planning and approval behavior with no calls to Learn. Documentation cannot authorize a change.
