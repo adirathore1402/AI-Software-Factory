@@ -57,7 +57,7 @@ jobs:
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@59a6021f5b5d603c90ab6d79d546786711698632
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
@@ -103,7 +103,7 @@ jobs:
         id: factory
         with:
           sign-in: 'false'
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@59a6021f5b5d603c90ab6d79d546786711698632
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
