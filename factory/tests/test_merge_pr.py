@@ -142,16 +142,9 @@ def test_activity_after_wait_before_merge_rechecks_approval(github, monkeypatch)
     github.head["ref"] = "task/SPEC-032-r1/T01"
     monkeypatch.setattr(merge_pr, "task_context", lambda *_: "verified")
     github.statuses = [[], [status()], [status("failure")]]
-    run = merge_pr.subprocess.run
     reports = []
-
-    def observe(command, **kwargs):
-        if command[1].endswith("activity.py"):
-            reports.append((len(github.statuses), len(github.merges), kwargs["env"]["TARGET_PR"]))
-            return
-        return run(command, **kwargs)
-
-    monkeypatch.setattr(merge_pr.subprocess, "run", observe)
+    monkeypatch.setattr(merge_pr, "report_activity",
+                        lambda n: reports.append((len(github.statuses), len(github.merges), str(n))))
     with pytest.raises(SystemExit, match="rejected"):
         merge_pr.main()
     assert reports == [(1, 0, "7")] and not github.merges

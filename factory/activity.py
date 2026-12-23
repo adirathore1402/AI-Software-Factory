@@ -47,8 +47,7 @@ def role(user):
     return "owner" if user["login"] == FACTORY_REPO.split("/")[0] else "contributor"
 
 
-def build_job(sha):
-    runs = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+def build_job(sha, runs):
     for job in sorted(runs, key=lambda r: r["id"], reverse=True):
         if job["name"] != "test" or job["app"]["slug"] != "github-actions" or job["head_sha"] != sha:
             continue
@@ -61,7 +60,10 @@ def build_job(sha):
 
 
 def checks(sha):
-    job = build_job(sha)
+    runs = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+    job = build_job(sha, runs)
+    gate = max((r for r in runs if r["name"] == "test" and r["app"]["slug"] == "github-actions"),
+               key=lambda r: r["id"], default=None)
     tests = "pending"
     if job and job["status"] == "completed":
         tests = "passed" if job["conclusion"] == "success" else "failed"
@@ -89,6 +91,9 @@ def checks(sha):
         action = "Wait for checks."
     else:
         action = "Await merge checks and thread resolution."
+    if gate and gate != job and (gate["status"] != "completed" or gate["conclusion"] != "success"):
+        tests += " (gate blocked: another test check is not green)"
+        action = "Investigate the conflicting test check. " + action
     fallback = f"{URL}/commit/{sha}/checks"
     build = job["details_url"] if job else fallback
     link = bot and bot.get("target_url")
@@ -110,14 +115,9 @@ def release(name, sha):
 
 def historical_releases(merge, paths, automated=False):
     if automated:
-        message = api(f"git/commits/{merge}")["message"]
-        marker = re.fullmatch(r"Factory-releases: ([\w.,-]+)", message.rstrip().splitlines()[-1])
-        if marker:
-            if marker[1] != "none":
-                for name in marker[1].split(","):
-                    require(re.fullmatch(r"[\w.-]+\.ya?ml", name), "Unexpected release name")
-                    yield name
-            return
+        prefix = f"tags/factory-policy/{merge}"
+        refs = api(f"git/matching-refs/{prefix}")
+        merge = next((ref["object"]["sha"] for ref in refs if ref["ref"] == f"refs/{prefix}"), merge)
     blob = api(f"contents/factory.toml?ref={merge}")
     require(blob["encoding"] == "base64", "Missing release configuration")
     rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
@@ -209,6 +209,8 @@ def refresh(branch, requested=0):
     report = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n{result}"
     if target == latest:
         publish(number, report)
+    else:
+        refresh(branch)
     if pr:
         publish(pr["number"], report)
 

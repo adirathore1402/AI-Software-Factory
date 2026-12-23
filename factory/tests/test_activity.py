@@ -26,7 +26,10 @@ def work(monkeypatch):
             return data[path]
         if path == "pulls/21":
             return pr
-        assert path in ("issues/20/comments", "issues/21/comments", "issues/comments/20", "issues/comments/21")
+        if path == "pulls/22":
+            return data["pulls"][1]
+        assert path in ("issues/20/comments", "issues/21/comments", "issues/22/comments",
+                        "issues/comments/20", "issues/comments/21", "issues/comments/22")
         body = args[-1].removeprefix("body=")
         if args[1] == "POST":
             data[path].append(dict(id=int(path.split("/")[1]), user=dict(login=a.BOT_LOGIN), body=body))
@@ -63,7 +66,8 @@ def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkey
     data["commits/A/check-runs"].append(dict(job, id=4, conclusion="failure",
                                             details_url=a.URL + "/actions/runs/4/job/4"))
     data["commits/A/check-runs"].append(job)
-    expect("passed", "pending", "/runs/1", "/commit/A/checks")
+    expect("passed", "pending", "/runs/1", "/commit/A/checks", "another test check")
+    data["commits/A/check-runs"].pop(0)
     bot = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")
     data["commits/A/statuses"].append(bot)
     data["commits/A/statuses"].insert(0, dict(bot, creator=dict(login="other"), state="failure"))
@@ -158,44 +162,47 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
         assert a.branches(None, {"workflow_run": run}) == [(branch, 0)]
     a.refresh(branch)
     data["pulls"].extend([pr, dict(pr, number=22)])
+    data["issues/22/comments"] = []
     assert a.branches("21", {}) == [(branch, 21)]
     data["commits/A/pulls"] = [pr, dict(pr, number=22, head=dict(pr["head"], sha="B"))]
     run.update(path=".github/workflows/build.yml", head_branch=branch, head_sha="A")
     assert a.branches(None, {"workflow_run": run}) == [(branch, 21)]
     a.refresh(branch, 21)
     assert "#21" in data["issues/21/comments"][0]["body"]
-    assert "Waiting for a PR" in data["issues/20/comments"][0]["body"]
+    assert "#22" in data["issues/20/comments"][0]["body"]
     data["pulls"][1]["state"] = "closed"
-    a.refresh(branch, 21)
+    a.refresh(branch, 22)
     assert data["issues/20/comments"][0]["body"] == data["issues/21/comments"][0]["body"]
+    assert "Closed without merge" in data["issues/22/comments"][0]["body"]
 
 
-def test_premerge_and_build_publish_in_the_same_queue(work):
-    import yaml
-    folder = a.Path(a.__file__).parents[1] / ".github" / "workflows"
-    branch, pr, data = work
-    data["pulls"].append(pr)
-    groups = []
-    for workflow, job, field in [("approve", "merge", "needs.review.outputs.branch"),
-                                 ("activity", "refresh", "matrix.target.branch")]:
-        config = yaml.safe_load((folder / f"{workflow}.yml").read_text(encoding="utf-8"))
-        lock = config["jobs"][job]["concurrency"]
-        assert lock["queue"] == "max"
-        groups.append(lock["group"].replace("${{ " + field + " }}", branch))
-        a.refresh(branch, 21)
-    assert groups[0] == groups[1] and branch in groups[0]
-    assert len(data["issues/20/comments"]) == len(data["issues/21/comments"]) == 1
+def test_premerge_waits_for_exact_activity_dispatch(monkeypatch):
+    import merge_pr
+    def dispatch(path, *args):
+        assert path == "actions/workflows/activity.yml/dispatches" and "inputs[pr]=21" in args
+        return dict(workflow_run_id=123)
+    watched = []
+    monkeypatch.setattr(merge_pr, "api", dispatch)
+    monkeypatch.setattr(merge_pr.subprocess, "run", lambda cmd, **kwargs: watched.append(cmd))
+    merge_pr.report_activity(21)
+    assert watched == [["gh", "run", "watch", "123", "--exit-status"]]
 
 
 def test_release_rules_pinned_to_merge(monkeypatch):
+    tags = []
     def read(path):
+        if path.startswith("git/matching-refs"):
+            return tags
+        if path.startswith("git/commits"):
+            return dict(message="Factory-releases: hidden.yml")
         prefix = "old" if path.endswith("ref=M") else "new"
         text = f'[releases]\n"{prefix}.yml"=["src/"]'
         return dict(encoding="base64", content=base64.b64encode(text.encode()))
     monkeypatch.setattr(a, "api", read)
     assert list(a.historical_releases("M", {"src/a"})) == ["old.yml"]
-    monkeypatch.setattr(a, "api", lambda path: dict(message="Change release rules\n\nFactory-releases: prior.yml"))
-    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["prior.yml"]
+    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["old.yml"]
+    tags.append(dict(ref="refs/tags/factory-policy/M", object=dict(sha="prior")))
+    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["new.yml"]
 
 
 def test_activity_never_replaces_review_feedback():
