@@ -15,39 +15,76 @@ from opentelemetry.trace import StatusCode, set_span_in_context
 AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver", "Spec-Validator"}
 
 # Azure Global Standard, 2026-12-23: nanodollars per ordinary input, cache hit and output token.
-LUNA_RATES = {"short": (100, 10, 500), "long": (200, 20, 750)}
+RATES = {
+    "gpt-6-luna": {"short": (100, 10, 500), "long": (200, 20, 750)},
+    "gpt-6.2-sol": {"short": (2000, 100, 10000), "long": (4000, 200, 15000)},
+}
+# Model names Foundry reports, with and without the deployed version.
+RATE_CARDS = {
+    "gpt-6-luna": "gpt-6-luna", "gpt-6-luna-2026-09-22": "gpt-6-luna",
+    "gpt-6.2-sol": "gpt-6.2-sol", "gpt-6.2-sol-2026-11-17": "gpt-6.2-sol",
+}
 
 
-def cost_fields(attributes):
-    """Report both estimates or the first reason pricing is unavailable."""
-    def unavailable(reason):
-        return {"estimated_usd": None, "cost_reason": reason}
-
+def nanodollars(attributes):
+    """Return (model, {tier: nanodollars}) or (None, reason) for the first missing piece."""
     card = attributes.get("factory.rate_card")
     if card is None:
-        return unavailable("no_response")
-    if card != "gpt-6-luna":
-        return unavailable("unknown_model")
+        return None, "no_response"
+    if card not in RATES:
+        return None, "unknown_model"
     inputs, outputs, total, hits, writes = (
         attributes.get(f"gen_ai.usage.{key}")
         for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read.input_tokens",
                     "cache_creation.input_tokens")
     )
     if None in (inputs, outputs, total):
-        return unavailable("missing_usage")
+        return None, "missing_usage"
     if hits is None:
-        return unavailable("missing_cache_read")
+        return None, "missing_cache_read"
     if writes is None:
-        return unavailable("missing_cache_write")
+        return None, "missing_cache_write"
     if total != inputs + outputs or hits > inputs:
-        return unavailable("inconsistent_usage")
+        return None, "inconsistent_usage"
     if writes:
-        return unavailable("cache_write")
-    estimates = {
-        tier: ((inputs - hits) * ordinary + hits * cached + outputs * output) / 1_000_000_000
-        for tier, (ordinary, cached, output) in LUNA_RATES.items()
+        return None, "cache_write"
+    return card, {
+        tier: (inputs - hits) * ordinary + hits * cached + outputs * output
+        for tier, (ordinary, cached, output) in RATES[card].items()
     }
-    return {"estimated_usd": estimates}
+
+
+def cost_fields(attributes):
+    """Report both estimates or the first reason pricing is unavailable."""
+    card, cost = nanodollars(attributes)
+    if card is None:
+        return {"estimated_usd": None, "cost_reason": cost}
+    return {"model": card, "estimated_usd": {tier: value / 1_000_000_000 for tier, value in cost.items()}}
+
+
+def run_totals():
+    """Add up each model's calls and show the totals on the run's own line."""
+    totals, unpriced = {}, [0]
+
+    def line(span):
+        row = trace_line(span)
+        if span.parent:
+            card, cost = nanodollars(span.attributes)
+            if card is None:
+                unpriced[0] += 1
+            else:
+                model = totals.setdefault(card, dict.fromkeys(cost, 0))
+                for tier, value in cost.items():
+                    model[tier] += value
+        else:
+            row["estimated_usd_by_model"] = {
+                card: {tier: value / 1_000_000_000 for tier, value in cost.items()}
+                for card, cost in sorted(totals.items())
+            }
+            row["unpriced_calls"] = unpriced[0]
+        return json.dumps(row) + "\n"
+
+    return line
 
 
 def trace_line(span):
@@ -70,7 +107,7 @@ def trace_line(span):
         count = span.attributes.get(f"gen_ai.usage.{key}")
         if type(count) is int and count >= 0:
             row[key] = count
-    return json.dumps(row) + "\n"
+    return row
 
 
 @contextmanager
@@ -94,7 +131,7 @@ def trace_run():
     if re.fullmatch(r"[0-9a-fA-F]{40}", revision):
         attributes["factory.project_sha"] = revision.lower()
     provider = TracerProvider(resource=Resource(attributes), shutdown_on_exit=False)
-    exporter = ConsoleSpanExporter(out=sys.stdout, formatter=trace_line)
+    exporter = ConsoleSpanExporter(out=sys.stdout, formatter=run_totals())
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("factory")
     try:
@@ -111,8 +148,7 @@ def trace_run():
 
 def record_usage(span, response):
     usage = response.usage
-    supported = response.model in ("gpt-6-luna", "gpt-6-luna-2026-09-22")
-    span.set_attribute("factory.rate_card", "gpt-6-luna" if supported else "unknown")
+    span.set_attribute("factory.rate_card", RATE_CARDS.get(response.model, "unknown"))
     for key in ("input_tokens", "output_tokens", "total_tokens"):
         count = getattr(usage, key, None)
         if type(count) is int and count >= 0:

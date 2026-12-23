@@ -169,13 +169,23 @@ def final_answer(response, *, verbatim=False):
     return text if verbatim else text.strip()
 
 
+def agent_model(agent):
+    """The model named in the agent's settings, or "unknown" for any other name."""
+    for path in sorted((FACTORY / "agents").glob("*.md")):
+        settings = path.read_text(encoding="utf-8").partition("\n---\n")[0]
+        if re.search(rf"^name: {re.escape(agent)}$", settings, re.M):
+            found = re.search(r"^model: ([\w.-]+)$", settings, re.M)
+            return found[1] if found else "unknown"
+    return "unknown"
+
+
 @contextmanager
 def connect(*, on_usage=None, verbatim=False, question=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
-    from openai import BadRequestError
+    from openai import BadRequestError, NotFoundError
     from telemetry import record_usage, trace_run
 
     # The factory's own settings, never those of the project.
@@ -196,6 +206,11 @@ def connect(*, on_usage=None, verbatim=False, question=False):
                     if error.code != "content_filter":
                         raise
                     raise Stopped("Azure's safety filter blocked this") from None
+                except NotFoundError as error:
+                    if error.code != "DeploymentNotFound":
+                        raise
+                    # Never retry on another model: that would change quality and cost unnoticed.
+                    raise Stopped(f"Model {agent_model(agent)} is not deployed in Foundry") from None
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
