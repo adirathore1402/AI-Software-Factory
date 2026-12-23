@@ -12,6 +12,12 @@ Single goes first. It uses the existing request guard, one Developer call with t
 
 Each strategy has 50000 tokens and eight agent calls. These are stopping thresholds, not a promise about billing. Before each logical model call stop that attempt as incomplete if either threshold has already been reached. Count every returned input and output token, including guards and the entire final response even if it takes the attempt over budget. A final delivery needing no further calls still counts as completed; the scorecard excludes over-budget work from success. Count one retry for each call with positive retry index. Measure whole elapsed milliseconds from strategy start to the end of grading or refusal.
 
+The fixed task is to add integer clamp to calculator.py, preserving existing behavior and adding tests. It returns the value inside the inclusive range, the nearest bound outside and raises ValueError for reversed bounds. The trusted grader supplies this request and returns the two independent booleans `held_out` and `regression`.
+
+The measured batch has `source` equal to `measured` and one entry in `tasks` with `id`, `revision` (40 lowercase hexadecimal digits), `budget`, `single` and `team`. Each strategy object has `completed`, `held_out`, `regression`, `tokens`, `retries`, `duration_ms`, `short_nusd` and `long_nusd`. Start timing immediately before opening the session and truncate fractional milliseconds. Count one call per agent request, not internal transport attempts. A blocking decision with usage is a scored refusal. Missing counts take precedence over scoring any refusal. Both completed and incomplete attempts use the same accounting rules. Run the other strategy after an ordinary refusal, but abort the entire comparison on a measurement error.
+
+For example, a single strategy with three calls of 1000 tokens each, passed gates, failed acceptance and passed regression has 3000 tokens, one completion and zero successes. If the team needs a ninth request it has zero completions. If instead its eighth request delivers at 50001 tokens and passes both independent checks, it has one completion, one over-budget attempt and zero successes. Each invocation starts from scratch.
+
 ## Non-goals
 
 No workflow changes, repository writes, new cloud resources, automatic reruns, claims of statistical significance or price guesses.
