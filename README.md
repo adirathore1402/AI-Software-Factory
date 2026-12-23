@@ -1,0 +1,45 @@
+# AI Software Factory
+
+The factory turns an owner's GitHub Issue into a tested pull request. A second repository can use the same agents and review rules without copying the factory or deploying the sample app.
+
+## Connect a Python project
+
+Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
+
+1. Add `factory.toml` at the project root. Use two different folders. The factory writes Python modules directly in `source` and `test_*.py` files directly in `tests`. Keep tests compatible with the [isolated test image](factory/sandbox/Dockerfile).
+
+   ```toml
+   source = "api/src"
+   tests = "api/tests"
+
+   [releases]
+   "test-artifact.yml" = ["api/"]
+   ```
+
+   Omit `[releases]` to skip release dispatch. A trailing slash matches a directory; other entries match exact files. Keep the project's release workflow push paths in sync and enable `workflow_dispatch`. The merge job uses the rules already on the default branch because a push made with the workflow token does not normally start another workflow.
+
+2. Allow private workflow sharing from the factory and allow its actions in the project. Enable squash merging and Actions-created PRs. Create the labels `ready`, `in-progress`, `in-review`, `blocked` and `done`.
+3. Configure the project's `factory` environment and its Azure OIDC trust for the agent consumer identity, not the deployment identity. Set repository secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `FOUNDRY_PROJECT_ENDPOINT`. Pass only those three names to both shared workflows.
+4. Add these files under the project's `.github/workflows/`. Pin shared workflows and external actions to full reviewed commit SHAs. Grant each caller the combined permissions of its called jobs; each job narrows those permissions.
+
+| Project file | Trigger | Responsibility |
+| --- | --- | --- |
+| `build.yml` | `pull_request`, `workflow_dispatch` | Run the project's tests in a job named `test` with read-only access. |
+| `approve.yml` | `pull_request_target`, `workflow_dispatch` | Call [approval](.github/workflows/approve.yml). Forward the PR number as numeric input `pr`. Use the same PR event types as the shared workflow. |
+| `factory.yml` | `issues` with `types: [labeled]` | Call the [Issue workflow](.github/workflows/factory.yml). |
+| `test-artifact.yml` (optional example) | `workflow_dispatch`, matching default-branch pushes | Run the project's own release, such as publishing a test receipt. |
+
+Use `OWNER/FACTORY_REPO/.github/workflows/approve.yml@FULL_SHA` as the job's `uses` value, replacing the placeholders. For the Issue caller, change the filename to `factory.yml`. When updating shared scripts, update their action pins in the reusable workflows before updating the caller pins.
+
+Define a required `workflow_dispatch` number input named `pr` on the approval caller. The dispatch event carries it as text. Convert it before passing it to the shared job:
+
+```yaml
+with:
+  pr: ${{ github.event.pull_request.number || fromJSON(github.event.inputs.pr) }}
+```
+
+## First review and first Issue
+
+The PR installing approval cannot review itself. Run the pinned factory Approver from a separate trusted workflow against the exact setup commit and trusted base. Never run the PR's code in that reviewer. Wait for the actual `Approval bot` status and `test` check. Workflow changes require a local handoff: from a trusted factory checkout, set `GH_REPO` to the project, `PROJECT_DIR` to its trusted default-branch checkout and `PR_NUMBER` to the PR number. Run `python factory/merge_pr.py --check`, then `python factory/merge_pr.py` only when ready. It rechecks approval, tests, outstanding reviews and unresolved threads.
+
+Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, inspect the linked run. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
