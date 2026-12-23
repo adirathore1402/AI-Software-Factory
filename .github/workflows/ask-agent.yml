@@ -8,6 +8,11 @@ on:
         options: [Developer, Planner, Security-Guard, Reviewer, Spec-Validator, Approver]
         required: true
         default: Developer
+      source:
+        description: GitHub or a public Microsoft Learn topic (leave records blank for Learn)
+        type: choice
+        options: [github, managed-identities, azure-functions]
+        default: github
       records:
         description: Optional live records, separated by spaces (issue:12 pr:34 checks:34)
         type: string
@@ -44,9 +49,11 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       - uses: ./.github/actions/github-mcp
-      - name: Ask with read-only GitHub MCP
+        if: inputs.source == 'github'
+      - name: Ask with read-only MCP
         env:
-          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ github.token }}
+          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ inputs.source == 'github' && github.token || '' }}
+          LEARN_TOPIC: ${{ inputs.source != 'github' && inputs.source || '' }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
           QUESTION: ${{ inputs.question }}
           AGENT: ${{ inputs.agent }}

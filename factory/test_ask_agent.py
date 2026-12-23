@@ -264,6 +264,40 @@ def test_malformed_answer_after_only_live_record_reads(monkeypatch, corrected):
     record.assert_awaited_once()
 
 
+def learn_call(key):
+    return SimpleNamespace(type="function_call", name="learn_read", arguments=json.dumps({"key": key}), call_id=key)
+
+
+def test_learn_sends_only_the_selected_topic_and_official_page(capsys):
+    url = "https://learn.microsoft.com/entra/identity/overview"
+    results = [{"title": "Other", "contentUrl": "https://learn.microsoft.com.example.org/other"},
+               {"title": "Overview", "contentUrl": url + "#intro"}]
+    search = SimpleNamespace(isError=False, structuredContent={"results": results})
+    page = SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text="Example page")])
+    session = SimpleNamespace(call_tool=AsyncMock(side_effect=[search, page]))
+    calls = [learn_call(key) for key in ("search", "learn:2", "learn:1", "learn:1")]
+    final = responses({"steps": [{"path": "learn:1", "text": "Answer.", "start": 1, "end": 1}]})()
+    ask = Mock(side_effect=[SimpleNamespace(output=calls), final])
+    result = asyncio.run(questions.answer("private marker", ask, session, agent="Planner", topic="managed-identities"))
+    assert url in result and "private marker" not in capsys.readouterr().out
+    assert [call.args for call in session.call_tool.await_args_list] == [
+        ("microsoft_docs_search", {"query": "What are managed identities for Azure resources"}),
+        ("microsoft_docs_fetch", {"url": url})]
+
+
+def test_learn_rejects_mixed_sources_unread_citations_and_missing_service(monkeypatch):
+    with pytest.raises(Problem):
+        asyncio.run(questions.answer("Question", Mock(), None, agent="Planner", records=["pr:1"], topic="azure-functions"))
+    ask = responses({"steps": [{"path": "learn:1", "text": "Answer.", "start": 1, "end": 1}]})
+    with pytest.raises(Problem, match="Citation"):
+        asyncio.run(questions.answer("Question", ask, None, agent="Planner", topic="azure-functions"))
+    monkeypatch.setenv("AGENT", "Planner")
+    monkeypatch.setenv("LEARN_TOPIC", "azure-functions")
+    monkeypatch.setattr(questions.learn_mcp, "connect", Mock(side_effect=questions.learn_mcp.Unavailable()))
+    with pytest.raises(SystemExit, match="Microsoft Learn unavailable"):
+        asyncio.run(questions.main())
+
+
 def test_answer_must_cite_each_requested_record(monkeypatch):
     record = AsyncMock(return_value="open")
     monkeypatch.setattr(questions.github_mcp, "record", record)

@@ -8,11 +8,13 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
+The **source** menu defaults to GitHub. For public Microsoft Learn evidence, select `managed-identities` or `azure-functions`, leave records blank and ask about that topic. Only a fixed public query and official Learn result addresses go to Learn. The question goes to the selected Foundry agent, not to the documentation service. Compare the `microsoft_docs_fetch` page keys with the cited links. Documentation is not evidence of live deployment state.
+
 As the owner, choose **Actions > Ask a factory agent > Run workflow** on `main`. Select Planner, Developer, Security-Guard, Reviewer, Spec-Validator or Approver. Ask “How does the factory create GitHub Issues from approved specifications?” Leave **records** blank for code only. Compare the answer's commit-specific links with the `get_file_contents` reads in the job log.
 
 For live status, enter space-separated keys such as `issue:131 pr:132 checks:132` in **records**. Ask for the status of each. The agent can request only those live records and repository content at the run commit. Live links can change after the run. Do not provide private information. The job logs read identifiers, not record contents.
 
-Foundry exposes two functions to each agent. `github_search` finds path hints in this repository's default-branch index; a hit is not evidence. `github_read` browses from the root at the run commit or reads a selected live record. Only the question host executes these functions, through GitHub MCP. Ordinary jobs stop on unexpected tool calls.
+Foundry exposes `learn_read` for the selected documentation topic and two functions for GitHub questions. `github_search` finds path hints in this repository's default-branch index; a hit is not evidence. `github_read` browses from the root at the run commit or reads a selected live record. Only the question host executes functions for the selected source. Ordinary jobs stop on unexpected tool calls.
 
 Each question has 12 tool attempts and 80,000 characters of conversation context. Empty searches, unknown paths and duplicates return guidance and count against the budget. Only listed regular files up to 64 KiB are available. The host checks citation ranges against supplied evidence, not the interpretation. Check the summary for cited steps, missing evidence or a limit message; a green job alone does not prove an answer. Missing access stops the run without a fallback. Answers are advisory, even from the Approver. Trusted automation still verifies original inputs and owns writes, status checks and merges.
 

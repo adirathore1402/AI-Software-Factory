@@ -63,6 +63,7 @@ def read_agent(path):
         instructions=f"{question}\n\n{instructions}",
         reasoning=Reasoning(effort=settings["reasoning"]),
         tools=[
+            question_tool("learn_read", "key", "Only for a selected Learn topic. Use search then a returned learn:N key."),
             question_tool("github_search", "query", "FACTORY QUESTION only. Search this repository for simple "
                           "words or an identifier. Returns path hints only; no qualifiers."),
             question_tool("github_read", "key", "FACTORY QUESTION only. Read an authorized live record key or "
