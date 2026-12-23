@@ -1,6 +1,6 @@
 ---
 name: Approver
-model: gpt-6-luna
+model: gpt-6.2-sol
 reasoning: medium
 tools: []
 ---

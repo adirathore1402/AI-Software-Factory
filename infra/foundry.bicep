@@ -63,6 +63,28 @@ resource model 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
   ]
 }
 
+// Developer and Approver. Waits for Luna because Azure rejects simultaneous changes to one account.
+resource solModel 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
+  parent: foundry
+  name: 'gpt-6.2-sol'
+  sku: {
+    name: 'GlobalStandard'
+    capacity: 50
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-6.2-sol'
+      version: '2026-11-17'
+    }
+    raiPolicyName: 'Microsoft.DefaultV2'
+    versionUpgradeOption: 'OnceCurrentVersionExpired'
+  }
+  dependsOn: [
+    model
+  ]
+}
+
 // Whoever runs this deployment gets access, so no personal ID is stored in the repo.
 resource ownerAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(foundry.id, deployer().objectId, foundryUserRoleId)

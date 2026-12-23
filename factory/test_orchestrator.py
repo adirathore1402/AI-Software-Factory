@@ -1,9 +1,10 @@
 import json
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from azure.core.exceptions import AzureError
-from openai import OpenAIError
+from openai import NotFoundError, OpenAIError
 from openai.types.responses import Response, ResponseUsage
 from openai.types.responses.response_usage import InputTokensDetails
 
@@ -301,6 +302,51 @@ def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsy
     assert call["estimated_usd"] == {"short": 0.000114, "long": 0.000203}
     assert "cost_reason" not in call and "cost_reason" not in run
     assert "estimated_usd" not in run
+
+
+def test_each_model_is_priced_and_totalled_for_the_run(foundry, capsys):
+    def used(model):
+        result = response((None, "Done"))
+        result.model = model
+        result.usage = ResponseUsage.construct(
+            input_tokens=1_000_000, output_tokens=100_000, total_tokens=1_100_000,
+            input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+        )
+        return result
+
+    unpriced = used("private deployment")
+    foundry.client.responses.create.side_effect = [
+        used("gpt-6.2-sol-2026-11-17"), used("gpt-6-luna"), unpriced,
+    ]
+    with orchestrator.connect() as ask:
+        for agent in ("Developer", "Planner", "Reviewer"):
+            ask(agent, "private prompt")
+    log = capsys.readouterr().out
+    assert "private" not in log
+    develop, plan, review, run = map(json.loads, log.splitlines())
+    assert develop["model"] == "gpt-6.2-sol" and develop["estimated_usd"] == {"short": 3.0, "long": 5.5}
+    assert plan["model"] == "gpt-6-luna" and plan["estimated_usd"] == {"short": 0.15, "long": 0.275}
+    assert "model" not in review and review["cost_reason"] == "unknown_model"
+    assert run["estimated_usd_by_model"] == {
+        "gpt-6-luna": {"short": 0.15, "long": 0.275}, "gpt-6.2-sol": {"short": 3.0, "long": 5.5},
+    }
+    assert run["unpriced_calls"] == 1
+
+
+@pytest.mark.parametrize("agent, model", [
+    ("Developer", "gpt-6.2-sol"), ("Approver", "gpt-6.2-sol"), ("Planner", "gpt-6-luna"),
+    ("Reviewer", "gpt-6-luna"), ("Security-Guard", "gpt-6-luna"), ("Spec-Validator", "gpt-6-luna"),
+])
+def test_missing_model_stops_without_trying_another(foundry, agent, model):
+    request = httpx.Request("POST", "https://foundry.invalid")
+    foundry.client.responses.create.side_effect = NotFoundError(
+        "private details", response=httpx.Response(404, request=request),
+        body={"code": "DeploymentNotFound", "message": "private details"},
+    )
+    with pytest.raises(orchestrator.Stopped) as stopped, orchestrator.connect() as ask:
+        ask(agent, "private prompt")
+    assert str(stopped.value) == f"Model {model} is not deployed in Foundry"
+    foundry.client.responses.create.assert_called_once()
 
 
 @pytest.mark.parametrize("model, total, hits, writes, reason", [
