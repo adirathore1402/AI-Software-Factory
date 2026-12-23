@@ -2,8 +2,8 @@
 
 ## Product ask
 
-Let the Developer use GitHub MCP to answer questions about the factory's code without changing it.
+Let the Developer use GitHub MCP to explore the factory's code independently and answer questions without changing anything.
 
 ## Tests
 
-- Ask how the scorecard handles missing prices. The Developer should explain the behavior and link to the code it read.
+- Ask how the factory creates GitHub Issues from approved specifications. The Developer should explain the steps and link to the relevant code it found.
