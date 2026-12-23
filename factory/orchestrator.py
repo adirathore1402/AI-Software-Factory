@@ -180,8 +180,10 @@ def agent_model(agent):
 
 
 def reject_lookups(calls, reason):
-    for _ in calls:
-        print("get_task_context: failed")
+    for call in calls:
+        label = call.name if call.name in ("get_task_context", "github_read", "github_search",
+                                           "learn_read", "azure_read") else "unknown"
+        print(f"{label}: failed")
     raise Stopped(reason)
 
 

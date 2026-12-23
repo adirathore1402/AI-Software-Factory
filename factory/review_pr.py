@@ -74,6 +74,10 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
     if requirement:
         # A free-form response can echo the entire tool result.
         if verdict == "APPROVE":
+            if reply.count("DECISION:") != 1 or not re.fullmatch(
+                r"DECISION: APPROVE\nSUMMARY: \S[^\r\n]*\nPROBLEMS: none", reply
+            ):
+                raise Stopped("Invalid tracked approval report")
             return True, "Tracked task review passed."
         assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))
         cited = sorted(assigned.intersection(re.findall(r"\bAC-[0-9]{2}\b", reply)))

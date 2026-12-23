@@ -68,7 +68,7 @@ def test_what_the_agent_cannot_check_is_refused(title, description, diff, commit
 def test_only_known_ids_and_noreply_addresses_are_allowed(capsys):
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
-    ask = answer("DECISION: APPROVE")
+    ask = answer("DECISION: APPROVE\nSUMMARY: Public role only.\nPROBLEMS: none")
     public = "Co-authored-by: Bot <1+Bot@" + f"users.noreply.github.com>\nvar userRoleId = '{role}'\n"
     assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
@@ -365,6 +365,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "zero", False, "failure", 1),
     (33, "zero", True, "error", 2),
     (33, "truncated", True, "failure", 2),
+    (33, "conflict", True, "failure", 2),
     (33, "binary", True, "failure", 0),
 ])
 def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
@@ -412,8 +413,10 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                     raise AzureError(input[-1]["output"])
                 if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
                     verdict = "CHANGES"
-            summary = input[-1]["output"] + "\nAC-99" if lookup else ""
-            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}")
+            summary = input[-1]["output"].replace("\n", " ") + " AC-99" if lookup else "OK"
+            if report == "conflict":
+                verdict += "\nDECISION: CHANGES"
+            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none")
             item = SimpleNamespace(type="message", phase=None, content=[text])
         status = "incomplete" if report == "truncated" and len(input) > 1 else "completed"
         return SimpleNamespace(model="m", usage=None, output=[item], status=status)
@@ -436,6 +439,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
             assert "not text" in feedback
         if report == "truncated":
             assert "did not complete" in feedback
+        if report == "conflict":
+            assert "Invalid tracked approval report" in feedback
     assert create.call_count == turns
 
 
