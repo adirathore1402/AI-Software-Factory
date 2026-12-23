@@ -14,7 +14,9 @@ import subprocess
 import sys
 import time
 
+from checks import Problem
 from github_api import BOT_LOGIN, api, api_list
+from product_request import verified_issue
 from project import PROJECT
 from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
@@ -175,6 +177,10 @@ def main():
         paths = changed_paths(number)
         if os.environ["GH_REPO"] == FACTORY_REPO:
             task_context(pr["head"]["ref"], pr["body"] or "", paths)
+        try:
+            verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
+        except Problem as reason:
+            raise SystemExit(f"Not merged. {reason}") from None
         # Read last, because GitHub's merge request cannot refuse a comment added after this.
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
