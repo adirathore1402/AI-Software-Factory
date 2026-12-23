@@ -1,15 +1,18 @@
-"""Let a selected deployed agent request GitHub MCP evidence, never the job credential."""
+"""Let a deployed agent request evidence from one selected MCP source."""
 
 import asyncio
 import html
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from azure.core.exceptions import AzureError
+from mcp.shared.exceptions import McpError
 from openai import OpenAIError, RateLimitError
 
+import azure_mcp
 import github_mcp
 import learn_mcp
 import orchestrator
@@ -22,6 +25,7 @@ MAX_CONTEXT = 80_000
 INSUFFICIENT = "Insufficient evidence in the inspected repository."
 ATTEMPTS = "Tool attempt limit reached. No supported answer published."
 CONTEXT = "Conversation context limit reached. No supported answer published."
+AZURE_INSUFFICIENT = "Insufficient Azure version evidence."
 
 
 def render(steps, lines, links=None, excerpts=None):
@@ -127,15 +131,21 @@ class Investigation:
         return "\n".join(f"{i}: {line}" for i, line in enumerate(source, 1))
 
 
-async def answer(question, ask, session, *, agent, records=(), topic=""):
+async def answer(question, ask, session, *, agent, records=(), topic="", azure=False):
     validate_selection(agent, records)
     if not question.strip() or not question.isprintable() or len(question) > 500:
         raise Problem("Invalid question")
     check_secrets({"Question": question})
-    if topic and records:
+    if (topic and records) or (azure and (topic or records)):
         raise Problem("Select only one evidence source")
-    investigation = learn_mcp.Learn(session, topic) if topic else Investigation(session, agent, records)
-    prompt = json.dumps({"question": question, "records": records, "learn_topic": topic}, ensure_ascii=False)
+    if azure:
+        if not azure_mcp.supports(question, agent):
+            return AZURE_INSUFFICIENT
+        investigation = azure_mcp.Azure(agent)
+        prompt = json.dumps({"question": question, "azure_role": agent}, ensure_ascii=False)
+    else:
+        investigation = learn_mcp.Learn(session, topic) if topic else Investigation(session, agent, records)
+        prompt = json.dumps({"question": question, "records": records, "learn_topic": topic}, ensure_ascii=False)
     history = [{"role": "user", "content": "FACTORY QUESTION\n" + prompt}]
     remaining = MAX_READS
     corrected = False
@@ -159,14 +169,18 @@ async def answer(question, ask, session, *, agent, records=(), topic=""):
                 if isinstance(reply, dict) and reply.keys() == {"insufficient"} and reply["insufficient"] is True:
                     if not remaining:
                         return ATTEMPTS
+                    if azure:
+                        return AZURE_INSUFFICIENT
                     return "Insufficient evidence in Microsoft Learn." if topic else INSUFFICIENT
+                if isinstance(investigation, azure_mcp.Azure):
+                    return investigation.publish(reply)
                 if not isinstance(reply, dict) or reply.keys() != {"steps"}:
                     raise Problem("Expected a supported answer")
                 result = render(reply["steps"], investigation.lines, investigation.links, investigation.excerpts)
                 if not set(records) <= {step["path"] for step in reply["steps"]}:
                     raise Problem("Missing selected record citations")
             except (Problem, json.JSONDecodeError):
-                if corrected or not investigation.lines or not remaining:
+                if isinstance(investigation, azure_mcp.Azure) or corrected or not investigation.lines or not remaining:
                     raise
                 corrected = True
                 print("Answer validation failed; requesting one corrected answer.")
@@ -190,6 +204,22 @@ async def answer(question, ask, session, *, agent, records=(), topic=""):
                             "output": f"{remaining} attempts left.\n{output}"})
             if len(json.dumps(history, ensure_ascii=False)) > MAX_CONTEXT:
                 return CONTEXT
+
+
+async def local_version(agent, question):
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    if os.environ.get("GITHUB_ACTIONS") or os.environ.get("LEARN_TOPIC") or os.environ.get("RECORDS"):
+        raise SystemExit("Azure version questions require a local, single-source session")
+    try:
+        azure_mcp.project_endpoint()
+        with orchestrator.connect(question=True) as ask:
+            return await answer(question, ask, None, agent=agent, azure=True)
+    except* (Problem, ValueError):
+        raise SystemExit("Invalid question, tool request or answer. No version published.") from None
+    except* (azure_mcp.Unavailable, McpError, OSError, TimeoutError, OpenAIError, AzureError, orchestrator.Stopped):
+        raise SystemExit("Azure version unavailable. No fallback used.") from None
 
 
 async def main():
@@ -239,4 +269,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if len(sys.argv) == 1:
+        asyncio.run(main())
+    elif len(sys.argv) == 3 and sys.argv[1] == "--azure-version" and sys.argv[2] in AGENTS:
+        print(asyncio.run(local_version(sys.argv[2], input("Question: "))))
+    else:
+        raise SystemExit("Expected --azure-version and one factory role")

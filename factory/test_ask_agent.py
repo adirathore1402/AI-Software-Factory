@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +8,7 @@ import httpx
 import pytest
 
 import ask_agent as questions
+import azure_mcp
 from checks import Problem
 from github_mcp import ReadError
 
@@ -37,6 +39,80 @@ def run(*replies, agent="Developer"):
     ask = responses(*replies)
     result = asyncio.run(questions.answer("What happens?", ask, None, agent=agent))
     return result, ask
+
+
+def azure_turns(*replies, args=None):
+    ask = responses({"read": ""}, *replies)
+    turns = list(ask.side_effect)
+    call = turns[0].output[0]
+    call.name = "azure_read"
+    call.arguments = json.dumps({"key": "version"} if args is None else args)
+    return Mock(side_effect=turns)
+
+
+@pytest.fixture
+def local_project(monkeypatch):
+    endpoint = "https://example.invalid"
+    monkeypatch.setattr(azure_mcp, "project_endpoint", lambda: endpoint)
+    for key in ("GITHUB_ACTIONS", "LEARN_TOPIC", "RECORDS"):
+        monkeypatch.delenv(key, raising=False)
+    return endpoint
+
+
+@pytest.mark.parametrize("agent", sorted(questions.AGENTS))
+def test_local_version_only_returns_verified_role_and_version(monkeypatch, capsys, agent, local_project):
+    metadata = {"name": agent, "versions": {"latest": {"name": agent, "version": "8",
+                                                      "definition": "private definition"}}}
+    block = SimpleNamespace(type="text", text=json.dumps(metadata))
+    session = AsyncMock()
+    session.call_tool.return_value = SimpleNamespace(isError=False, content=[block])
+    monkeypatch.setattr(azure_mcp, "lookup", lambda role: azure_mcp.read_version(session, role))
+    ask = azure_turns({"version": True})
+    monkeypatch.setattr(questions.orchestrator, "connect", lambda question: nullcontext(ask))
+    result = asyncio.run(questions.local_version(agent, "Latest version? private question"))
+    assert result == f"{agent} version 8 (live Azure MCP)"
+    assert ask.call_args.args[1][-1]["output"] == f"11 attempts left.\n{agent} version 8"
+    tool, request = session.call_tool.await_args.args
+    assert tool == "foundry" and request["command"] == "agent_get"
+    assert request["parameters"] == {"projectEndpoint": local_project, "agentName": agent}
+    assert "private" not in str(request) + str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("failure", ["denied", "wrong role", "missing", "invalid"])
+def test_azure_unavailable_does_not_expose_metadata(monkeypatch, capsys, failure, local_project):
+    latest = {"name": "Planner" if failure == "wrong role" else "Developer"}
+    if failure != "missing":
+        latest["version"] = True if failure == "invalid" else "8"
+    data = {"name": "Developer", "versions": {"latest": latest}, "detail": "private marker"}
+    session = AsyncMock()
+    block = SimpleNamespace(type="text", text=json.dumps(data))
+    session.call_tool.return_value = SimpleNamespace(isError=failure == "denied", content=[block])
+    monkeypatch.setattr(azure_mcp, "lookup", lambda role: azure_mcp.read_version(session, role))
+    monkeypatch.setattr(questions.orchestrator, "connect", lambda question: nullcontext(azure_turns()))
+    with pytest.raises(SystemExit, match="Azure version unavailable") as stopped:
+        asyncio.run(questions.local_version("Developer", "Latest version?"))
+    assert "private" not in str(stopped.value) + str(capsys.readouterr())
+    session.call_tool.assert_awaited_once()
+
+
+def test_azure_questions_reject_other_sources_and_invented_evidence(monkeypatch):
+    lookup = AsyncMock()
+    monkeypatch.setattr(azure_mcp, "lookup", lookup)
+
+    def query(ask, question="Latest version?", **options):
+        return asyncio.run(questions.answer(question, ask, None, agent="Developer", **options))
+
+    assert query(responses({"insufficient": True}), azure=True) == "Insufficient Azure version evidence."
+    for text in ("Is deployment healthy?", "Planner version?", "Spec Validator version?", "Version and health?"):
+        assert query(azure_turns(), text, azure=True) == "Insufficient Azure version evidence."
+    for ask in (responses({"version": True}), responses({"read": ""}),
+                azure_turns(args={"key": "version", "projectEndpoint": "other"})):
+        with pytest.raises(Problem):
+            query(ask, azure=True)
+    for options in ({}, {"topic": "azure-functions"}, {"records": ["issue:1"], "azure": True}):
+        with pytest.raises(Problem):
+            query(azure_turns(), **options)
+    lookup.assert_not_awaited()
 
 
 @pytest.mark.parametrize("agent", sorted(questions.AGENTS))

@@ -22,6 +22,12 @@ Each question has 12 tool attempts and 80,000 characters of conversation context
 
 If the search index declines a query, the agent can still browse through the same pinned GitHub MCP connection. The host allows one wait for model throttling and one correction of a rejected answer. Neither resets the tool budget or relaxes citation checks.
 
+### Ask for a live Foundry version locally
+
+Use an existing Azure CLI sign-in authorized to read agents in the configured factory project and run its agents. Set `FOUNDRY_PROJECT_ENDPOINT` in the local `.env` file. With the factory Python dependencies and the official `azmcp` executable on PATH (tested with `@azure/mcp@4.0.0-beta.11`), run `python factory/ask_agent.py --azure-version Developer`. Enter **What is your latest Foundry version?** at the prompt. Substitute any of the six role names listed above. Do not enter private information.
+
+The deployed agent can request `azure_read` only for its own latest version. The local host calls the read-only Azure MCP `foundry` tool with `agent_get` and keeps only the matched role and version. The live source label does not certify traffic, release success or health. Missing access stops the lookup; other questions have insufficient evidence. This is not an Actions source: the workflow identity can interact with agents but does not need permission to read definitions.
+
 ## Configure Azure locally
 
 For a new deployment, copy [the example](infra/main.example.bicepparam) to `infra/main.local.bicepparam`. For an existing deployment, preserve the original parameters under that local name before updating the checkout. Only the example is tracked. Back up the local settings privately.
