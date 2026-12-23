@@ -12,7 +12,9 @@ As the owner, choose **Actions > Ask a factory agent > Run workflow** on `main`.
 
 For live status, enter space-separated keys such as `issue:131 pr:132 checks:132` in **records**. Ask for the status of each. The agent can request only those live records and repository content at the run commit. Live links can change after the run. Do not provide private information. The job logs read identifiers, not record contents.
 
-The host limits each question to 12 GitHub MCP reads and 80,000 characters per prompt. Only listed regular files up to 64 KiB are available. It checks citations against evidence actually supplied, not the interpretation. Missing evidence produces no claims. Missing access stops the run without a fallback. Answers are advisory, even from the Approver. Trusted automation still verifies original inputs and owns writes, status checks and merges.
+Foundry exposes two functions to each agent. `github_search` finds path hints in this repository's default-branch index; a hit is not evidence. `github_read` browses from the root at the run commit or reads a selected live record. Only the question host executes these functions, through GitHub MCP. Ordinary jobs stop on unexpected tool calls.
+
+Each question has 12 tool attempts and 80,000 characters of conversation context. Empty searches, unknown paths and duplicates return guidance and count against the budget. Only listed regular files up to 64 KiB are available. The host checks citation ranges against supplied evidence, not the interpretation. Check the summary for cited steps, missing evidence or a limit message; a green job alone does not prove an answer. Missing access stops the run without a fallback. Answers are advisory, even from the Approver. Trusted automation still verifies original inputs and owns writes, status checks and merges.
 
 ## Configure Azure locally
 

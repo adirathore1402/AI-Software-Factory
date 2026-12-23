@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,7 +10,7 @@ from mcp.types import ErrorData
 import github_mcp as mcp
 
 
-@pytest.mark.parametrize("failure", ["missing", "schema", "protocol", None])
+@pytest.mark.parametrize("failure", ["missing", "schema", "protocol", "missing_search", None])
 def test_connection_contract(monkeypatch, failure):
     monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "test-only")
     transport = MagicMock()
@@ -28,7 +29,7 @@ def test_connection_contract(monkeypatch, failure):
         session.initialize.side_effect = mcp.McpError(ErrorData(code=-32603, message="private error"))
 
     async def open_session():
-        async with mcp.connect() as opened:
+        async with mcp.connect(discovery=failure == "missing_search") as opened:
             assert opened is session
 
     if failure:
@@ -37,7 +38,8 @@ def test_connection_contract(monkeypatch, failure):
     else:
         asyncio.run(open_session())
     server = transport.call_args.args[0]
-    assert server.args == ["stdio", "--read-only", "--tools", "get_file_contents"]
+    tools = "get_file_contents,search_code" if failure == "missing_search" else "get_file_contents"
+    assert server.args == ["stdio", "--read-only", "--tools", tools]
     assert server.env == {"GITHUB_PERSONAL_ACCESS_TOKEN": os.environ["GITHUB_PERSONAL_ACCESS_TOKEN"]}
     session.call_tool.assert_not_awaited()
 
@@ -62,6 +64,33 @@ def test_check_uses_two_scoped_reads_and_logs_no_content(session, capsys):
     ]
     output = capsys.readouterr().out
     assert "private fixture" not in output and "a" * 40 in output
+
+
+def test_search_limits_scope_and_only_returns_paths(session):
+    for query in ("repo:other/repo", 'term" OR other', ""):
+        with pytest.raises(mcp.ReadError):
+            asyncio.run(mcp.search(session, query))
+    session.call_tool.assert_not_called()
+    body = '{"items":[{"path":"file.py","repository":"%s","text_matches":["private"]}]}'
+    session.call_tool.side_effect = [SimpleNamespace(isError=False, content=[
+        SimpleNamespace(type="text", text=body % repo)]) for repo in (mcp.FACTORY_REPO, "other/repo")]
+    assert asyncio.run(mcp.search(session, "flow")) == ["file.py"]
+    session.call_tool.assert_awaited_once_with("search_code", {
+        "query": f'"flow" repo:{mcp.FACTORY_REPO}', "perPage": 8})
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.search(session, "flow"))
+
+
+@pytest.mark.parametrize("repo", [mcp.FACTORY_REPO, "other/repo", None])
+def test_search_repository_object_must_identify_the_factory(session, repo):
+    item = {"path": "factory/specs.py", "repository": {"full_name": repo}}
+    text = json.dumps({"items": [item]})
+    session.call_tool.side_effect = [SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=text)])]
+    if repo == mcp.FACTORY_REPO:
+        assert asyncio.run(mcp.search(session, "specs")) == ["factory/specs.py"]
+    else:
+        with pytest.raises(mcp.ReadError, match="scope"):
+            asyncio.run(mcp.search(session, "specs"))
 
 
 def test_read_plain_file_and_timeout(session, monkeypatch):

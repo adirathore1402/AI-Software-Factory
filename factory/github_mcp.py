@@ -14,6 +14,7 @@ from mcp.shared.exceptions import McpError
 from specs import FACTORY_REPO
 
 TOOL = "get_file_contents"
+SEARCH = "search_code"
 ISSUE = "issue_read"
 PULL = "pull_request_read"
 RECORD = re.compile(r"(issue|pr|checks):([1-9][0-9]{0,8})")
@@ -25,11 +26,13 @@ class ReadError(Exception):
 
 
 @asynccontextmanager
-async def connect(*, records=()):
+async def connect(*, records=(), discovery=False):
     token = os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
     if not token:
         raise ReadError("GitHub MCP access unavailable")
     required = {TOOL: {"owner", "repo", "path", "ref"}}
+    if discovery:
+        required[SEARCH] = {"query", "perPage"}
     for key in records:
         if not RECORD.fullmatch(key):
             raise ReadError("Invalid live record")
@@ -49,6 +52,33 @@ async def connect(*, records=()):
                 yield session
     except* McpError:
         raise ReadError("GitHub MCP protocol failure") from None
+
+
+async def search(session, query):
+    if os.environ["GITHUB_REPOSITORY"] != FACTORY_REPO or not re.fullmatch(r"[\w][\w. -]{0,79}", query, re.ASCII):
+        raise ReadError("Invalid search scope")
+    # The index tracks the default branch, not the immutable run SHA. Never return snippets.
+    result = await session.call_tool(SEARCH, {"query": f'"{query}" repo:{FACTORY_REPO}', "perPage": 8})
+    if result.isError or len(result.content) != 1 or result.content[0].type != "text":
+        raise ReadError("GitHub MCP search failed")
+    raw = result.content[0].text
+    if len(raw) > MAX_FILE_BYTES:
+        raise ReadError("Search response too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list) or len(data["items"]) > 8:
+        raise ReadError("Invalid search results")
+    paths = []
+    for item in data["items"]:
+        # The pinned MCP server flattens repository to a string; REST-shaped results keep full_name.
+        repository = item.get("repository") if isinstance(item, dict) else None
+        if isinstance(repository, dict):
+            repository = repository.get("full_name")
+        if repository != FACTORY_REPO:
+            raise ReadError("Unexpected search scope")
+        path = item.get("path")
+        if isinstance(path, str) and path and valid_path(path):
+            paths.append(path)
+    return paths
 
 
 async def record(session, key, allowed):
@@ -83,14 +113,18 @@ async def record(session, key, allowed):
     return json.dumps({k: data[k] for k in fields if k in data}, indent=2, ensure_ascii=False)
 
 
+def valid_path(path):
+    return isinstance(path, str) and len(path) <= 240 and (not path or all(
+        re.fullmatch(r"[.\w-]+", part, re.ASCII) and part not in (".", "..") for part in path.split("/")
+    ))
+
+
 async def read(session, path, *, directory=False):
     """Only the path is caller-controlled. The runner supplies the immutable scope."""
     sha = os.environ["GITHUB_SHA"]
     if os.environ["GITHUB_REPOSITORY"] != FACTORY_REPO or not re.fullmatch("[0-9a-f]{40}", sha):
         raise ReadError("Invalid factory revision")
-    if not isinstance(path, str) or len(path) > 240 or (
-        path and any(not re.fullmatch(r"[.\w-]+", part, re.ASCII) or part in (".", "..") for part in path.split("/"))
-    ):
+    if not valid_path(path):
         raise ReadError("Invalid repository path")
     owner, repo = FACTORY_REPO.split("/")
     result = await session.call_tool(TOOL, {"owner": owner, "repo": repo, "ref": sha, "path": path})
