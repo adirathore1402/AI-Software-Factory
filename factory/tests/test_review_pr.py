@@ -359,6 +359,8 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "zero", True, "success", 2),
     (33, "zero", False, "failure", 1),
     (33, "zero", True, "error", 2),
+    (33, "truncated", True, "failure", 2),
+    (33, "binary", True, "failure", 0),
 ])
 def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
         run_main, monkeypatch, capsys, linked, report, lookup, expected, turns):
@@ -378,6 +380,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
     run_main.comments = [{"viewerDidAuthor": True, "body": (
         f"### {review_pr.CHANGES_HEADING}\nGoalMarker ExampleMarker RuleMarker")}]
     run_main.diff = f"+Report: {report}\n"
+    if report == "binary":
+        run_main.diff = "Binary files a/x.png and b/x.png differ\n"
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
@@ -406,7 +410,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
             summary = input[-1]["output"] + "\nAC-99" if lookup else ""
             text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}")
             item = SimpleNamespace(type="message", phase=None, content=[text])
-        return SimpleNamespace(model="m", usage=None, output=[item])
+        status = "incomplete" if report == "truncated" and len(input) > 1 else "completed"
+        return SimpleNamespace(model="m", usage=None, output=[item], status=status)
 
     create.side_effect = respond
     if expected == "error":
@@ -422,6 +427,10 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
         assert "Marker" not in feedback and "AC-99" not in feedback
         if report == "blank":
             assert "AC-02" in feedback
+        if report == "binary":
+            assert "not text" in feedback
+        if report == "truncated":
+            assert "did not complete" in feedback
     assert create.call_count == turns
 
 

@@ -45,7 +45,7 @@ def product_decision(reply):
     return False, ""
 
 
-def review(ask, title, description, diff, commits, previous="", *, product=False):
+def review(ask, title, description, diff, commits, previous="", *, product=False, requirement=""):
     """Return (approved, explanation or private product category).
 
     `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
@@ -65,11 +65,21 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         return False, f"{problem} If it is in a commit, take it out of the branch's history too, and replace it if it is real."
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
-    if previous:
+    if previous and not requirement:
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
     if product:
         return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message))
     verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
+    if requirement:
+        # A free-form response can echo the entire tool result.
+        if verdict == "APPROVE":
+            return True, "Tracked task review passed."
+        assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))
+        cited = sorted(assigned.intersection(re.findall(r"\bAC-[0-9]{2}\b", reply)))
+        explanation = "Check the implementation and reported evidence against the approved task."
+        if cited:
+            explanation += " Review: " + ", ".join(cited) + "."
+        return False, explanation
     return verdict == "APPROVE", reply.partition("\n")[2].strip()
 
 
@@ -155,17 +165,9 @@ def main():
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(
-                ask, pr["title"], pr["body"], diff, commits, "" if requirement else last_review(pr["comments"]),
-                product=bool(issue),
+                ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
+                product=bool(issue), requirement=requirement,
             )
-            if requirement:
-                # A free-form response can echo the entire tool result.
-                assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))
-                cited = sorted(assigned.intersection(re.findall(r"\bAC-[0-9]{2}\b", explanation)))
-                explanation = ("Tracked task review passed." if approved else
-                               "Check the implementation and reported evidence against the approved task.")
-                if not approved and cited:
-                    explanation += " Review: " + ", ".join(cited) + "."
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:

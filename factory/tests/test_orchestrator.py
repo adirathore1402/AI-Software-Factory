@@ -233,7 +233,7 @@ def response(*items):
     ]
     # Built the way the client does it, which lets through phases it does not know yet.
     return Response.construct(**{
-        "id": "r", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": False,
+        "id": "r", "object": "response", "status": "completed", "created_at": 0, "model": "m", "parallel_tool_calls": False,
         "tool_choice": "auto", "tools": [], "output": [{"type": "reasoning", "id": "t", "summary": []}, *messages],
     })
 

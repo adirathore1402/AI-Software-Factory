@@ -184,7 +184,7 @@ def tracked_review(request, message, requirements):
     history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + message}]
     response = request("Approver", history.copy())
     calls = [item for item in response.output if item.type == "function_call"]
-    if (len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
+    if (response.status != "completed" or len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
             or not re.fullmatch(r"[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*", calls[0].arguments or "")):
         print("get_task_context: failed")
         raise Stopped("Expected one get_task_context call without arguments")
@@ -194,6 +194,8 @@ def tracked_review(request, message, requirements):
     history.append({"type": "function_call_output", "call_id": call.call_id, "output": requirements})
     print("get_task_context: success")
     result = request("Approver", history)
+    if result.status != "completed":
+        raise Stopped("Tracked task review did not complete")
     if any(item.type == "function_call" for item in result.output):
         print("get_task_context: failed")
         raise Stopped("Unexpected tool request after task lookup")
