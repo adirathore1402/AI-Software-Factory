@@ -26,7 +26,8 @@ def run(*replies):
 
 def test_developer_selects_paths_and_only_sees_results_after_each_read(reader, capsys):
     result, ask = run({"read": ""}, {"read": "src"}, {"read": "src/flow.py"},
-                      {"steps": [{"text": "Step two.", "path": "src/flow.py", "start": 2, "end": 2}]})
+                      {"steps": [{"text": "Step one.", "path": "src/flow.py", "start": 1, "end": 1},
+                                 {"text": "Step two.", "path": "src/flow.py", "start": 2, "end": 2}]})
     assert [call.args[1] for call in reader.await_args_list] == ["", "src", "src/flow.py"]
     requests = []
     for call in ask.call_args_list:
@@ -37,6 +38,7 @@ def test_developer_selects_paths_and_only_sees_results_after_each_read(reader, c
     assert not requests[0] and requests[1] == {"": ["src/"]}
     assert requests[-1]["src/flow.py"] == "1: first\n2: second"
     assert f"/blob/{'a' * 40}/src/flow.py#L2-L2" in result
+    assert [line.split(" [")[0] for line in result.splitlines()] == ["1. Step one.", "2. Step two."]
     assert "second" not in capsys.readouterr().out
 
 

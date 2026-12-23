@@ -24,7 +24,7 @@ def render(steps, lines):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
         raise Problem("Invalid answer")
     output = []
-    for step in steps:
+    for number, step in enumerate(steps, 1):
         if not isinstance(step, dict) or step.keys() != {"text", "path", "start", "end"}:
             raise Problem("Invalid citation")
         path, start, end, text = (step[key] for key in ("path", "start", "end", "text"))
@@ -36,7 +36,7 @@ def render(steps, lines):
             raise Problem("Invalid explanation")
         check_secrets({"Explanation": text})
         url = f"https://github.com/{FACTORY_REPO}/blob/{os.environ['GITHUB_SHA']}/{path}#L{start}-L{end}"
-        output.append(f"1. {html.escape(text)} [{path}:{start}-{end}]({url})")
+        output.append(f"{number}. {html.escape(text)} [{path}:{start}-{end}]({url})")
     return "\n".join(output)
 
 
