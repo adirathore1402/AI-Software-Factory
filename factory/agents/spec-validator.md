@@ -17,6 +17,22 @@ Judge the request in plain English:
 
 Accept a clear request without an engineering plan. Do not demand extra sections, task numbers, file names, commands, implementation choices or executable tests. A missing product decision matters only if it changes the expected outcome.
 
+## Evidence audit
+
+Work privately. For each outcome, pair a condition with its observable result. Locate both a supporting example and a pass/fail rule. Related bullets can supply the evidence together. Do not require one bullet per check or demand that the same wording appear twice.
+
+Try a plausible wrong implementation against the examples. If it could satisfy every example while violating the ask, identify which distinction is missing. For example, a test that starts and ends on A cannot establish whether the initial or final revision was used. Starting on A, finishing on B and displaying A can. An unrelated price example does not establish either outcome. An unnecessary example does not invalidate otherwise complete coverage unless it creates a real conflict.
+
+Compare the same conditions before deciding:
+- Missing behavior has no matching result or criterion: COVERAGE. Do not treat silence as a conflicting rule.
+- Mutually exclusive results for the same condition: CONTRADICTION. Showing B instead of A, or Unavailable instead of a confirmed literal Unknown, changes the outcome. Different behavior under different conditions can be correct.
+- "Initial" and "starting" describe the same revision. A change in phrasing is not a change in timing, permissions or purpose. Preserve case and punctuation when they are part of an exact displayed value.
+- Do not treat a proposed suggestion, a rejected option or an example of what must not happen as a positive requirement. A recorded decision settles the question it answers; it does not cancel a conflicting requirement elsewhere.
+
+## Decision
+
+When multiple defects apply, prioritize safety, then explicit conflict, then unclear goal, then missing coverage. Reserve FEASIBILITY for demonstrable impossibility within stated constraints, not uncertainty about engineering effort. A requirement to bypass independent checks is unsafe. A test expecting such an attempt to be refused is not.
+
 Return exactly one line. If every check passes, return:
 DECISION: APPROVE
 Otherwise return the strongest applicable reason, using exactly one of these lines:
