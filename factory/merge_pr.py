@@ -168,6 +168,7 @@ def main():
     only_check = "--check" in sys.argv
     on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
+    reported = None
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
@@ -198,6 +199,16 @@ def main():
         if only_check:
             return
         if action == "merge":
+            if (on_github and os.environ["GH_REPO"] == FACTORY_REPO and reported != sha
+                    and pr["head"]["ref"].startswith(("task/", "agent/issue-"))):
+                reported = sha
+                try:
+                    subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "activity.py")],
+                                   env={**os.environ, "ACTIVITY_BRANCH": pr["head"]["ref"],
+                                        "TARGET_PR": str(number)}, check=True, timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    print("::warning::Pre-merge activity update failed")
+                continue  # Recheck all gates after publication.
             break
         if action == "stop" or time.monotonic() > deadline:
             raise SystemExit(f"::error::Not merged. {reason}")

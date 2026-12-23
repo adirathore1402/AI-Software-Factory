@@ -147,7 +147,6 @@ jobs:
     uses: ./.github/workflows/activity.yml
     with:
       pr: ${{ github.event.pull_request.number || inputs.pr }}
-      before_merge: ${{ needs.review.outputs.state == 'success' }}
 
   merge:
     needs: [review, reviewed]

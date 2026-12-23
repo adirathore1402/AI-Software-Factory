@@ -19,6 +19,8 @@ def work(monkeypatch):
     monkeypatch.setattr(a, "api_list", lambda path, *args: data[path.split("?")[0]])
 
     def api(path, *args):
+        if path.startswith("actions/runs/"):
+            return data[path]
         if path == "pulls/21":
             return pr
         assert path in ("issues/20/comments", "issues/21/comments", "issues/comments/20", "issues/comments/21")
@@ -51,7 +53,12 @@ def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkey
 
     expect("#20", "#21", "Opened by: owner", "Chat-assisted (reported)", "pending", "Wait for checks")
     job = dict(id=1, app=dict(slug="github-actions"), name="test", status="completed",
+               head_sha="A", details_url=a.URL + "/actions/runs/1/job/1",
                conclusion="success", output="PrivateTrace")
+    data["actions/runs/1"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    data["actions/runs/4"] = dict(head_sha="A", path=".github/workflows/other.yml")
+    data["commits/A/check-runs"].append(dict(job, id=4, conclusion="failure",
+                                            details_url=a.URL + "/actions/runs/4/job/4"))
     data["commits/A/check-runs"].append(job)
     expect("passed", "pending", "/runs/1", "/commit/A/checks")
     bot = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")
@@ -59,16 +66,24 @@ def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkey
     data["commits/A/statuses"].insert(0, dict(bot, creator=dict(login="other"), state="failure"))
     expect("passed", "approved", "Await merge")
     pr["head"]["sha"] = "B"
+    pr["user"]["login"] = "SampleAuthor"
     pr["body"] = "Closes #20"
     data["commits/B/check-runs"], data["commits/B/statuses"] = [], []
-    assert expect("Implementation: unknown", "Wait for checks", "/commit/B/checks").count("pending") == 2
+    assert expect("Opened by: contributor", "Implementation: unknown", "/commit/B/checks").count("pending") == 2
     data["commits/B/statuses"].append(bot)
+    data["actions/runs/2"] = dict(head_sha="B", path=".github/workflows/build.yml")
+    job.update(head_sha="B", details_url=a.URL + "/actions/runs/2/job/1")
     data["commits/B/check-runs"].append(dict(job, conclusion="failure"))
     expect("failed", "approved", "corrections")
-    data["commits/B/check-runs"].append(dict(job, id=2))
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
+    pr.update(merged=True, merged_by=dict(type="Bot"), merge_commit_sha="M")
+    expect("failed", "corrections", "No release required")
+    pr.update(merged=False)
+    data["commits/B/check-runs"].append(dict(job, id=2, details_url=a.URL + "/actions/runs/2/job/2"))
     data["commits/B/statuses"].append(dict(bot, state="failure"))
     expect("passed", "changes requested", "corrections")
     pr["head"]["sha"] = "A"
+    job.update(head_sha="A", details_url=a.URL + "/actions/runs/1/job/1")
     pr.update(merged=True, merged_by=dict(type="Bot"), merge_commit_sha="M")
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/calculator.py"})
     run = dict(head_sha="A", head_branch="main", id=3, event="push", status="completed", conclusion="success")
@@ -134,6 +149,9 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
     a.refresh(branch)
     data["pulls"].extend([pr, dict(pr, number=22)])
     assert a.branches("21", {}) == [(branch, 21)]
+    data["commits/A/pulls"] = [pr, dict(pr, number=22, head=dict(pr["head"], sha="B"))]
+    run.update(path=".github/workflows/build.yml", head_branch=branch, head_sha="A")
+    assert a.branches(None, {"workflow_run": run}) == [(branch, 21)]
     a.refresh(branch, 21)
     assert "#21" in data["issues/21/comments"][0]["body"]
     assert "Waiting for a PR" in data["issues/20/comments"][0]["body"]
