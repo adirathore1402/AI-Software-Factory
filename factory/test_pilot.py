@@ -124,13 +124,13 @@ def test_incomplete_proposals_are_not_graded(run, capsys, changes):
     pilot.grader.grade.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["missing_image", "missing_usage", "transport", "grader"])
+@pytest.mark.parametrize("failure", ["missing_image", "input_tokens", "output_tokens", "transport", "grader"])
 def test_no_partial_measurements(run, capsys, monkeypatch, failure):
     answers = [answer(ALLOW), answer(REPLY), answer(ALLOW)]
     if failure == "missing_image":
         monkeypatch.delenv("TEST_IMAGE")
-    if failure == "missing_usage":
-        answers[0].usage.output_tokens = None
+    if failure in ("input_tokens", "output_tokens"):
+        setattr(answers[0].usage, failure, None)
     if failure == "transport":
         answers[1] = AzureError("private endpoint")
     if failure == "grader":
