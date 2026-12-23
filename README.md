@@ -84,4 +84,6 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `estimated_usd` compares the short and long context prices for the same call. These are estimates for GPT-6 Luna Global Standard as configured in the infrastructure template, not Azure charges. The [Azure retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) checked on 2026-12-23 were $0.10/$0.01/$0.50 (short) and $0.20/$0.02/$0.75 (long) per million ordinary input, cached input and output tokens respectively. The factory uses this snapshot offline. Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
 
+For an unpriced call, `cost_reason` gives the first applicable reason: `no_response`, `unknown_model`, `missing_usage`, `missing_cache_read`, `missing_cache_write`, `inconsistent_usage` or `cache_write`. Missing cache counts are not treated as zero. Priced calls omit the reason. The session parent omits both cost fields.
+
 The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text. The factory passes test failures and review feedback back to the Developer without printing those details during retries.

@@ -292,31 +292,55 @@ def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsy
         assert ask("Developer", "Add add") == "Done"
     call, run = map(json.loads, capsys.readouterr().out.splitlines())
     assert call["estimated_usd"] == {"short": 0.000114, "long": 0.000203}
+    assert "cost_reason" not in call and "cost_reason" not in run
     assert "estimated_usd" not in run
 
 
-@pytest.mark.parametrize("model, total, details", [
-    ("private deployment", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
-    ("gpt-6-luna", 999, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
-    ("gpt-6-luna", None, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
-    ("gpt-6-luna", 12, None),
-    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=11, cache_write_tokens=0)),
-    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=2)),
+@pytest.mark.parametrize("model, total, hits, writes, reason", [
+    ("private deployment", None, None, None, "unknown_model"),
+    ("gpt-6-luna", None, None, None, "missing_usage"),
+    ("gpt-6-luna", 12, None, None, "missing_cache_read"),
+    ("gpt-6-luna", 12, 0, None, "missing_cache_write"),
+    ("gpt-6-luna", 12, -1, 0, "missing_cache_read"),
+    ("gpt-6-luna", 12, 0, False, "missing_cache_write"),
+    ("gpt-6-luna", 999, 0, 2, "inconsistent_usage"),
+    ("gpt-6-luna", 12, 11, 0, "inconsistent_usage"),
+    ("gpt-6-luna", 12, 0, 2, "cache_write"),
 ])
-def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys, model, total, details):
-    result = response((None, "Done"))
+def test_unknown_prices_explain_only_the_first_reason(foundry, capsys, model, total, hits, writes, reason):
+    result = response((None, "private reply"))
     result.model = model
+    details = InputTokensDetails.construct(cached_tokens=hits, cache_write_tokens=writes)
     result.usage = ResponseUsage.construct(
         input_tokens=10, output_tokens=2, total_tokens=total, input_tokens_details=details,
     )
     foundry.client.responses.create.return_value = result
     with orchestrator.connect() as ask:
-        assert ask("Developer", "Add add") == "Done"
+        assert ask("Developer", "private prompt") == "private reply"
     log = capsys.readouterr().out
-    assert "private deployment" not in log
-    call = json.loads(log.splitlines()[0])
+    assert "private" not in log
+    call, run = map(json.loads, log.splitlines())
+    assert call["cost_reason"] == reason
+    assert "cost_reason" not in run and "estimated_usd" not in run
     assert call["estimated_usd"] is None
     assert call["input_tokens"] == 10
+
+
+@pytest.mark.parametrize("inputs, outputs", [(None, 2), (10, None)])
+def test_missing_token_count_is_not_priced_as_zero(foundry, capsys, inputs, outputs):
+    result = response((None, "Done"))
+    result.model = "gpt-6-luna"
+    result.usage = ResponseUsage.construct(
+        input_tokens=inputs, output_tokens=outputs, total_tokens=inputs or outputs,
+        input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+    )
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect() as ask:
+        assert ask("Developer", "Add add") == "Done"
+    call = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert call["estimated_usd"] is None
+    assert call["cost_reason"] == "missing_usage"
+    assert ("input_tokens" if inputs is None else "output_tokens") not in call
 
 
 def test_trace_keeps_starting_project_revision(foundry, monkeypatch, capsys):
@@ -359,6 +383,8 @@ def test_failed_call_propagates_without_logging_exception_details(foundry, capsy
     assert call["name"] == "Approver"
     assert call["project_sha"] == run["project_sha"] == "b" * 40
     assert call["status"] == run["status"] == "ERROR"
+    assert call["estimated_usd"] is None and call["cost_reason"] == "no_response"
+    assert "cost_reason" not in run and "estimated_usd" not in run
 
 
 def test_trace_counts_only_actual_retries(foundry, capsys, monkeypatch):
