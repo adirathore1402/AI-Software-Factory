@@ -40,7 +40,9 @@ In **Settings > Environments > azure-dev > Deployment branches and tags**, choos
 
 ## Run the tests
 
-From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
+From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
+
+CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
 
 ## Connect a Python project
 
