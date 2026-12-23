@@ -50,12 +50,15 @@ jobs:
             --federated-token "$token" --output none
           echo "::add-mask::$(az account show --query id --output tsv)"
       - name: Deploy
+        env:
+          AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
         # Azure shortens the app name in some messages, which GitHub's own hiding misses.
         # The next step decides if the app started, because Azure can report an old crash.
         run: |
           set -o pipefail
+          : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP in the azure-dev environment}"
           echo "Uploading version $GITHUB_SHA"
-          az webapp deploy --resource-group rg-ai-factory-dev --name "$WEBAPP_NAME" \
+          az webapp deploy --resource-group "$AZURE_RESOURCE_GROUP" --name "$WEBAPP_NAME" \
             --src-path "$RUNNER_TEMP/app.zip" --type zip --track-status false --output none 2>&1 \
             | sed -E "s/${WEBAPP_NAME:0:14}[a-z0-9-]*/<web app>/g; s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/<id>/g"
           echo "Uploaded"

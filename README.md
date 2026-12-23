@@ -8,6 +8,8 @@ For a new deployment, copy [the example](infra/main.example.bicepparam) to `infr
 
 Set the regions, names, budget and first day of the initial budget month. Keep that date fixed on updates. Match the exact GitHub OIDC subjects for your repositories: only the factory's `azure-dev` environment deploys. Add a uniquely named entry to `githubAgentsSubjects` for each trusted `factory` environment. Validate locally with `az bicep build-params --file infra/main.local.bicepparam --stdout` redirected to a null sink; the output contains the resolved values.
 
+The app release does not read local files. In the factory repository's `azure-dev` GitHub environment, set the Actions secret `AZURE_RESOURCE_GROUP` to the deployed group name. Keep `WEBAPP_NAME` and the OIDC identity settings aligned with that deployment. The group name selects the destination; it does not grant Azure access.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
