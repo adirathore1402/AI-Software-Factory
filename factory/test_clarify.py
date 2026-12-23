@@ -200,6 +200,36 @@ def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch,
         assert not draft.comments
 
 
+@pytest.mark.parametrize("observed", ["delayed", "stale", "edited", "closed", "ready", "retargeted"])
+def test_only_retry_reads_of_the_previous_draft(draft, monkeypatch, observed):
+    current = clarify.snapshot(1, draft.event)
+    state = clarify.conversation(current, draft.event)
+    result = {"tests": ["Missing: Unknown."], "criteria": ["Do not substitute zero."]}
+    run = Mock(return_value=SimpleNamespace(stdout=b'{"data":{"createCommitOnBranch":{"commit":{"oid":"def"}}}}'))
+    monkeypatch.setattr(clarify.subprocess, "run", run)
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    if observed == "delayed":
+        sleep.side_effect = lambda _: draft.pr["head"].update(sha="def")
+        clarify.publish(current, state, result)
+        assert [call.args[0][2] for call in run.call_args_list] == ["graphql", "ready", "run", "run"]
+        assert run.call_args.args[0][-1] == "revision=def"
+        return
+
+    if observed == "edited":
+        draft.pr["head"]["sha"] = "other"
+    elif observed == "closed":
+        draft.pr["state"] = "closed"
+    elif observed == "ready":
+        draft.pr["draft"] = False
+    elif observed == "retargeted":
+        draft.pr["base"]["ref"] = "other"
+    with pytest.raises(SystemExit, match="Draft moved|not visible"):
+        clarify.publish(current, state, result)
+    assert run.call_count == 1 and "graphql" in run.call_args.args[0]
+    assert bool(sleep.call_count) == (observed == "stale")
+
+
 def test_invalid_result_cannot_be_published(draft, monkeypatch):
     current = clarify.snapshot(1, draft.event)
     state = clarify.conversation(current, draft.event)

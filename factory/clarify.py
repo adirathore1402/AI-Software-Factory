@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import specs
@@ -187,8 +188,18 @@ def publish(current, state, result):
     response = subprocess.run(["gh", "api", "graphql", "--input", "-"], capture_output=True, check=True,
                               input=json.dumps({"query": mutation, "variables": {"input": commit}}).encode())
     head = json.loads(response.stdout)["data"]["createCommitOnBranch"]["commit"]["oid"]
-    pr = api(f"pulls/{number}")
-    require(pr["draft"] and pr["head"]["sha"] == head and pr["base"]["ref"] == "main", "Draft moved")
+    # The PR read can lag behind the branch mutation. Never repeat the commit.
+    for delay in (0, 1, 3, 5):
+        if delay:
+            time.sleep(delay)
+        pr = api(f"pulls/{number}")
+        require(pr["state"] == "open" and pr["draft"] and pr["base"]["ref"] == "main"
+                and pr["head"]["ref"] == branch, "Draft moved")
+        if pr["head"]["sha"] == head:
+            break
+        require(pr["head"]["sha"] == current["head"], "Draft moved")
+    else:
+        raise SystemExit("Completed commit not visible on the draft. Check the PR before retrying.")
     if current["comment"]:
         api(f"issues/comments/{current['comment']}", "-X", "PATCH", "-f", "body=" + DONE)
     subprocess.run(["gh", "pr", "ready", str(number)], check=True)
