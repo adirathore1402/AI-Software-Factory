@@ -254,16 +254,38 @@ def test_on_a_pc_starts_no_releases(github):
     assert not github.started
 
 
-@pytest.mark.parametrize("on_github", [True, False])
-def test_workflow_changes_are_merged_only_on_a_pc(github, monkeypatch, on_github):
+def test_workflow_changes_are_merged_on_a_pc(github):
     github.files = [{"filename": ".github/workflows/build.yml"}]
-    if on_github:
-        monkeypatch.setenv("GITHUB_ACTIONS", "true")
-        with pytest.raises(SystemExit, match="changes to workflows"):
-            merge_pr.main()
-    else:
+    merge_pr.main()
+    assert github.merges
+
+
+@pytest.mark.parametrize("file", [
+    {"filename": ".github/workflows/release.yml"},
+    {"filename": "archive/build.yml", "previous_filename": ".github/workflows/build.yml"},
+])
+def test_workflow_changes_report_a_local_handoff(github, monkeypatch, tmp_path, capsys, file):
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    github.files = [file]
+    github.body = "Closes #32"
+    merge_pr.main()
+    output = capsys.readouterr().out
+    assert "::notice::" in output and "not merged" in output
+    assert "PR #7" in summary.read_text(encoding="utf-8")
+    assert "merge_pr.py" in summary.read_text(encoding="utf-8")
+    assert not (github.merges or github.started or github.issues or github.pushes)
+
+
+def test_unresolved_comments_still_fail_before_handoff(github, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.files = [{"filename": ".github/workflows/build.yml"}]
+    github.threads = [thread(False)]
+    with pytest.raises(SystemExit, match="Unresolved comments"):
         merge_pr.main()
-    assert bool(github.merges) != on_github
+    assert "::notice::" not in capsys.readouterr().out
+    assert not github.merges
 
 
 @pytest.mark.parametrize("name", merge_pr.RELEASES)
