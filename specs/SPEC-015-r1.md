@@ -2,51 +2,48 @@
 
 ## Product ask
 
-Let me request a factory change in plain English without having to design the solution.
+Let a factory owner describe a change in plain English and leave the technical plan to the agents.
 
 ## Scope
 
-For each new request or revision, I describe one outcome. Here is a complete example after the usual title:
+After this change merges, use this form for every new factory spec PR, including revisions. Here is a complete example for `specs/SPEC-016-r1.md` (shown indented only for display):
+
+    # SPEC-016-r1
 
     ## Product ask
-    Show me which version was tested so I can reproduce a failure.
+    Show me the version a test started on so I can repeat it.
 
     ## Tests
-    - Start testing version A, then publish B. The result should still say A.
+    - Run a test on version A. Its result should say A.
+    - Publish version B and reopen that result. It should still say A.
 
     ## Acceptance criteria
     - Each result shows the version that was tested.
     - Publishing a new version never changes an earlier result.
 
-Keep the usual title (for example, `# SPEC-016-r1`) and matching file name. Keep the existing privacy checks. Count the whole document including title, headings and line breaks toward 30,000 characters. The ask must fit on one nonblank line of up to 400 characters after trimming. Use the three headings shown above exactly as written, starting at the left margin. Write each example or criterion on its own line starting with `- ` followed by nonblank text. Ignore blank lines between entries. Allow one or more tests and 1 to 99 criteria. Reject empty entries, extra sections and text outside the three sections apart from the title.
+Use the title and three headings exactly as shown, without indentation, substituting the actual spec number and revision. Ignore blank lines. Each test and criterion is a single line starting with `- ` followed by nonblank text. Trim surrounding whitespace from the text. Number criteria by their position, never by interpreting their wording. Tests are examples to read, not commands to execute.
 
-The factory numbers criteria by position, not by reading labels in the text. Writers should leave the numbers out. Reject a criterion starting with a reserved label like `AC-01:` (AC, dash, two digits and colon). Keep the wording of each entry after trimming surrounding whitespace. Tests are examples to read, not commands to run.
+Use the rules on main at bb97915b8d4f39f777d8edfa5538ffae670ae7d1 for everything outside this form change. A new form always represents one task for all its criteria. The example means one Issue for SPEC-016-r1 / T01. Its first criterion is AC-01 and its second is AC-02. Tests appear together in their own list. They need no separate evidence numbers. An Issue edit never changes what the Approver sees as approved requirements.
 
-This transition request uses the old form. After the change merges, every spec submitted for review must use the new form, even a revision of an older request. Previously approved requests keep their original tasks and remain readable for handoff, review and merge. The next consecutive revision replaces the preceding request in full, without a replacement note. Only after approval and merge, close unfinished tasks from the previous revision as superseded, leave completed ones closed and link them all from the new Issue.
+The next consecutive revision replaces the preceding one in full. For example, when SPEC-016-r2 merges, link its new Issue to the prior one, close the prior one if open and block further implementation of r1. The existing six-section form remains valid for previously merged records, including replay of multi-task requests. Reject that form in new PRs.
 
 ## Non-goals
 
-Do not rewrite approved requests, reopen completed work or change who can approve or merge. This changes how agents handle requests, not when they start work.
+Keep existing approvals, privacy checks, length limits, revision history and merge rules. Do not start implementation automatically.
 
 ## Acceptance criteria
 
-- AC-01: New requests and revisions use only Product ask, Tests and Acceptance criteria, in that order. Require one short ask, at least one example and 1 to 99 criteria as plain bullets. Accept the next revision without a replacement note. The old form still works for past approvals, not new submissions.
-- AC-02: The validator and approver accept a clear, testable request like the example without asking for engineering details. Reject a vague goal, conflicting outcomes or a test that does not show the requested result. The Planner's instructions make it responsible for choosing the technical steps and checks, not the writer.
-- AC-03: Each new approved revision creates one Issue for all its criteria. The factory names the task T01 and numbers criteria AC-01, AC-02 and so on in order. The Issue and review both include the approved ask, tests and criteria. Retrying creates no duplicate. Editing the Issue does not change the requirements. Review still needs evidence for every criterion.
-- AC-04: The guide shows the request from SPEC-012 in plain English so a new writer can follow the example without knowing how the factory works.
+- AC-01: New submissions use only Product ask, Tests and Acceptance criteria in that order. Require a one-line ask, at least one test and 1 to 99 criteria. Use one nonempty dash bullet per test or criterion. A new revision needs no replacement note. Previously approved requests keep their original tasks.
+- AC-02: For spec review, update the Spec Validator and Approver instructions to accept a clear, consistent outcome demonstrated by the examples without requiring a technical plan. Reject vague, contradictory or untested outcomes. Instruct the Planner to choose implementation steps and checks when called. No change to when agents run.
+- AC-03: Each merged request creates one Issue with the original ask, tests and criteria. The factory assigns T01 and numbers criteria in order from AC-01. Replays reuse the Issue. Review uses the approved wording, not later edits, and requires evidence for every criterion.
+- AC-04: The README shows SPEC-012 in the new form: a connected project checks work against the original request, blocks a changed request and never accepts rejected work just because the description changed.
 
 ## Verification
 
-Before release:
-
-- AC-01: Try the example as a first request and as its next revision. Both should pass the form check. Blank lines between bullets are fine. With 99 criteria the last one is AC-99. Check the ask and document at their length limits, then one character over. Only the first should pass.
-- AC-01: Try a mismatched title, skipped revision, private email, missing or repeated section, wrong order, empty ask, two-line ask, empty or missing bullet, a criterion starting with `AC-01:`, 100 criteria, extra text before the ask or the old form. Each should stop before agent review.
-- AC-02: Read the updated agent instructions. The validator and approver should judge outcomes and examples, not require a design. The Planner should choose the steps and how to check them without changing the ask.
-- AC-03: Simulate approval and merge. Check the one T01 Issue contains the exact ask, example and both numbered criteria in order. Edit its text and retry. Expect the same Issue number, no second Issue and review against the original ask, example and both criteria. Omit evidence for the second criterion and expect review to stop.
-- AC-03: Replay an old two-task request with one open and one completed task. Check it keeps both task numbers and the open task still qualifies for review and merge while a replacement is pending. After the replacement merges, expect only the open one to close, one new Issue linking both and no further work against the old version.
-- AC-04: Read the guide's example. It should explain checking work against the original request and keeping rejected work blocked. Check that it fits the new form without technical instructions.
-
-After release, try the example with the validator and approver. Expect acceptance without a design. Ask the Planner for a plan and expect steps to capture the tested version and check what happens when a newer version arrives. Try three separate changes: replace the ask with "Make it better", add a rule saying the result must show B instead of A, or replace the test with "Open the page. It should load." Expect validation to stop each time. These checks do not create real work.
+- Try the example and its next revision. Accept both. Reject the old form for new submissions, a missing or extra section, wrong order, two-line ask, empty bullet or 100 criteria. Accept 99. Replay a previously approved two-task request and confirm both tasks remain. After its replacement merges, check both links, closure of open tasks and that only the new revision can be used for work.
+- Check the agent instructions. After release, try the example without a design. Expect approval and a plan that checks the result after B arrives. Change the ask to "Make it better", contradict the expected version or give only an unrelated test. Each should fail validation.
+- Simulate merging the example. Compare the Issue and review with the original text, including both tests and both numbered criteria. Edit the Issue and replay. Expect the same Issue number and unchanged review requirements. Omit evidence for the second criterion and expect review to stop.
+- Try the guide's example. It should fit the form and show all three outcomes in AC-04 without engineering instructions.
 
 ## Tasks
 
