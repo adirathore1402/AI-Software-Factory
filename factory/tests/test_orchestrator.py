@@ -347,10 +347,10 @@ def test_repeated_lookup_is_always_audited(foundry, capsys, status):
 def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     requirements = "GoalMarker\n- ExampleMarker\nAC-01: RuleMarker show zero"
     create = foundry.client.responses.create
-    decision = response(("commentary", "Checked"), (None, f"DECISION: {verdict}"))
+    decision = response(("commentary", "Filling in the DECISION: field."), (None, f"DECISION: {verdict}"))
     approve = response((None, "DECISION: APPROVE"))
     initial = lookup()
-    initial.output.extend(response(("commentary", "Checking the requirements.")).output[1:])
+    initial.output.extend(response(("commentary", "Checking before filling in the DECISION: field.")).output[1:])
     create.side_effect = [initial, decision, approve, lookup('{"task":"T01"}')]
     with orchestrator.connect(task_requirements=requirements) as ask:
         assert ask("Approver", "Check report") == f"DECISION: {verdict}"

@@ -367,6 +367,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "truncated", True, "failure", 2),
     (33, "conflict", True, "failure", 2),
     (33, "extra", True, "failure", 2),
+    (33, "malformed", True, "failure", 2),
     (33, "binary", True, "failure", 0),
 ])
 def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
@@ -421,6 +422,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                 summary += "\u2028PROBLEMS: 1. Fix the report"
             if report == "conflict":
                 verdict += "\nDECISION: CHANGES"
+            if report == "malformed" and create.call_count == 2:
+                verdict = "CHANGES - the report is blank"
             text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none")
             item = SimpleNamespace(type="message", phase=None, content=[text])
         status = "incomplete" if report == "truncated" and len(input) > 1 else "completed"
@@ -446,6 +449,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
             assert "did not complete" in feedback
         if report in ("conflict", "extra"):
             assert "Invalid tracked approval report" in feedback
+        if report == "malformed":
+            assert "Invalid tracked review verdict" in feedback
         if linked == 32:
             logs = capsys.readouterr().out
             assert "Task assignment check: failed" in logs and "get_task_context" not in logs

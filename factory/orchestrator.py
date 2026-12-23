@@ -191,7 +191,7 @@ def contains_verdict(items):
     for item in items:
         if item.type == "message":
             text = "".join(part.text for part in item.content if part.type == "output_text")
-            if re.search(r"DECISION\s*:", text, re.I):
+            if re.search(r"\bDECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", text, re.I):
                 return True
     return False
 

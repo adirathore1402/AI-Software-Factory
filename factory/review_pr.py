@@ -70,12 +70,15 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
     if product:
         return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message))
-    verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
     if requirement:
+        # A tracked review gets exactly one lookup and verdict, even on a malformed reply.
+        reply = ask("Approver", message)
+        lines = reply.splitlines()
+        if not lines or lines[0] not in ("DECISION: APPROVE", "DECISION: CHANGES"):
+            raise Stopped("Invalid tracked review verdict")
         # A free-form response can echo the entire tool result.
-        if verdict == "APPROVE":
-            lines = reply.splitlines()
-            if (len(lines) != 3 or lines[0] != "DECISION: APPROVE" or lines[2] != "PROBLEMS: none"
+        if lines[0] == "DECISION: APPROVE":
+            if (len(lines) != 3 or lines[2] != "PROBLEMS: none"
                     or not re.fullmatch(r"SUMMARY: \S.*", lines[1])
                     or re.search(r"\b(DECISION|SUMMARY|PROBLEMS):", lines[1][9:], re.I)):
                 raise Stopped("Invalid tracked approval report")
@@ -86,6 +89,7 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         if cited:
             explanation += " Review: " + ", ".join(cited) + "."
         return False, explanation
+    verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
     return verdict == "APPROVE", reply.partition("\n")[2].strip()
 
 
