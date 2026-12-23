@@ -58,4 +58,6 @@ Once the workflows are on the default branch, open a small Issue with exact expe
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.
 
-The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text; other workflow output, such as test logs, is separate.
+`retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
+
+The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text. The factory passes test failures and review feedback back to the Developer without printing those details during retries.

@@ -15,16 +15,31 @@ import os
 import re
 import sys
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
 from project import FACTORY, PROJECT, ROOT, real_path
 
 MAX_RETRIES = 3
+RETRY = ContextVar("retry", default=0)
 
 
 class Stopped(Exception):
     """The factory stopped and a person needs to look."""
+
+
+class RetriesExhausted(Stopped):
+    """The full reason includes private test or review feedback."""
+
+
+def ask_attempt(ask, agent, message, attempt):
+    """Keep retry metadata out of the prompt and the two-argument agent interface."""
+    token = RETRY.set(attempt)
+    try:
+        return ask(agent, message)
+    finally:
+        RETRY.reset(token)
 
 
 def build(ask, request, existing):
@@ -34,14 +49,11 @@ def build(ask, request, existing):
 
     current, problems = dict(existing), ""
     for attempt in range(MAX_RETRIES + 1):
-        if attempt:
-            print(f"\n--- Retry {attempt} of {MAX_RETRIES} ---\n{problems}")
-
-        reply = ask("Developer", developer_message(request, plan, current, problems))
+        reply = ask_attempt(ask, "Developer", developer_message(request, plan, current, problems), attempt)
         try:
-            changed, notes = parse_files(reply)
+            changed, _ = parse_files(reply)
             if not changed:
-                raise Stopped(f"The Developer made no changes: {notes}")
+                raise Stopped("The Developer made no changes")
             candidate = {**current, **changed}
             check_secrets(candidate)
             check_safe_to_run(candidate)
@@ -61,7 +73,7 @@ def build(ask, request, existing):
         guard(ask, f"{folders()}\n\n{review}")
 
         passed, output = run_tests(current)
-        print(f"\n=== Tests ===\n{output}")
+        print("Tests passed" if passed else "Tests failed")
         if not passed:
             problems = f"The tests failed:\n{output}"
             continue
@@ -75,7 +87,7 @@ def build(ask, request, existing):
             raise Stopped("The Reviewer rejected this change")
         problems = f"The Reviewer asked for changes:\n{reply}"
 
-    raise Stopped(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}")
+    raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}")
 
 
 def guard(ask, message):
@@ -85,8 +97,8 @@ def guard(ask, message):
 
 
 def ask_for_decision(ask, agent, message, allowed):
-    for _ in range(2):
-        reply = ask(agent, message)
+    for attempt in range(2):
+        reply = ask_attempt(ask, agent, message, attempt)
         first_line = reply.partition("\n")[0].strip()
         for word in allowed:
             if first_line == f"DECISION: {word}":
@@ -95,8 +107,8 @@ def ask_for_decision(ask, agent, message, allowed):
 
 
 def ask_for_plan(ask, request):
-    for _ in range(2):
-        plan = ask("Planner", request)
+    for attempt in range(2):
+        plan = ask_attempt(ask, "Planner", request, attempt)
         if plan.startswith("1."):
             return plan
     raise Stopped("The Planner did not give a numbered plan")
@@ -174,6 +186,7 @@ def connect():
 
         def ask(agent, message):
             with call(agent) as span:
+                span.set_attribute("factory.retry", RETRY.get())
                 try:
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
@@ -199,6 +212,8 @@ def main():
     try:
         with connect() as ask:
             files = build(ask, sys.argv[1].strip(), read_files())
+    except RetriesExhausted:
+        raise SystemExit(f"\nSTOPPED: Still not right after {MAX_RETRIES} retries") from None
     except Stopped as reason:
         raise SystemExit(f"\nSTOPPED: {reason}") from None
     except (AzureError, OpenAIError) as error:

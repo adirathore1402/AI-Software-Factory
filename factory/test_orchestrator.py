@@ -287,6 +287,38 @@ def test_failed_call_propagates_without_logging_exception_details(foundry, capsy
     assert call["status"] == run["status"] == "ERROR"
 
 
+def test_trace_counts_only_actual_retries(foundry, capsys, monkeypatch):
+    answers = [ALLOW, "unclear", "1. Plan", as_reply(GOOD), ALLOW, CHANGES + " private feedback",
+               as_reply(GOOD), ALLOW, APPROVE]
+    foundry.client.responses.create.side_effect = [response((None, text)) for text in answers]
+    monkeypatch.setattr(orchestrator, "run_tests", lambda files: (True, "private test output"))
+    with orchestrator.connect() as ask:
+        assert orchestrator.build(ask, "Add add", {}) == GOOD
+    assert "private feedback" in foundry.client.responses.create.call_args_list[6].kwargs["input"]
+    log = capsys.readouterr().out
+    assert "private" not in log
+    rows = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+    assert [(row["name"], row["retry"]) for row in rows[:-1]] == [
+        ("Security-Guard", 0), ("Planner", 0), ("Planner", 1),
+        ("Developer", 0), ("Security-Guard", 0), ("Reviewer", 0),
+        ("Developer", 1), ("Security-Guard", 0), ("Reviewer", 0),
+    ]
+
+
+def test_exhausted_retries_keep_feedback_out_of_cli_output(foundry, monkeypatch, capfd):
+    answers = [ALLOW, "1. Plan"] + [as_reply(GOOD), ALLOW] * 4
+    foundry.client.responses.create.side_effect = [response((None, text)) for text in answers]
+    monkeypatch.setattr("sys.argv", ["orchestrator.py", "Add add"])
+    monkeypatch.setattr(orchestrator, "read_files", lambda: {})
+    monkeypatch.setattr(orchestrator, "run_tests", lambda files: (False, "private failure"))
+    with pytest.raises(SystemExit, match="after 3 retries") as stopped:
+        orchestrator.main()
+    out, err = capfd.readouterr()
+    assert "private failure" not in str(stopped.value) + out + err
+    calls = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    assert [row["retry"] for row in calls if row["name"] == "Developer"] == [0, 1, 2, 3]
+
+
 def test_the_projects_own_env_file_is_not_used(foundry, monkeypatch, tmp_path):
     (tmp_path / ".env").write_text("FOUNDRY_PROJECT_ENDPOINT=https://wrong.example\n", encoding="utf-8")
     monkeypatch.setattr(orchestrator, "ROOT", tmp_path)
