@@ -115,7 +115,12 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        id: factory
+        with:
+          sign-in: 'false'
       - name: Merge and start the needed releases
         env:
+          FACTORY: ${{ steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 factory/merge_pr.py
+        run: python "$FACTORY/merge_pr.py"
