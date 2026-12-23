@@ -20,7 +20,7 @@ def task(name, single, team):
 
 def run(data):
     return subprocess.run(
-        [sys.executable, "-B", str(Path(__file__).with_name("scorecard.py"))],
+        [sys.executable, "-B", str(Path(__file__).parents[1] / "scorecard.py")],
         input=data, capture_output=True, timeout=10,
     )
 

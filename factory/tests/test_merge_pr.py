@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +6,7 @@ import yaml
 
 import merge_pr
 import product_request
-from project import read_project
+from project import FACTORY, read_project
 
 
 def pull(**changes):
@@ -405,7 +404,7 @@ def test_release_rules_belong_to_the_target_repo(github, monkeypatch, tmp_path, 
 
 @pytest.mark.parametrize("name", merge_pr.PROJECT.releases)
 def test_releases_start_for_the_same_files_as_their_workflows(name):
-    workflow = Path(__file__).parents[1] / ".github" / "workflows" / name
+    workflow = FACTORY.parent / ".github" / "workflows" / name
     # YAML reads the word "on" as True.
     listed = yaml.safe_load(workflow.read_text(encoding="utf-8"))[True]["push"]["paths"]
     assert listed == [path + "**" if path.endswith("/") else path for path in merge_pr.PROJECT.releases[name]]

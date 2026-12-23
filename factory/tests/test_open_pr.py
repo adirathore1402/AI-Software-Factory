@@ -4,15 +4,13 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from checks import Problem
 from open_pr import description
 from product_request import ready_request
-
-FACTORY = Path(__file__).parent
+from project import FACTORY
 
 
 @pytest.fixture
@@ -106,7 +104,7 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path, ready, conflict):
 
 
 def test_description_uses_the_template_headings_and_closes_the_issue():
-    template = (Path(__file__).parents[1] / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+    template = (FACTORY.parent / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
     text = description(7, {"product/clock.py": "", "product/test_clock.py": ""})
     expected = re.findall("^## .+$", template, re.MULTILINE)
     expected.remove("## Type of change")  # The factory does not know it.

@@ -38,6 +38,12 @@ The app release does not read local files. In the factory repository's `azure-de
 
 In **Settings > Environments > azure-dev > Deployment branches and tags**, choose **Selected branches and tags**. Add only the branch `main`, with no tag rules. GitHub enforces this setting separately from the workflow files. Both app and agent releases require a successful build on `main`, including manual releases. Pull requests can still run tests without deploying.
 
+## Run the tests
+
+From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
+
+CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
