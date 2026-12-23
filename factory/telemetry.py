@@ -12,6 +12,27 @@ from opentelemetry.trace import StatusCode, set_span_in_context
 
 AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver"}
 
+# Azure Global Standard, 2026-12-23: nanodollars per ordinary input, cache hit and output token.
+LUNA_RATES = {"short": (100, 10, 500), "long": (200, 20, 750)}
+
+
+def estimate_usd(attributes):
+    """Compare both context tiers rather than infer the billed tier from token counts."""
+    if attributes.get("factory.rate_card") != "gpt-6-luna":
+        return None
+    inputs, outputs, hits, writes = (
+        attributes.get(f"gen_ai.usage.{key}")
+        for key in ("input_tokens", "output_tokens", "cache_read.input_tokens", "cache_creation.input_tokens")
+    )
+    if not all(type(n) is int and n >= 0 for n in (inputs, outputs, hits, writes)):
+        return None
+    if hits > inputs or writes:
+        return None
+    return {
+        tier: ((inputs - hits) * ordinary + hits * cached + outputs * output) / 1_000_000_000
+        for tier, (ordinary, cached, output) in LUNA_RATES.items()
+    }
+
 
 def trace_line(span):
     """Export only known fields, never SDK resources, events or exception messages."""
@@ -24,6 +45,8 @@ def trace_line(span):
         "status": span.status.status_code.name,
     }
     retry = span.attributes.get("factory.retry")
+    if span.parent:
+        row["estimated_usd"] = estimate_usd(span.attributes)
     if type(retry) is int and retry >= 0:
         row["retry"] = retry
     for key in ("input_tokens", "output_tokens"):
@@ -64,8 +87,16 @@ def trace_run():
         provider.shutdown()
 
 
-def record_usage(span, usage):
+def record_usage(span, response):
+    usage = response.usage
+    if response.model in ("gpt-6-luna", "gpt-6-luna-2026-09-22"):
+        span.set_attribute("factory.rate_card", "gpt-6-luna")
     for key in ("input_tokens", "output_tokens"):
         count = getattr(usage, key, None)
         if type(count) is int and count >= 0:
             span.set_attribute(f"gen_ai.usage.{key}", count)
+    details = getattr(usage, "input_tokens_details", None)
+    for key, field in (("cache_read", "cached_tokens"), ("cache_creation", "cache_write_tokens")):
+        count = getattr(details, field, None)
+        if type(count) is int and count >= 0:
+            span.set_attribute(f"gen_ai.usage.{key}.input_tokens", count)

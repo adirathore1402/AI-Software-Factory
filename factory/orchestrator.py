@@ -195,7 +195,7 @@ def connect():
                     if error.code != "content_filter":
                         raise
                     raise Stopped("Azure's safety filter blocked this") from None
-                record_usage(span, response.usage)
+                record_usage(span, response)
                 return final_answer(response)
 
         yield ask
