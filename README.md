@@ -6,11 +6,13 @@ The factory turns an owner's GitHub Issue into a tested pull request. A second r
 
 As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `main`. The official server runs locally on the runner with only the job's read-only token. It lists the root and reads `README.md` at the run commit. A pass means the returned text matched the checkout. The checkout is only a comparison, never a substitute for an MCP read. No agent or Azure login is needed for this check.
 
-## Ask the deployed Developer
+## Ask a factory agent
 
-After the Developer release, the owner can run **Actions > Ask the Developer > Run workflow** on `main`. Try “How does the factory create GitHub Issues from approved specifications?” Give only the question, without private information. Read the answer and commit-specific links in the run summary. Compare the cited paths with the `get_file_contents` entries in the job log.
+As the owner, choose **Actions > Ask a factory agent > Run workflow** on `main`. Select Planner, Developer, Security-Guard, Reviewer, Spec-Validator or Approver. Ask “How does the factory create GitHub Issues from approved specifications?” Leave **records** blank for code only. Compare the answer's commit-specific links with the `get_file_contents` reads in the job log.
 
-The Developer chooses paths through a read-only host, starting with an empty context. The host calls GitHub MCP at the run commit, never reads checkout files as evidence, and checks citation ranges against the files supplied. These checks verify the sources, not the interpretation. Only regular files listed at 64 KiB or less are available. The budget is 12 reads and 80,000 characters per prompt. Missing evidence produces no claims. A failed connection stops the run. This mode does not change the product build or grant the agent write access.
+For live status, enter space-separated keys such as `issue:131 pr:132 checks:132` in **records**. Ask for the status of each. The agent can request only those live records and repository content at the run commit. Live links can change after the run. Do not provide private information. The job logs read identifiers, not record contents.
+
+The host limits each question to 12 GitHub MCP reads and 80,000 characters per prompt. Only listed regular files up to 64 KiB are available. It checks citations against evidence actually supplied, not the interpretation. Missing evidence produces no claims. Missing access stops the run without a fallback. Answers are advisory, even from the Approver. Trusted automation still verifies original inputs and owns writes, status checks and merges.
 
 ## Configure Azure locally
 

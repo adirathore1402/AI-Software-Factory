@@ -99,3 +99,24 @@ def test_invalid_scope_never_reaches_server(session, monkeypatch):
     with pytest.raises(mcp.ReadError):
         asyncio.run(mcp.read(session, "README.md"))
     session.call_tool.assert_not_called()
+
+
+def test_record_scope_and_responses_fail_closed(session, monkeypatch):
+    for key in ("issue:2", "other/repo:1", "write:1", "pr:1"):
+        with pytest.raises(mcp.ReadError):
+            asyncio.run(mcp.record(session, key, ["issue:1"]))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "other/repo")
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.record(session, "issue:1", ["issue:1"]))
+    session.call_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("key,body", [
+    ("issue:1", '{"number":2}'),
+    ("checks:1", '{"total_count":2,"check_runs":[]}'),
+    ("pr:1", "x" * 65537),
+])
+def test_wrong_incomplete_or_oversized_live_data_is_not_evidence(session, key, body):
+    session.call_tool.side_effect = [SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=body)])]
+    with pytest.raises(mcp.ReadError):
+        asyncio.run(mcp.record(session, key, [key]))

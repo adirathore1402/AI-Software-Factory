@@ -1,4 +1,4 @@
-"""Read factory content at the workflow commit through the official GitHub MCP server."""
+"""Read pinned factory content and explicitly selected live records through GitHub MCP."""
 
 import asyncio
 import json
@@ -14,6 +14,9 @@ from mcp.shared.exceptions import McpError
 from specs import FACTORY_REPO
 
 TOOL = "get_file_contents"
+ISSUE = "issue_read"
+PULL = "pull_request_read"
+RECORD = re.compile(r"(issue|pr|checks):([1-9][0-9]{0,8})")
 MAX_FILE_BYTES = 64 * 1024
 
 
@@ -22,22 +25,60 @@ class ReadError(Exception):
 
 
 @asynccontextmanager
-async def connect():
+async def connect(*, records=()):
     token = os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
     if not token:
         raise ReadError("GitHub MCP access unavailable")
-    server = StdioServerParameters(command="github-mcp-server", args=["stdio", "--read-only", "--tools", TOOL],
+    required = {TOOL: {"owner", "repo", "path", "ref"}}
+    for key in records:
+        if not RECORD.fullmatch(key):
+            raise ReadError("Invalid live record")
+        if key.startswith("issue:"):
+            required[ISSUE] = {"owner", "repo", "method", "issue_number"}
+        else:
+            required[PULL] = {"owner", "repo", "method", "pullNumber"}
+    server = StdioServerParameters(command="github-mcp-server", args=["stdio", "--read-only", "--tools", ",".join(required)],
                                    env={"GITHUB_PERSONAL_ACCESS_TOKEN": token})
     try:
         with open(os.devnull, "w") as errors:
             async with stdio_client(server, errlog=errors) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 tools = {tool.name: tool.inputSchema for tool in (await session.list_tools()).tools}
-                if not {"owner", "repo", "path", "ref"} <= tools.get(TOOL, {}).get("properties", {}).keys():
+                if any(not fields <= tools.get(name, {}).get("properties", {}).keys() for name, fields in required.items()):
                     raise ReadError("GitHub MCP content tool unavailable")
                 yield session
     except* McpError:
         raise ReadError("GitHub MCP protocol failure") from None
+
+
+async def record(session, key, allowed):
+    match = RECORD.fullmatch(key)
+    if not match or key not in allowed or os.environ["GITHUB_REPOSITORY"] != FACTORY_REPO:
+        raise ReadError("Live record not authorized")
+    kind, value = match.groups()
+    owner, repo = FACTORY_REPO.split("/")
+    tool = ISSUE if kind == "issue" else PULL
+    method = "get_check_runs" if kind == "checks" else "get"
+    number = int(value)
+    field = "issue_number" if kind == "issue" else "pullNumber"
+    result = await session.call_tool(tool, {"owner": owner, "repo": repo, "method": method, field: number})
+    if result.isError or len(result.content) != 1 or result.content[0].type != "text":
+        raise ReadError("Live GitHub MCP read failed")
+    raw = result.content[0].text
+    if len(raw) > MAX_FILE_BYTES:
+        raise ReadError("Live record too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ReadError("Invalid live record")
+    if kind == "checks":
+        runs = data.get("check_runs")
+        if not isinstance(runs, list) or data.get("total_count") != len(runs) or not all(isinstance(run, dict) for run in runs):
+            raise ReadError("Incomplete check results")
+        return json.dumps([{k: run.get(k) for k in ("name", "status", "conclusion")} for run in runs], indent=2)
+    if data.get("number") != number or (kind == "issue" and data.get("pull_request")):
+        raise ReadError("Wrong live record")
+    fields = ("number", "title", "state", "body", "merged", "draft", "updated_at")
+    return json.dumps({k: data[k] for k in fields if k in data}, indent=2, ensure_ascii=False)
 
 
 async def read(session, path, *, directory=False):
