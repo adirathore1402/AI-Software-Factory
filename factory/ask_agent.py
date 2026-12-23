@@ -11,6 +11,7 @@ from azure.core.exceptions import AzureError
 from openai import OpenAIError, RateLimitError
 
 import github_mcp
+import learn_mcp
 import orchestrator
 from checks import Problem, check_secrets
 from specs import FACTORY_REPO
@@ -23,7 +24,7 @@ ATTEMPTS = "Tool attempt limit reached. No supported answer published."
 CONTEXT = "Conversation context limit reached. No supported answer published."
 
 
-def render(steps, lines):
+def render(steps, lines, links=None, excerpts=None):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
         raise Problem("Invalid answer")
     output = []
@@ -34,12 +35,18 @@ def render(steps, lines):
         if not (isinstance(path, str) and path in lines and type(start) is type(end) is int
                 and 1 <= start <= end <= lines[path]):
             raise Problem("Citation outside the supplied lines")
+        if excerpts is not None:
+            # Only publish the public source, never prose that may echo the question.
+            text = " ".join(" ".join(excerpts[path][start-1:end]).split())[:400]
+            text = re.sub(r"https?://\S+|[@`<>\[\]\\*_~]", "", text, flags=re.I)
         if not (isinstance(text, str) and 0 < len(text.strip()) and len(text) <= 400 and text.isprintable()
                 and not re.search(r"[@`<>\[\]\\]|https?://", text, re.I)):
             raise Problem("Invalid explanation")
         check_secrets({"Explanation": text})
         base = f"https://github.com/{FACTORY_REPO}"
-        if match := github_mcp.RECORD.fullmatch(path):
+        if links is not None:
+            link = f"[Microsoft Learn {path}]({links[path]})"
+        elif match := github_mcp.RECORD.fullmatch(path):
             kind, value = match.groups()
             target = {"issue": f"issues/{value}", "pr": f"pull/{value}", "checks": f"pull/{value}/checks"}[kind]
             link = f"[Live {path}]({base}/{target})"
@@ -56,6 +63,9 @@ def validate_selection(agent, records):
 
 
 class Investigation:
+    links = None
+    excerpts = None
+
     def __init__(self, session, agent, records):
         self.session = session
         self.agent = agent
@@ -117,13 +127,15 @@ class Investigation:
         return "\n".join(f"{i}: {line}" for i, line in enumerate(source, 1))
 
 
-async def answer(question, ask, session, *, agent, records=()):
+async def answer(question, ask, session, *, agent, records=(), topic=""):
     validate_selection(agent, records)
     if not question.strip() or not question.isprintable() or len(question) > 500:
         raise Problem("Invalid question")
     check_secrets({"Question": question})
-    investigation = Investigation(session, agent, records)
-    prompt = json.dumps({"question": question, "records": records}, ensure_ascii=False)
+    if topic and records:
+        raise Problem("Select only one evidence source")
+    investigation = learn_mcp.Learn(session, topic) if topic else Investigation(session, agent, records)
+    prompt = json.dumps({"question": question, "records": records, "learn_topic": topic}, ensure_ascii=False)
     history = [{"role": "user", "content": "FACTORY QUESTION\n" + prompt}]
     remaining = MAX_READS
     corrected = False
@@ -145,10 +157,12 @@ async def answer(question, ask, session, *, agent, records=()):
             try:
                 reply = json.loads(orchestrator.final_answer(response))
                 if isinstance(reply, dict) and reply.keys() == {"insufficient"} and reply["insufficient"] is True:
-                    return INSUFFICIENT if remaining else ATTEMPTS
+                    if not remaining:
+                        return ATTEMPTS
+                    return "Insufficient evidence in Microsoft Learn." if topic else INSUFFICIENT
                 if not isinstance(reply, dict) or reply.keys() != {"steps"}:
                     raise Problem("Expected a supported answer")
-                result = render(reply["steps"], investigation.lines)
+                result = render(reply["steps"], investigation.lines, investigation.links, investigation.excerpts)
                 if not set(records) <= {step["path"] for step in reply["steps"]}:
                     raise Problem("Missing selected record citations")
             except (Problem, json.JSONDecodeError):
@@ -174,19 +188,27 @@ async def answer(question, ask, session, *, agent, records=()):
                             "call_id": call.call_id})
             history.append({"type": "function_call_output", "call_id": call.call_id,
                             "output": f"{remaining} attempts left.\n{output}"})
+            if len(json.dumps(history, ensure_ascii=False)) > MAX_CONTEXT:
+                return CONTEXT
 
 
 async def main():
     agent = os.environ.get("AGENT", "")
     records = os.environ.get("RECORDS", "").split()
+    topic = os.environ.get("LEARN_TOPIC", "")
+    if topic and (topic not in learn_mcp.TOPICS or records):
+        raise SystemExit("Invalid Learn topic or mixed evidence selection")
     try:
         validate_selection(agent, records)
     except Problem as error:
         raise SystemExit(str(error)) from None
     try:
-        async with github_mcp.connect(records=records, discovery=True) as session:
+        connection = learn_mcp.connect() if topic else github_mcp.connect(records=records, discovery=True)
+        async with connection as session:
             with orchestrator.connect(question=True) as ask:
-                result = await answer(os.environ["QUESTION"], ask, session, agent=agent, records=records)
+                result = await answer(os.environ["QUESTION"], ask, session, agent=agent, records=records, topic=topic)
+    except* learn_mcp.Unavailable:
+        raise SystemExit("Microsoft Learn unavailable. No fallback used.") from None
     except* github_mcp.ReadError as errors:
         cause = errors.exceptions[0]
         while isinstance(cause, BaseExceptionGroup):
@@ -211,7 +233,9 @@ async def main():
         print(f"Cited {path}:{start}-{end}")
     for key in re.findall(r"\[Live ([a-z]+:\d+)\]", result):
         print(f"Cited live {key}")
-    print(result if result in (INSUFFICIENT, CONTEXT, ATTEMPTS) else "Published cited steps.")
+    for key in re.findall(r"\[Microsoft Learn (learn:\d+)\]", result):
+        print(f"Cited {key}")
+    print("Published cited steps." if result.startswith("1. ") else result)
 
 
 if __name__ == "__main__":
