@@ -244,6 +244,14 @@ def test_product_infrastructure_failure_has_no_repair_output(run_main, product, 
     assert not (tmp_path / "output").exists()
 
 
+def test_previously_rejected_product_head_cannot_request_another_repair(run_main, product):
+    bot = {"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}}
+    run_main.pages = [[{**bot, "state": "pending"}], [{**bot, "state": "failure"}]]
+    comment, output = run_main(never_asked)
+    assert "new commit" in comment
+    assert output == "state=failure\n"
+
+
 @pytest.mark.parametrize("failure", [
     "branch", "link", "extra_link", "hidden_link", "ancestry", "duplicate", "malformed", "changed", "closed", "pr", "identity",
 ])
