@@ -291,17 +291,19 @@ def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsy
     assert "estimated_usd" not in run
 
 
-@pytest.mark.parametrize("model, details", [
-    ("private deployment", {"cached_tokens": 0, "cache_write_tokens": 0}),
-    ("gpt-6-luna", None),
-    ("gpt-6-luna", {"cached_tokens": 11, "cache_write_tokens": 0}),
-    ("gpt-6-luna", {"cached_tokens": 0, "cache_write_tokens": 2}),
+@pytest.mark.parametrize("model, total, details", [
+    ("private deployment", 12, {"cached_tokens": 0, "cache_write_tokens": 0}),
+    ("gpt-6-luna", 999, {"cached_tokens": 0, "cache_write_tokens": 0}),
+    ("gpt-6-luna", None, {"cached_tokens": 0, "cache_write_tokens": 0}),
+    ("gpt-6-luna", 12, None),
+    ("gpt-6-luna", 12, {"cached_tokens": 11, "cache_write_tokens": 0}),
+    ("gpt-6-luna", 12, {"cached_tokens": 0, "cache_write_tokens": 2}),
 ])
-def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys, model, details):
+def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys, model, total, details):
     result = response((None, "Done"))
     result.model = model
     result.usage = ResponseUsage.construct(
-        input_tokens=10, output_tokens=2, total_tokens=12, input_tokens_details=details,
+        input_tokens=10, output_tokens=2, total_tokens=total, input_tokens_details=details,
     )
     foundry.client.responses.create.return_value = result
     with orchestrator.connect() as ask:

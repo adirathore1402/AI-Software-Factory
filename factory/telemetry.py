@@ -26,7 +26,8 @@ def estimate_usd(attributes):
     )
     if not all(type(n) is int and n >= 0 for n in (inputs, outputs, hits, writes)):
         return None
-    if hits > inputs or writes:
+    total = attributes.get("gen_ai.usage.total_tokens")
+    if type(total) is not int or total != inputs + outputs or hits > inputs or writes:
         return None
     return {
         tier: ((inputs - hits) * ordinary + hits * cached + outputs * output) / 1_000_000_000
@@ -91,7 +92,7 @@ def record_usage(span, response):
     usage = response.usage
     if response.model in ("gpt-6-luna", "gpt-6-luna-2026-09-22"):
         span.set_attribute("factory.rate_card", "gpt-6-luna")
-    for key in ("input_tokens", "output_tokens"):
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
         count = getattr(usage, key, None)
         if type(count) is int and count >= 0:
             span.set_attribute(f"gen_ai.usage.{key}", count)
