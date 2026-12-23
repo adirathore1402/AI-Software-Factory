@@ -11,6 +11,8 @@ Show who did the work, what passed and what needs attention on each tracked fact
 - Given passing tests and a rejected review, show the test result, the Approval bot decision, links to the checks and the need for corrections. On a new revision with no results show pending, not the previous approval. Report failed tests as failed even if approved.
 - For a merged PR show who merged it by role. Show a successful release only for the merged revision. A failed release needs attention and a successful release for a different commit cannot count.
 - Refresh the same work twice. Expect one current activity comment per page without deleting review feedback or other comments. A forged closing reference to another Issue must not post there. Never copy submitted text, personal names, private requirements or logs into the activity report.
+- Open a task PR, finish the test and review runs and merge it without requesting updates. Expect the Issue and PR comments to advance automatically from pending checks to the actual results and merged state, with links to the PR and check evidence. Expect the release run link and outcome after it finishes.
+- Manually refresh a completed PR. Expect the same results as the automatic report. With a private marker in the PR description and a comment claiming approval but no real approval check, expect no marker, a pending review and no merge authorization.
 
 ## Acceptance criteria
 
