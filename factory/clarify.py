@@ -146,15 +146,13 @@ def completed(current, state, result):
         original = current["request"]["examples" if field == "tests" else field]
         lines.extend(["", "## " + heading, ""])
         lines.extend("- " + entry for entry in original)
+        if field == "tests":
+            for item in state["answers"]:
+                if item["kind"] == "detail":
+                    lines.append(f"- Owner decision: {plain(item['question'])} Answer: {plain(item['answer'])}")
         lines.extend("- " + plain(entry) for entry in entries if entry not in original)
     text = "\n".join(lines) + "\n"
-    spec = specs.parse(path, text)
-    outcomes = (*spec.tests, *spec.criteria.values())
-    for item in state["answers"]:
-        if item["kind"] == "detail":
-            phrase = re.escape(item["answer"])
-            require(any(re.search(rf"(?<!\w){phrase}(?!\w)", line) for line in outcomes),
-                    "Planner omitted a confirmed answer")
+    specs.parse(path, text)
     return text
 
 
