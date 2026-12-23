@@ -61,6 +61,13 @@ def test_no_writes_or_fallback(reader):
         run({"read": ""})
 
 
+def test_empty_file_has_no_citable_line(reader):
+    reader.side_effect = [["empty.py"], ""]
+    with pytest.raises(Problem, match="Citation outside"):
+        run({"read": ""}, {"read": "empty.py"},
+            {"steps": [{"text": "Unsupported.", "path": "empty.py", "start": 1, "end": 1}]})
+
+
 def test_budget_stops_before_an_extra_read(reader, monkeypatch):
     monkeypatch.setattr(questions, "MAX_READS", 1)
     assert run({"read": ""}, {"read": "src"})[0] == questions.INSUFFICIENT
