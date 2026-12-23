@@ -18,23 +18,35 @@ from dotenv import load_dotenv
 from orchestrator import hide_azure_details
 
 FACTORY = Path(__file__).resolve().parent
+REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
 SETTINGS = {"name", "model", "reasoning", "tools"}
 
 
-def read_agent(path):
-    parts = path.read_text(encoding="utf-8").split("---\n", 2)
-    if len(parts) != 3 or parts[0].strip():
+def read_instructions(path):
+    text = path.read_text(encoding="utf-8")
+    settings, separator, body = text.removeprefix("---\n").partition("\n---\n")
+    if not text.startswith("---\n") or not separator:
         raise SystemExit(f"{path.name}: settings must sit between two --- lines")
+    if not body.strip():
+        raise SystemExit(f"{path.name}: instructions are empty")
+    return yaml.safe_load(settings), body.strip()
 
-    settings = yaml.safe_load(parts[1])
+
+def read_agent(path):
+    settings, instructions = read_instructions(path)
     if not isinstance(settings, dict) or set(settings) != SETTINGS:
         raise SystemExit(f"{path.name}: settings must be exactly {sorted(SETTINGS)}")
     if settings["tools"] != []:
         raise SystemExit(f"{path.name}: tools are not supported yet, use []")
 
-    instructions = parts[2].strip()
-    if not instructions:
-        raise SystemExit(f"{path.name}: instructions are empty")
+    if settings["name"] in ("Reviewer", "Approver"):
+        metadata, skill = read_instructions(REVIEW_SKILL)
+        if not isinstance(metadata, dict) or metadata.get("name") != "pr-review":
+            raise SystemExit("SKILL.md: expected the pr-review skill")
+        description = metadata.get("description")
+        if not isinstance(description, str) or not description.strip():
+            raise SystemExit("SKILL.md: expected a description")
+        instructions = f"{skill}\n\n{instructions}"
 
     definition = PromptAgentDefinition(
         model=settings["model"],

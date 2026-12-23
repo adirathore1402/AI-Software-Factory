@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/skills/pr-review/SKILL.md'
       - 'factory/agents/**'
       - 'factory/deploy_agents.py'
       - '.github/workflows/release-agents.yml'

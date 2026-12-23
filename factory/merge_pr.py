@@ -21,6 +21,7 @@ WAIT_MINUTES = 15
 RELEASES = {
     "release.yml": ("product/", ".github/workflows/release.yml"),
     "release-agents.yml": (
+        ".github/skills/pr-review/SKILL.md",
         "factory/agents/", "factory/deploy_agents.py", ".github/workflows/release-agents.yml",
     ),
 }

@@ -4,6 +4,31 @@ from azure.core.exceptions import AzureError
 import deploy_agents
 
 
+def test_only_the_two_review_agents_receive_the_skill():
+    skill = deploy_agents.FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
+    body = skill.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+    agents = dict(deploy_agents.read_agent(path) for path in (deploy_agents.FACTORY / "agents").glob("*.md"))
+    assert {name for name, agent in agents.items() if body in agent.instructions} == {"Approver", "Reviewer"}
+    for name in ("Approver", "Reviewer"):
+        instructions = agents[name].instructions
+        assert instructions.count(body) == 1
+        assert "DECISION:" in instructions and "PROBLEMS:" in instructions
+
+
+@pytest.mark.parametrize("text", [
+    "No metadata",
+    "---\nname: other\ndescription: Review\n---\nInstructions",
+    "---\nname: pr-review\ndescription: ' '\n---\nInstructions",
+    "---\nname: pr-review\ndescription: Review\n---\n  ",
+])
+def test_invalid_skill_stops_the_release(tmp_path, monkeypatch, text):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(deploy_agents, "REVIEW_SKILL", skill)
+    with pytest.raises(SystemExit, match="SKILL.md"):
+        deploy_agents.read_agent(deploy_agents.FACTORY / "agents" / "approver.md")
+
+
 def test_azure_errors_are_shown_without_ids(monkeypatch):
     account_id = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
 

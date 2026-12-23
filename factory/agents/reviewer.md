@@ -31,4 +31,4 @@ Rules:
 Reply in exactly this format:
 DECISION: APPROVE, CHANGES or REJECT
 REASON: one or two short sentences. For REJECT, say why fixing it is not enough.
-PROBLEMS: a numbered list of at most 5, or "none"
+PROBLEMS: at most 5 numbered findings in the form "[Severity] file:location - evidence and impact. Fix: correction and verification", or "none"
