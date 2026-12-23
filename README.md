@@ -2,6 +2,12 @@
 
 The factory turns an owner's GitHub Issue into a tested pull request. A second repository can use the same agents and review rules without copying the factory or deploying the sample app.
 
+## Configure Azure locally
+
+For a new deployment, copy [the example](infra/main.example.bicepparam) to `infra/main.local.bicepparam`. For an existing deployment, preserve the original parameters under that local name before updating the checkout. Only the example is tracked. Back up the local settings privately.
+
+Set the regions, names, budget and first day of the initial budget month. Keep that date fixed on updates. Match the exact GitHub OIDC subjects for your repositories: only the factory's `azure-dev` environment deploys. Add a uniquely named entry to `githubAgentsSubjects` for each trusted `factory` environment. Validate locally with `az bicep build-params --file infra/main.local.bicepparam --stdout` redirected to a null sink; the output contains the resolved values.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
