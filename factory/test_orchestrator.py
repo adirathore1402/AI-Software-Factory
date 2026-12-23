@@ -5,6 +5,7 @@ import pytest
 from azure.core.exceptions import AzureError
 from openai import OpenAIError
 from openai.types.responses import Response, ResponseUsage
+from openai.types.responses.response_usage import InputTokensDetails
 
 import checks
 import orchestrator
@@ -281,7 +282,7 @@ def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsy
     result.model = "gpt-6-luna-2026-09-22"
     result.usage = ResponseUsage.construct(
         input_tokens=1000, output_tokens=100, total_tokens=1100,
-        input_tokens_details={"cached_tokens": 400, "cache_write_tokens": 0},
+        input_tokens_details=InputTokensDetails(cached_tokens=400, cache_write_tokens=0),
     )
     foundry.client.responses.create.return_value = result
     with orchestrator.connect() as ask:
@@ -292,12 +293,12 @@ def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsy
 
 
 @pytest.mark.parametrize("model, total, details", [
-    ("private deployment", 12, {"cached_tokens": 0, "cache_write_tokens": 0}),
-    ("gpt-6-luna", 999, {"cached_tokens": 0, "cache_write_tokens": 0}),
-    ("gpt-6-luna", None, {"cached_tokens": 0, "cache_write_tokens": 0}),
+    ("private deployment", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
+    ("gpt-6-luna", 999, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
+    ("gpt-6-luna", None, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
     ("gpt-6-luna", 12, None),
-    ("gpt-6-luna", 12, {"cached_tokens": 11, "cache_write_tokens": 0}),
-    ("gpt-6-luna", 12, {"cached_tokens": 0, "cache_write_tokens": 2}),
+    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=11, cache_write_tokens=0)),
+    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=2)),
 ])
 def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys, model, total, details):
     result = response((None, "Done"))
