@@ -6,7 +6,8 @@
 *.key
 *.publishsettings
 .azure/
-*.local.bicepparam
+*.bicepparam
+!infra/main.example.bicepparam
 
 # Local paste area
 scratch/
