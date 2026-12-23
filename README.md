@@ -78,6 +78,8 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.
 
+`project_sha` identifies the project revision at session start. Issue runs use the event commit (`GITHUB_SHA`). PR reviews use the reviewed head (`SHA`), not the trusted branch running the review. Missing or malformed revisions appear as `null`; an invalid review revision never falls back to the event commit.
+
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
 `estimated_usd` compares the short and long context prices for the same call. These are estimates for GPT-6 Luna Global Standard as configured in the infrastructure template, not Azure charges. The [Azure retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) checked on 2026-12-23 were $0.10/$0.01/$0.50 (short) and $0.20/$0.02/$0.75 (long) per million ordinary input, cached input and output tokens respectively. The factory uses this snapshot offline. Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.

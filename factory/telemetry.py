@@ -1,6 +1,8 @@
 """One local OpenTelemetry trace per Foundry session. No network exporter."""
 
 import json
+import os
+import re
 import sys
 from contextlib import contextmanager
 
@@ -39,6 +41,7 @@ def trace_line(span):
     """Export only known fields, never SDK resources, events or exception messages."""
     row = {
         "name": span.name,
+        "project_sha": span.resource.attributes.get("factory.project_sha"),
         "trace_id": f"{span.context.trace_id:032x}",
         "span_id": f"{span.context.span_id:016x}",
         "parent_id": f"{span.parent.span_id:016x}" if span.parent else None,
@@ -72,7 +75,12 @@ def timed(tracer, name, context):
 
 @contextmanager
 def trace_run():
-    provider = TracerProvider(resource=Resource({"service.name": "factory"}), shutdown_on_exit=False)
+    # PR reviews run on the trusted default branch, but inspect the proposed head.
+    revision = os.environ.get("SHA", os.environ.get("GITHUB_SHA", ""))
+    attributes = {"service.name": "factory"}
+    if re.fullmatch(r"[0-9a-fA-F]{40}", revision):
+        attributes["factory.project_sha"] = revision.lower()
+    provider = TracerProvider(resource=Resource(attributes), shutdown_on_exit=False)
     exporter = ConsoleSpanExporter(out=sys.stdout, formatter=trace_line)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("factory")

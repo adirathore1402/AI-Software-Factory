@@ -319,7 +319,37 @@ def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys
     assert call["input_tokens"] == 10
 
 
-def test_failed_call_propagates_without_logging_exception_details(foundry, capsys):
+def test_trace_keeps_starting_project_revision(foundry, monkeypatch, capsys):
+    monkeypatch.delenv("SHA", raising=False)
+    monkeypatch.setenv("GITHUB_SHA", "A" * 40)
+    foundry.client.responses.create.return_value = response()
+    with orchestrator.connect() as ask:
+        ask("Planner", "plan")
+        monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+        ask("Developer", "implement")
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [row["project_sha"] for row in rows] == ["a" * 40] * 3
+
+
+@pytest.mark.parametrize("review, event", [(None, None), (None, "abc123"), ("private alias", "a" * 40),
+                                            ("", "b" * 40), ("g" * 40, None)])
+def test_invalid_project_revision_is_unavailable(foundry, monkeypatch, capsys, review, event):
+    for name, value in (("SHA", review), ("GITHUB_SHA", event)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    foundry.client.responses.create.return_value = response((None, "Done"))
+    with orchestrator.connect() as ask:
+        assert ask("Approver", "changes") == "Done"
+    log = capsys.readouterr().out
+    assert "private alias" not in log
+    assert [json.loads(line)["project_sha"] for line in log.splitlines()] == [None, None]
+
+
+def test_failed_call_propagates_without_logging_exception_details(foundry, capsys, monkeypatch):
+    monkeypatch.setenv("SHA", "B" * 40)
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     foundry.client.responses.create.side_effect = AzureError("private details")
     with pytest.raises(AzureError, match="private details"), orchestrator.connect() as ask:
         ask("Approver", "private changes")
@@ -327,6 +357,7 @@ def test_failed_call_propagates_without_logging_exception_details(foundry, capsy
     assert "private" not in log
     call, run = map(json.loads, log.splitlines())
     assert call["name"] == "Approver"
+    assert call["project_sha"] == run["project_sha"] == "b" * 40
     assert call["status"] == run["status"] == "ERROR"
 
 
