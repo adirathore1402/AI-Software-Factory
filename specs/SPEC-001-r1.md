@@ -12,6 +12,12 @@ After a trusted squash merge to main, the factory records the product ask, assig
 
 The validator and review gate are bootstrap changes. This first spec is replayed once the dispatcher is installed. Subsequent specs start the same handoff automatically. Each implementation task has its own PR.
 
+The active revision is the highest merged revision of the same spec ID on main. Each new revision defines a complete replacement task list. For example, if revision 2 replaces revision 1, even a reused task ID gets a new Issue. Its body links to every previous task Issue. Keep completed Issues closed. Mark every open previous task superseded and close it as not planned. If previous work cannot be identified, stop for reconciliation.
+
+For recovery, a match must be a non-PR Issue in this repository created by the workflow bot with the exact task marker for the approved merge and task. Only a recorded creation attempt permits recovery. After linking, use the stored Issue identity, not its editable text. A blocked handoff must fail the workflow visibly and preserve its prior records.
+
+An implementation identifies a task with the spec key and task ID in its branch name. For example, `task/SPEC-001-r1/T02` binds the PR to the second task. For every assigned criterion, the PR must name a test or other reproducible check and its observed result. The Approver checks that evidence against the change and the approved text. A list of IDs alone is not evidence.
+
 ## Non-goals
 
 No new paid infrastructure, automatic execution of Issue text or expansion of the product agent's writable folders. Consumer projects and owner-created product Issues retain their existing behavior. An Issue is a tracker, not authority to merge, deploy or change a requirement.
@@ -24,7 +30,7 @@ No new paid infrastructure, automatic execution of Issue text or expansion of th
 - AC-04: If two runs handle one task concurrently, only one sends the create request. A replay after completion returns the same number even if the Issue was renamed or closed, without reopening it.
 - AC-05: If a run stops between tasks, replay reuses completed tasks and creates only unattempted ones. A storage failure before a claim must not create an Issue.
 - AC-06: An automated spec merge starts the handoff on main. A missed dispatch can be recovered by the merged PR number. Ordinary PRs do not start this workflow.
-- AC-07: An implementation PR for a tracked task is reviewed against the original assigned criteria, not subsequent Issue edits. A missing criterion or missing verification evidence blocks approval.
+- AC-07: An implementation PR for a tracked task is reviewed against the original assigned criteria, not subsequent Issue edits. Removing AC-08 evidence from the T02 PR blocks approval even if ordinary tests pass. Supplying evidence for both criteria allows normal review.
 - AC-08: An approved replacement revision links its tasks to the prior work and marks the replaced work superseded. An implementation against the older revision cannot merge through the factory.
 
 ## Verification
