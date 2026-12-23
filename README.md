@@ -60,6 +60,14 @@ In the factory repository add one new file, `specs/SPEC-001-r1.md`, in a spec-on
 
 The trusted approval workflow reads the proposed Git blob, not executable PR code. The Spec Validator must pass before the Approver can approve the same head. An invalid or ambiguous response blocks the approval. This check does not change the owner-only product Issue flow.
 
+### How task Issues are created
+
+An automated spec merge dispatches **Spec Issues** on `main`. To replay a missed handoff, run `gh workflow run spec-issues.yml --ref main -f pr=64` with the merged spec PR number. The workflow checks the automatic merge, approval run, reviewed blob and current revision. It does not run proposed code or use Azure credentials. The Issues track work; they do not give the product agent permission to edit the factory.
+
+Each task has a repository-local tag prefix such as `factory-task/SPEC-001-r1/T01/`. GitHub accepts only one creation of the `claim` tag. Only that winner sends an Issue creation request. The `issue-N-ID` tag records the number and numeric identity. Both point to the spec merge. These are durable records, not release tags: **do not delete or move them**. Repository writers who can modify tags are trusted; restrict such access before adding contributors.
+
+After a lost response, replay looks for the exact bot-created marker across open and closed Issues. A unique match repairs the link. No match, multiple matches or conflicting records stop the run. Inspect the original run and task records before resolving uncertainty; never clear a claim just to retry. Replays of linked tasks reuse the number without reopening closed Issues.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

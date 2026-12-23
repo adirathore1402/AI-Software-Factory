@@ -267,6 +267,25 @@ def test_on_a_pc_starts_no_releases(github):
     assert not github.started
 
 
+def test_only_a_merged_factory_spec_dispatches_its_pr_number(github, monkeypatch):
+    monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.files = [{"filename": "specs/SPEC-001-r1.md"}]
+    original = merge_pr.subprocess.run
+    calls = []
+
+    def run(command, **options):
+        if command[1] == "workflow":
+            assert github.merges and options["check"]
+            calls.append(command)
+            return
+        return original(command, **options)
+
+    monkeypatch.setattr(merge_pr.subprocess, "run", run)
+    merge_pr.main()
+    assert calls == [["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", "pr=7"]]
+
+
 def test_workflow_changes_are_merged_on_a_pc(github):
     github.files = [{"filename": ".github/workflows/build.yml"}]
     merge_pr.main()
