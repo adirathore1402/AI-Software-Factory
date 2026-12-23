@@ -92,10 +92,24 @@ def test_only_a_single_owner_draft_can_start(draft):
         clarify.snapshot(1, draft.event)
 
 
-def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch):
+@pytest.mark.parametrize("answered", [False, True])
+def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch, answered):
     current = clarify.snapshot(1, draft.event)
-    current["request"]["goal"] = GOAL
-    state = clarify.conversation(current, draft.event)
+    if answered:
+        monkeypatch.setenv("GITHUB_RUN_ID", "123")
+        clarify.publish(current, clarify.conversation(current, draft.event), {"questions": QUESTIONS})
+        current = clarify.snapshot(1, draft.event)
+        state = clarify.conversation(current, {"repository": draft.event["repository"],
+                                               "comment": {"user": {"id": 7}, "body": "/answer 123\n1: yes\n2: yes"}})
+    else:
+        current["request"] = clarify.draft(PATH, TEXT.replace("Make reports easier to read.", GOAL)
+                                           .replace("A price is missing.", "Missing: Unknown. Zero: 0."))
+        state = clarify.conversation(current, draft.event)
+    planner = Mock(return_value=json.dumps({"tests": ["Missing: Unknown.", "Zero: 0."],
+                                            "criteria": ["Never substitute zero."]}))
+    result = clarify.proposal(current, state, planner)
+    agent, prompt = planner.call_args.args
+    assert agent == "Planner" and GOAL in prompt and current["request"]["examples"][0] in prompt
     calls = []
 
     def run(command, check, **options):
@@ -111,10 +125,14 @@ def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch)
         calls.append(command)
 
     monkeypatch.setattr(clarify.subprocess, "run", run)
-    clarify.publish(current, state, {"tests": ["Missing: Unknown."], "criteria": ["Never substitute zero."]})
+    clarify.publish(current, state, result)
     assert calls == [["gh", "pr", "ready", "1"], ["gh", "workflow", "run", "build.yml", "--ref", "proposal"],
                      ["gh", "workflow", "run", "approve.yml", "--ref", "main", "-f", "pr=1", "-f", "revision=def"]]
-    assert not draft.comments
+    if answered:
+        comment, = draft.comments
+        assert "complete" in comment["body"] and "Pending" not in comment["body"] and "/answer" not in comment["body"]
+    else:
+        assert not draft.comments
 
 
 def test_invalid_result_cannot_be_published(draft, monkeypatch):

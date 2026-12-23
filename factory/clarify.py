@@ -14,6 +14,7 @@ from github_api import BOT_LOGIN, api, api_list
 from spec_issues import require
 
 MARKER = "### Factory questions\n"
+DONE = MARKER + "\nClarification complete. The updated spec still needs independent review."
 
 
 def plain(value):
@@ -95,7 +96,7 @@ def render(state):
 def conversation(current, event):
     head = current["head"]
     state = {"head": head, "goal": current["request"]["goal"], "answers": [], "open": []}
-    if current["body"]:
+    if current["body"] and current["body"] != DONE:
         match = re.search(r"<!-- draft:([a-zA-Z0-9+/=]+) -->$", current["body"])
         require(match, "Missing question state")
         prior = json.loads(base64.b64decode(match[1], validate=True))
@@ -180,6 +181,8 @@ def publish(current, state, result):
     head = json.loads(response.stdout)["data"]["createCommitOnBranch"]["commit"]["oid"]
     pr = api(f"pulls/{number}")
     require(pr["draft"] and pr["head"]["sha"] == head and pr["base"]["ref"] == "main", "Draft moved")
+    if current["comment"]:
+        api(f"issues/comments/{current['comment']}", "-X", "PATCH", "-f", "body=" + DONE)
     subprocess.run(["gh", "pr", "ready", str(number)], check=True)
     subprocess.run(["gh", "workflow", "run", "build.yml", "--ref", branch], check=True)
     subprocess.run(["gh", "workflow", "run", "approve.yml", "--ref", "main",
