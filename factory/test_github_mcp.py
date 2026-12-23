@@ -46,7 +46,7 @@ def test_connection_contract(monkeypatch, failure):
 def session(monkeypatch):
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setenv("GITHUB_REPOSITORY", mcp.FACTORY_REPO)
-    root = SimpleNamespace(type="text", text='[{"name":"README.md","type":"file"}]')
+    root = SimpleNamespace(type="text", text='[{"name":"README.md","type":"file","size":15}]')
     file = SimpleNamespace(type="resource", resource=SimpleNamespace(text="private fixture"))
     return SimpleNamespace(call_tool=AsyncMock(side_effect=[
         SimpleNamespace(isError=False, content=[item]) for item in (root, file)

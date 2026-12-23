@@ -6,6 +6,12 @@ The factory turns an owner's GitHub Issue into a tested pull request. A second r
 
 As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `main`. The official server runs locally on the runner with only the job's read-only token. It lists the root and reads `README.md` at the run commit. A pass means the returned text matched the checkout. The checkout is only a comparison, never a substitute for an MCP read. No agent or Azure login is needed for this check.
 
+## Ask the deployed Developer
+
+After the Developer release, the owner can run **Actions > Ask the Developer > Run workflow** on `main`. Try “How does the factory create GitHub Issues from approved specifications?” Give only the question, without private information. Read the answer and commit-specific links in the run summary. Compare the cited paths with the `get_file_contents` entries in the job log.
+
+The Developer chooses paths through a read-only host, starting with an empty context. The host calls GitHub MCP at the run commit, never reads checkout files as evidence, and checks citation ranges against the files supplied. These checks verify the sources, not the interpretation. Only regular files listed at 64 KiB or less are available. The budget is 12 reads and 80,000 characters per prompt. Missing evidence produces no claims. A failed connection stops the run. This mode does not change the product build or grant the agent write access.
+
 ## Configure Azure locally
 
 For a new deployment, copy [the example](infra/main.example.bicepparam) to `infra/main.local.bicepparam`. For an existing deployment, preserve the original parameters under that local name before updating the checkout. Only the example is tracked. Back up the local settings privately.
