@@ -6,7 +6,9 @@ Let the factory reviewer verify the linked task Issue so maintainers can merge v
 
 ## Scope
 
-The trusted approval job needs to read the linked Issue's identity and state. The pilot stopped at the Issue lookup before reaching the Approver. Give that job read access to Issues while retaining existing PR comment and status permissions.
+The `review` job of `.github/workflows/approve.yml` must read the linked Issue's numeric ID, creator and state. The pilot stopped at the Issue lookup before reaching the Approver. Add only `issues: read` to this job's existing token permissions. Keep `contents: read`, `pull-requests: write`, `statuses: write` and `id-token: write` for the existing review operations. The separate merge job keeps its current permissions.
+
+An eligible task has a matching repository task record, numeric Issue ID and workflow bot creator, an open Issue in the same repository and an active spec revision. All normal evidence checks still apply. The reviewer loads requirements from the pinned spec, never from the Issue body.
 
 ## Non-goals
 
@@ -15,7 +17,7 @@ No new credentials, changes to merge authority, exceptions to task checks or cha
 ## Acceptance criteria
 
 - AC-01: The trusted review job has read access to Issues but not Issue write permission. The existing merge job retains its separate permissions.
-- AC-02: An open verified task reaches the Approver with its original criteria. A closed or mismatched task still stops before approval.
+- AC-02: With all evidence supplied for the open trace revision task, the Approver receives AC-01 through AC-03 and returns a review decision. For a closed Issue, a different stored ID, a different creator or an unavailable Issue API, the review must not approve or merge the PR. Retrying a lookup must not change the Issue.
 
 ## Verification
 
