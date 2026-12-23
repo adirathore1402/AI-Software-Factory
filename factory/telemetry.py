@@ -18,23 +18,36 @@ AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver", "Spe
 LUNA_RATES = {"short": (100, 10, 500), "long": (200, 20, 750)}
 
 
-def estimate_usd(attributes):
-    """Compare both context tiers rather than infer the billed tier from token counts."""
-    if attributes.get("factory.rate_card") != "gpt-6-luna":
-        return None
-    inputs, outputs, hits, writes = (
+def cost_fields(attributes):
+    """Report both estimates or the first reason pricing is unavailable."""
+    def unavailable(reason):
+        return {"estimated_usd": None, "cost_reason": reason}
+
+    card = attributes.get("factory.rate_card")
+    if card is None:
+        return unavailable("no_response")
+    if card != "gpt-6-luna":
+        return unavailable("unknown_model")
+    inputs, outputs, total, hits, writes = (
         attributes.get(f"gen_ai.usage.{key}")
-        for key in ("input_tokens", "output_tokens", "cache_read.input_tokens", "cache_creation.input_tokens")
+        for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read.input_tokens",
+                    "cache_creation.input_tokens")
     )
-    if not all(type(n) is int and n >= 0 for n in (inputs, outputs, hits, writes)):
-        return None
-    total = attributes.get("gen_ai.usage.total_tokens")
-    if type(total) is not int or total != inputs + outputs or hits > inputs or writes:
-        return None
-    return {
+    if None in (inputs, outputs, total):
+        return unavailable("missing_usage")
+    if hits is None:
+        return unavailable("missing_cache_read")
+    if writes is None:
+        return unavailable("missing_cache_write")
+    if total != inputs + outputs or hits > inputs:
+        return unavailable("inconsistent_usage")
+    if writes:
+        return unavailable("cache_write")
+    estimates = {
         tier: ((inputs - hits) * ordinary + hits * cached + outputs * output) / 1_000_000_000
         for tier, (ordinary, cached, output) in LUNA_RATES.items()
     }
+    return {"estimated_usd": estimates}
 
 
 def trace_line(span):
@@ -50,7 +63,7 @@ def trace_line(span):
     }
     retry = span.attributes.get("factory.retry")
     if span.parent:
-        row["estimated_usd"] = estimate_usd(span.attributes)
+        row.update(cost_fields(span.attributes))
     if type(retry) is int and retry >= 0:
         row["retry"] = retry
     for key in ("input_tokens", "output_tokens"):
@@ -98,8 +111,8 @@ def trace_run():
 
 def record_usage(span, response):
     usage = response.usage
-    if response.model in ("gpt-6-luna", "gpt-6-luna-2026-09-22"):
-        span.set_attribute("factory.rate_card", "gpt-6-luna")
+    supported = response.model in ("gpt-6-luna", "gpt-6-luna-2026-09-22")
+    span.set_attribute("factory.rate_card", "gpt-6-luna" if supported else "unknown")
     for key in ("input_tokens", "output_tokens", "total_tokens"):
         count = getattr(usage, key, None)
         if type(count) is int and count >= 0:
