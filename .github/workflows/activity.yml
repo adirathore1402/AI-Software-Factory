@@ -3,6 +3,9 @@ name: Factory activity
 on:
   workflow_call:
     inputs:
+      before_merge:
+        type: boolean
+        default: false
       pr:
         required: true
         type: number
@@ -37,6 +40,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: read
+      actions: read
     outputs:
       branches: ${{ steps.find.outputs.branches }}
     steps:
@@ -56,12 +61,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: ${{ fromJSON(needs.locate.outputs.branches) }}
+        target: ${{ fromJSON(needs.locate.outputs.branches) }}
     concurrency:
-      group: activity-${{ matrix.branch }}
+      group: activity-${{ matrix.target.branch }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,5 +74,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          ACTIVITY_BRANCH: ${{ matrix.branch }}
+          ACTIVITY_BRANCH: ${{ matrix.target.branch }}
+          TARGET_PR: ${{ matrix.target.number }}
+          BEFORE_MERGE: ${{ inputs.before_merge }}
         run: python3 factory/activity.py

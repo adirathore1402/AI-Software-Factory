@@ -147,10 +147,13 @@ jobs:
     uses: ./.github/workflows/activity.yml
     with:
       pr: ${{ github.event.pull_request.number || inputs.pr }}
+      before_merge: ${{ needs.review.outputs.state == 'success' }}
 
   merge:
-    needs: review
-    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
+    needs: [review, reviewed]
+    if: >-
+      !cancelled() && needs.review.result == 'success' &&
+      needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
     timeout-minutes: 20

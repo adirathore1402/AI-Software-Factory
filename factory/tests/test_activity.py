@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 
 import activity as a
+import product_request as product
 import review_pr
 
 
@@ -50,14 +53,15 @@ def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkey
     job = dict(id=1, app=dict(slug="github-actions"), name="test", status="completed",
                conclusion="success", output="PrivateTrace")
     data["commits/A/check-runs"].append(job)
-    expect("passed", "pending", "/pull/21/checks")
+    expect("passed", "pending", "/runs/1", "/commit/A/checks")
     bot = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")
     data["commits/A/statuses"].append(bot)
+    data["commits/A/statuses"].insert(0, dict(bot, creator=dict(login="other"), state="failure"))
     expect("passed", "approved", "Await merge")
     pr["head"]["sha"] = "B"
     pr["body"] = "Closes #20"
     data["commits/B/check-runs"], data["commits/B/statuses"] = [], []
-    assert expect("Implementation: unknown", "Wait for checks").count("pending") == 2
+    assert expect("Implementation: unknown", "Wait for checks", "/commit/B/checks").count("pending") == 2
     data["commits/B/statuses"].append(bot)
     data["commits/B/check-runs"].append(dict(job, conclusion="failure"))
     expect("failed", "approved", "corrections")
@@ -97,12 +101,42 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
     pr.update(merged=True, merged_by=pr["user"], user=dict(type="Bot"), merge_commit_sha="M")
     data["pulls"].append(pr)
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
-    monkeypatch.setattr(a, "request_record", lambda *_: ({"number": 20}, "original"))
+    original = "a" * 40
+    issue = dict(id=123, number=20, user=dict(id=1), title="Example", body="", state="closed")
+    records = {
+        "issues/20": issue,
+        f"compare/{original}...A": dict(status="ahead", merge_base_commit=dict(sha=original)),
+        f"git/commits/{original}": dict(message="Factory-request: " + product.fingerprint(issue)),
+    }
+    monkeypatch.setattr(product, "api", records.__getitem__)
+    with pytest.raises(KeyError, match="factory-request"):
+        a.refresh(pr["head"]["ref"])
+    records["git/ref/tags/factory-request/issue-20"] = dict(object=dict(type="commit", sha=original))
+    pr.update(body="Closes #30")
+    with pytest.raises(product.Problem, match="Closes #20"):
+        a.refresh(pr["head"]["ref"])
+    assert not data["issues/20/comments"] and not data["issues/21/comments"]
+    pr.update(body="Closes #20")
     a.refresh(pr["head"]["ref"])
     for n in [20, 21]:
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "factory Developer (original proposal); later edits unknown" in text
         assert "Opened by: automation" in text and "by: owner" in text
+
+
+def test_handoff_replay_and_reused_branch(work, monkeypatch):
+    branch, pr, data = work
+    spec = SimpleNamespace(key="SPEC-032-r1", tasks=["T01"])
+    monkeypatch.setattr(a, "approved_spec", {"17": (spec, "old") }.__getitem__)
+    run = dict(path=".github/workflows/spec-issues.yml", display_title="Spec handoff PR 17",
+               head_sha="advanced", head_branch="main", conclusion="success")
+    assert a.branches(None, {"workflow_run": run}) == [(branch, 0)]
+    a.refresh(branch)
+    data["pulls"].extend([pr, dict(pr, number=22)])
+    assert a.branches("21", {}) == [(branch, 21)]
+    a.refresh(branch, 21)
+    assert "#21" in data["issues/21/comments"][0]["body"]
+    assert "Waiting for a PR" in data["issues/20/comments"][0]["body"]
 
 
 def test_activity_never_replaces_review_feedback():

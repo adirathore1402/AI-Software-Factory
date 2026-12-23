@@ -3,13 +3,14 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from github_api import BOT_LOGIN, api, api_list
 from merge_pr import changed_paths, needed_releases, rejected
 from product_request import closing_issues, request_record
-from spec_issues import load_spec, require, tracked
-from specs import FACTORY_REPO, PATH
+from spec_issues import approved_spec, require, tracked
+from specs import FACTORY_REPO
 
 URL = f"https://github.com/{FACTORY_REPO}"
 MARK = "<!-- factory-activity -->"
@@ -18,20 +19,21 @@ TASK = re.compile(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})")
 
 def branches(number, event):
     if number:
-        return [api(f"pulls/{int(number)}")["head"]["ref"]]
+        return [(api(f"pulls/{int(number)}")["head"]["ref"], int(number))]
     run = event["workflow_run"]
     sha = run["head_sha"]
     if run["path"] == ".github/workflows/build.yml":
-        return [run["head_branch"]]
+        return [(run["head_branch"], 0)]
     if run["head_branch"] != "main":
         return []
     if run["path"] == ".github/workflows/spec-issues.yml":
         if run["conclusion"] != "success":
             return []
-        return [f"task/{key}/{task}" for file in api("commits/" + sha)["files"]
-                if PATH.fullmatch(file["filename"])
-                for key in [Path(file["filename"]).stem] for task in load_spec(key, sha).tasks]
-    return [pr["head"]["ref"] for pr in api_list(f"commits/{sha}/pulls")
+        match = re.fullmatch(r"Spec handoff PR ([0-9]+)", run["display_title"])
+        require(match, "Missing handoff identity")
+        spec, _ = approved_spec(match[1])
+        return [(f"task/{spec.key}/{task}", 0) for task in spec.tasks]
+    return [(pr["head"]["ref"], pr["number"]) for pr in api_list(f"commits/{sha}/pulls")
             if pr["merge_commit_sha"] == sha]
 
 
@@ -51,11 +53,14 @@ def checks(sha):
     if job and job["status"] == "completed":
         tests = "passed" if job["conclusion"] == "success" else "failed"
     statuses = api_list(f"commits/{sha}/statuses?per_page=100")
-    bot = next((s for s in statuses if s["context"] == "Approval bot"), None)
+    trusted = [s for s in statuses if s["context"] == "Approval bot"
+               and (s["creator"] or {}).get("login") == BOT_LOGIN]
+    bot = next(iter(trusted), None)
     review = "pending"
     if rejected(statuses):
         review = "changes requested"
-    elif bot and (bot["creator"] or {}).get("login") == BOT_LOGIN:
+        bot = next(s for s in trusted if s["state"] == "failure")
+    elif bot:
         review = {"success": "approved", "error": "error"}.get(bot["state"], "pending")
     if tests == "failed" or review == "changes requested":
         action = "Make corrections on a new commit."
@@ -65,7 +70,11 @@ def checks(sha):
         action = "Wait for checks."
     else:
         action = "Await merge checks and thread resolution."
-    return tests, review, action
+    fallback = f"{URL}/commit/{sha}/checks"
+    build = f"{URL}/runs/{job['id']}" if job else fallback
+    link = bot and bot.get("target_url")
+    approval = link if link and re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link) else fallback
+    return tests, review, action, build, approval
 
 
 def release(name, sha):
@@ -82,12 +91,12 @@ def release(name, sha):
 
 def progress(pr, writer):
     n, sha = pr["number"], pr["head"]["sha"]
-    tests, review, action = checks(sha)
+    tests, review, action, build, approval = checks(sha)
     lines = [f"PR [#{n}]({URL}/pull/{n}) at `{sha[:8]}`",
              f"- Opened by: {role(pr['user'])}",
              f"- Implementation: {writer}",
-             f"- [Build: factory tests, sealed product tests, Bicep]({URL}/pull/{n}/checks): {tests}",
-             f"- [Approval bot / Approver gate]({URL}/commit/{sha}/checks): {review}"]
+             f"- [Build: factory tests, sealed product tests, Bicep]({build}): {tests}",
+             f"- [Approval bot / Approver gate]({approval}): {review}"]
     if pr["merged"]:
         merge = pr["merge_commit_sha"]
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
@@ -103,7 +112,7 @@ def progress(pr, writer):
             action = "Wait for release evidence for this merge."
     elif pr["state"] == "closed":
         action = "Closed without merge."
-    return "\n".join([*lines, "", "**Next:** " + action])
+    return "\n".join([*lines, "", "**Next:** " + action]), tests == "pending" and review == "approved"
 
 
 def publish(number, body):
@@ -116,14 +125,15 @@ def publish(number, body):
         api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + body)
 
 
-def refresh(branch):
+def refresh(branch, requested=0):
     owner = FACTORY_REPO.split("/")[0]
     pulls = api_list(f"pulls?state=all&head={owner}:{branch}&base=main&per_page=100")
     latest = max((p["number"] for p in pulls if p["head"]["ref"] == branch
                   and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO), default=None)
-    pr = api(f"pulls/{latest}") if latest else None
+    target = requested or latest
+    pr = api(f"pulls/{target}") if target else None
     if pr:
-        require(pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
+        require(pr["number"] == target and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
                 and pr["head"]["repo"]["full_name"] == FACTORY_REPO, "PR changed")
         body = pr["body"] or ""
     task = TASK.fullmatch(branch)
@@ -144,11 +154,13 @@ def refresh(branch):
         writer = "factory Developer (original proposal)"
         if original != pr["head"]["sha"]:
             writer += "; later edits unknown"
-    result = progress(pr, writer) if pr else "**Next:** Waiting for a PR."
+    result, pending = progress(pr, writer) if pr else ("**Next:** Waiting for a PR.", False)
     report = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n{result}"
-    publish(number, report)
+    if target == latest:
+        publish(number, report)
     if pr:
         publish(pr["number"], report)
+    return bool(pr and pr["state"] == "open" and pending)
 
 
 def main():
@@ -156,10 +168,16 @@ def main():
             "Report only from main")
     if branch := os.getenv("ACTIVITY_BRANCH"):
         require(supported(branch), "Invalid activity branch")
-        refresh(branch)
+        requested = int(os.environ["TARGET_PR"])
+        pending = refresh(branch, requested)
+        if os.getenv("BEFORE_MERGE") == "true":
+            deadline = time.monotonic() + 600
+            while pending and time.monotonic() < deadline:
+                time.sleep(15)
+                pending = refresh(branch, requested)
     else:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        targets = [b for b in branches(os.getenv("PR_NUMBER"), event) if supported(b)]
+        targets = [dict(branch=b, number=n) for b, n in branches(os.getenv("PR_NUMBER"), event) if supported(b)]
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("branches=" + json.dumps(targets), file=output)
 

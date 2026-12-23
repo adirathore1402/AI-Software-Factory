@@ -1,4 +1,5 @@
 name: Spec Issues
+run-name: Spec handoff PR ${{ inputs.pr }}
 
 on:
   workflow_dispatch:
