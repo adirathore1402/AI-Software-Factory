@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import pytest
 from azure.core.exceptions import AzureError
 
+import github_api
 import review_pr
 from checks import Problem
 from orchestrator import Stopped
@@ -144,11 +145,45 @@ def run_main(monkeypatch, tmp_path):
 
     run.comments = []
     run.body = ""
+    run.pages = [[]]
+
+    def history(path, *options):
+        assert options == ("--paginate", "--slurp")
+        run.path = path
+        return run.pages
+
+    monkeypatch.setattr(github_api, "api", history)
     monkeypatch.setenv("GH_REPO", "owner/project")
     monkeypatch.setattr(review_pr, "output_of", output_of)
-    for name, value in {"SHA": "abcdef1234", "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
+    for name, value in {"SHA": "a" * 40, "PR_NUMBER": "7", "COMMENT_FILE": comment, "GITHUB_OUTPUT": output}.items():
         monkeypatch.setenv(name, str(value))
     return run
+
+
+def test_edited_description_does_not_reopen_rejected_head(run_main):
+    bot = {"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}}
+    run_main.body = "Edited after review"
+    run_main.pages = [[{**bot, "state": "pending"}], [{**bot, "state": "failure"}]]
+    comment, state = run_main(never_asked)
+    assert run_main.path == f"commits/{'a' * 40}/statuses?per_page=100"
+    assert state == "state=failure\n" and "new commit" in comment
+
+
+def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):
+    monkeypatch.setenv("SHA", "b" * 40)
+    run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "error"}]]
+    _, state = run_main(answer("DECISION: APPROVE"))
+    assert run_main.path == f"commits/{'b' * 40}/statuses?per_page=100"
+    assert state == "state=success\n"
+
+
+def test_failed_history_read_cannot_approve(run_main, monkeypatch):
+    def unavailable(*args):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(github_api, "api", unavailable)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_main(never_asked)
 
 
 def test_null_task_description_reports_missing_link(run_main, monkeypatch):

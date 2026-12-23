@@ -60,6 +60,10 @@ In the factory repository add one new file, `specs/SPEC-001-r1.md`, in a spec-on
 
 The trusted approval workflow reads the proposed Git blob, not executable PR code. The Spec Validator must pass before the Approver can approve the same head. An invalid or ambiguous response blocks the approval. This check does not change the owner-only product Issue flow.
 
+### After a rejected review
+
+An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
+
 ### How task Issues are created
 
 An automated spec merge dispatches **Spec Issues** on `main`. To replay a missed handoff, run `gh workflow run spec-issues.yml --ref main -f pr=64` with the merged spec PR number. The workflow checks the automatic merge, approval run, reviewed blob and current revision. It does not run proposed code or use Azure credentials. The Issues track work; they do not give the product agent permission to edit the factory.
