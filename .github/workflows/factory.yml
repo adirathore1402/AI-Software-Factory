@@ -123,19 +123,42 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
           python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json"
+
+  opened:
+    needs: open-pr
+    if: github.repository == 'adirathore1402/AI-Software-Factory'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
-          if [ "$GH_REPO" = 'adirathore1402/AI-Software-Factory' ]; then
-            PR_NUMBER="$number" python "$FACTORY/merge_pr.py" --report-only \
-              || echo "::warning::Could not publish initial activity"
-          fi
+          gh workflow run activity.yml --ref main -f pr="$number"
+
+  checks:
+    needs: open-pr
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      pull-requests: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
+          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
           gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$number"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
 
   stopped:
-    needs: [start, build, open-pr]
-    if: always() && needs.start.result != 'skipped' && needs.open-pr.result != 'success'
+    needs: [start, build, open-pr, checks]
+    if: always() && needs.start.result != 'skipped' && needs.checks.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

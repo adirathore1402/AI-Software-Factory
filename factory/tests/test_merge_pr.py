@@ -136,20 +136,6 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     assert "sha=new" in command
 
 
-def test_activity_after_wait_before_merge_rechecks_approval(github, monkeypatch):
-    monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    github.head["ref"] = "task/SPEC-032-r1/T01"
-    monkeypatch.setattr(merge_pr, "task_context", lambda *_: "verified")
-    github.statuses = [[], [status()], [status("failure")]]
-    reports = []
-    monkeypatch.setattr(merge_pr, "report_activity",
-                        lambda n: reports.append((len(github.statuses), len(github.merges), str(n))))
-    with pytest.raises(SystemExit, match="rejected"):
-        merge_pr.main()
-    assert reports == [(1, 0, "7")] and not github.merges
-
-
 @pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
 def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
     head = "a" * 40

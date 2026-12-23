@@ -163,22 +163,11 @@ def clean_up_branch(pr):
     print("Deleted the merged source branch")
 
 
-def report_activity(number):
-    try:
-        subprocess.run(["gh", "workflow", "run", "activity.yml", "--ref", "main", "-f", f"pr={number}"],
-                       check=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        print("::warning::Activity dispatch failed or timed out")
-
-
 def main():
     number = int(os.environ["PR_NUMBER"])
-    if "--report-only" in sys.argv:
-        return report_activity(number)
     only_check = "--check" in sys.argv
     on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
-    reported = None
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
@@ -209,13 +198,6 @@ def main():
         if only_check:
             return
         if action == "merge":
-            if (on_github and os.environ["GH_REPO"] == FACTORY_REPO and reported != sha
-                    and pr["head"]["ref"].startswith(("task/", "agent/issue-"))):
-                reported = sha
-                start = time.monotonic()
-                report_activity(number)
-                deadline += time.monotonic() - start
-                continue  # Recheck all gates after publication.
             break
         if action == "stop" or time.monotonic() > deadline:
             raise SystemExit(f"::error::Not merged. {reason}")
@@ -232,7 +214,7 @@ def main():
     print(f"Merged #{number}")
     try:
         if on_github:
-            if reported and os.environ["GH_REPO"] == FACTORY_REPO:
+            if os.environ["GH_REPO"] == FACTORY_REPO and pr["head"]["ref"].startswith(("task/", "agent/issue-")):
                 try:
                     policy = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
                     api("git/refs", "-f", f"ref=refs/tags/factory-policy/{result['sha']}", "-f", f"sha={policy}")

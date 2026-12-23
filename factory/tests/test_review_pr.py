@@ -407,6 +407,29 @@ def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, gi
     assert ("Handle zero" in asked[0]) == given
 
 
+def test_long_review_history_is_filtered_before_the_output_limit(run_main, monkeypatch):
+    history = [dict(viewerDidAuthor=True, body=review_pr.as_comment(False, "x" * 50000, "abc"))] * 5
+    history.append(dict(viewerDidAuthor=True, body=review_pr.as_comment(False, "Latest finding", "abc")))
+    history.append(dict(viewerDidAuthor=True, body="<!-- factory-activity -->"))
+    output = review_pr.output_of
+
+    def limited(*command):
+        if command[0] == "gh":
+            run_main.comments = history
+            if "--jq" in command:
+                query = command[command.index("--jq") + 1]
+                if "viewerDidAuthor" in query and "Approval bot:" in query and "[-1:]" in query:
+                    run_main.comments = history[-2:-1]
+        text = output(*command)
+        assert len(text) < review_pr.MAX_SIZE
+        return text
+
+    monkeypatch.setattr(review_pr, "output_of", limited)
+    asked = []
+    run_main(lambda agent, message: asked.append(message) or "DECISION: APPROVE")
+    assert "Latest finding" in asked[0] and "x" * 100 not in asked[0]
+
+
 @pytest.mark.parametrize("reply, heading, result", [
     ("DECISION: APPROVE\nPROBLEMS: none", "approved", "state=success\n"),
     ("DECISION: CHANGES\nPROBLEMS: 1. Fix it", "changes needed", "state=failure\n"),

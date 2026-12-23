@@ -118,13 +118,13 @@ def historical_releases(merge, paths, automated=False):
         prefix = f"tags/factory-policy/{merge}"
         refs = api(f"git/matching-refs/{prefix}")
         policy = next((ref["object"]["sha"] for ref in refs if ref["ref"] == f"refs/{prefix}"), None)
-        if not policy and "factory.toml" in paths:
+        if not policy:
             yield None
             return
         merge = policy or merge
     blob = api(f"contents/factory.toml?ref={merge}")
     require(blob["encoding"] == "base64", "Missing release configuration")
-    rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
+    rules = tomllib.loads(base64.b64decode(blob["content"]).decode()).get("releases", {})
     for name, patterns in rules.items():
         require(re.fullmatch(r"[\w.-]+\.ya?ml", name), "Unexpected release name")
         if any(path.startswith(p) if p.endswith("/") else path == p for p in patterns for path in paths):
@@ -141,6 +141,15 @@ def progress(pr, writer):
              f"- [Approval bot / Approver gate]({approval}): {review}"]
     if pr["merged"]:
         merge = pr["merge_commit_sha"]
+        if pr.get("merged_at"):
+            before = pr["merged_at"]
+            evidence = api_list(f"commits/{sha}/statuses?per_page=100")
+            approved = [s for s in evidence if s["context"] == "Approval bot" and s["state"] == "success"
+                        and (s["creator"] or {}).get("login") == BOT_LOGIN and s["created_at"] <= before]
+            jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
+            prior = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
+            if approved and prior and prior["conclusion"] == "success":
+                lines.append(f"- Before merge: [Build passed]({prior['details_url']}); Approval bot approved.")
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
         automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
@@ -197,6 +206,10 @@ def refresh(branch, requested=0):
     linked = [p for p in pulls if p["head"]["ref"] == branch
               and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO
               and closing_issues(p["body"] or "") == [str(number)]]
+    if not task:
+        for item in pulls:
+            if item["head"]["ref"] == branch and (item["head"]["repo"] or {}).get("full_name") == FACTORY_REPO:
+                request_record(branch, f"Closes #{number}", item["head"]["sha"])
     for old in pulls:
         if (old not in linked and old["head"]["ref"] == branch
                 and (old["head"]["repo"] or {}).get("full_name") == FACTORY_REPO):

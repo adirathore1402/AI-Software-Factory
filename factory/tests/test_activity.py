@@ -176,14 +176,44 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
     assert "Closed without merge" in data["issues/22/comments"][0]["body"]
 
 
-def test_premerge_never_waits_for_activity_run(monkeypatch, capsys):
-    import merge_pr
-    def dispatch(cmd, **kwargs):
-        assert cmd == ["gh", "workflow", "run", "activity.yml", "--ref", "main", "-f", "pr=21"]
-        raise merge_pr.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-    monkeypatch.setattr(merge_pr.subprocess, "run", dispatch)
-    merge_pr.report_activity(21)
-    assert "warning" in capsys.readouterr().out
+def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, monkeypatch):
+    branch, pr, data = work
+    pr.update(merged=True, merged_by=dict(type="Bot", login=a.BOT_LOGIN), merge_commit_sha="M",
+              merged_at="2026-01-02T00:00:00Z", state="closed")
+    data["pulls"].append(pr)
+    data["commits/A/pulls"] = [pr]
+    data["commits/A/statuses"].append(dict(context="Approval bot", state="success",
+                                           creator=dict(login=a.BOT_LOGIN), created_at="2026-01-01T00:00:00Z"))
+    data["commits/A/check-runs"].append(dict(id=1, app=dict(slug="github-actions"), name="test",
+        details_url=a.URL + "/actions/runs/1/job/1", head_sha="A", status="completed",
+        conclusion="success", completed_at="2026-01-01T00:10:00Z"))
+    run = dict(head_sha="A", head_branch=branch, path=".github/workflows/build.yml")
+    data["actions/runs/1"] = run
+    data["actions/workflows/release.yml/runs"] = [dict(head_sha="M", head_branch="main", event="push",
+        id=3, status="completed", conclusion="failure")]
+    data["actions/workflows/release-agents.yml/runs"] = []
+    read = a.api
+    monkeypatch.setattr(a, "api", lambda path, *args: [] if path.startswith("git/") else read(path, *args))
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
+    for target in a.branches(None, {"workflow_run": run}):
+        a.refresh(*target)
+    for n in (20, 21):
+        text = data[f"issues/{n}/comments"][0]["body"]
+        assert "Before merge: [Build passed]" in text and "Approval bot approved" in text
+        assert "Release failed" in text and "/runs/3" in text and "requirements unknown" in text
+
+
+def test_missing_product_binding_leaves_existing_comment_untouched(work, monkeypatch):
+    _, pr, data = work
+    branch = pr["head"]["ref"] = "agent/issue-20"
+    pr["body"] = "Closes #30"
+    data["pulls"].append(pr)
+    data["issues/20/comments"].append(dict(user=dict(login=a.BOT_LOGIN), body=a.MARK + "\nExisting"))
+    monkeypatch.setattr(product, "api", {}.__getitem__)
+    with pytest.raises(KeyError, match="factory-request"):
+        a.refresh(branch, 21)
+    assert data["issues/20/comments"][0]["body"] == a.MARK + "\nExisting"
+    assert not data["issues/21/comments"]
 
 
 def test_release_rules_pinned_to_merge(monkeypatch):
