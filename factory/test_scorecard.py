@@ -1,0 +1,104 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def result(**changes):
+    return dict({
+        "completed": True, "held_out": True, "regression": True,
+        "tokens": 100, "retries": 0, "duration_ms": 20,
+        "short_nusd": 1_000_000, "long_nusd": 2_000_000,
+    }, **changes)
+
+
+def task(name, single, team):
+    return {"id": name, "revision": "a" * 40, "budget": 100, "single": single, "team": team}
+
+
+def run(data):
+    return subprocess.run(
+        [sys.executable, "-B", str(Path(__file__).with_name("scorecard.py"))],
+        input=data, capture_output=True, timeout=10,
+    )
+
+
+def report(*tasks):
+    data = json.dumps({"source": "fixture", "tasks": tasks}).encode()
+    command = run(data)
+    assert command.returncode == 0 and not command.stderr
+    assert b"private" not in command.stdout and b"a" * 40 not in command.stdout
+    return json.loads(command.stdout)
+
+
+def test_pairing_counts_delivery_separately_from_success_and_charges_failures():
+    a = task("private-A", result(), result(tokens=101))
+    b = task("private-B", result(regression=False, retries=2, duration_ms=31, short_nusd=2_000_000),
+             result(held_out=False))
+    scores = report(a, b)
+    assert scores == report(b, a)
+    assert scores["source"] == "fixture" and scores["task_count"] == 2
+    assert scores["single"] == {
+        "completed": 2, "succeeded": 1, "over_budget": 0, "completion_rate": 1, "success_rate": 0.5,
+        "total_tokens": 200, "total_retries": 2, "mean_duration_ms": 25.5,
+        "short_usd_per_success": 0.003, "long_usd_per_success": 0.004,
+    }
+    assert scores["team"]["completed"] == 2 and scores["team"]["over_budget"] == 1
+    assert scores["team"]["succeeded"] == 0
+    assert scores["team"]["short_usd_per_success"] is scores["team"]["long_usd_per_success"] is None
+
+
+def test_unknown_price_on_undelivered_work_affects_only_its_strategy():
+    failed = result(completed=False, held_out=False, regression=False, short_nusd=None, long_nusd=None)
+    free = result(short_nusd=0, long_nusd=0)
+    scores = report(task("A", failed, free), task("a", result(), free))
+    assert scores["single"]["completion_rate"] == scores["single"]["success_rate"] == 0.5
+    assert scores["single"]["total_tokens"] == 200
+    assert scores["single"]["short_usd_per_success"] is scores["single"]["long_usd_per_success"] is None
+    assert scores["team"]["short_usd_per_success"] == scores["team"]["long_usd_per_success"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "private label"}, {"revision": "A" * 40}, {"budget": 0}, {"budget": True},
+    {"team": None}, {"team": {}}, {"extra": "private"},
+    {"team": result(completed=False)}, {"team": result(tokens=False)}, {"team": result(retries=-1)},
+    {"single": result(held_out=1)}, {"team": result(duration_ms=1.5)}, {"single": result(tokens=10**15 + 1)},
+])
+def test_invalid_task_rejects_whole_batch(change):
+    tasks = [task("private", result(), result()), task("other", result(), result()) | change]
+    assert_invalid(json.dumps({"source": "fixture", "tasks": tasks}).encode())
+
+
+@pytest.mark.parametrize("missing", ["short_nusd", "long_nusd"])
+def test_partial_price_preserves_success_but_absent_price_key_is_invalid(missing):
+    attempt = result()
+    attempt[missing] = None
+    scores = report(task("private", attempt, result()))
+    assert scores["single"]["succeeded"] == 1
+    assert scores["single"]["mean_duration_ms"] == 20
+    assert scores["single"]["short_usd_per_success"] is scores["single"]["long_usd_per_success"] is None
+    assert scores["team"]["short_usd_per_success"] == 0.001
+    assert scores["team"]["long_usd_per_success"] == 0.002
+    del attempt[missing]
+    batch = {"source": "fixture", "tasks": [task("private", attempt, result())]}
+    assert_invalid(json.dumps(batch).encode())
+
+
+def assert_invalid(data):
+    command = run(data)
+    assert command.returncode != 0 and not command.stdout
+    assert command.stderr.splitlines() == [b"Invalid evaluation batch"]
+
+
+def test_invalid_documents_never_echo_input():
+    item = task("private", result(), result())
+    batch = json.dumps({"source": "fixture", "tasks": [item]}).encode()
+    for data in (
+        b"\xffprivate", b"{private", b"\xef\xbb\xbf" + batch, b'{"source":"fixture","tasks":[]}',
+        batch.replace(b'"tokens":', b'"tokens":1,"tokens":', 1),
+        batch.replace(b'"fixture"', b'"private"'), batch.replace(b'"tokens": 100', b'"tokens": 1e2'),
+        json.dumps({"source": "fixture", "tasks": [item, item]}).encode(),
+    ):
+        assert_invalid(data)
