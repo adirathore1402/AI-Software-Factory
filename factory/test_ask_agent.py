@@ -232,6 +232,13 @@ def test_ordinary_text_cannot_simulate_a_function_call(reader):
 def test_answer_must_cite_each_requested_record(monkeypatch):
     record = AsyncMock(return_value="open")
     monkeypatch.setattr(questions.github_mcp, "record", record)
-    ask = responses({"read": "pr:1"}, {"steps": [{"text": "Open.", "path": "pr:1", "start": 1, "end": 1}]})
+    pr = {"text": "Open.", "path": "pr:1", "start": 1, "end": 1}
+    incomplete = {"steps": [pr]}
+    ask = responses({"read": "pr:1"}, incomplete, incomplete)
     with pytest.raises(Problem, match="Missing selected record"):
         asyncio.run(questions.answer("Status?", ask, None, agent="Reviewer", records=["pr:1", "checks:1"]))
+    checks = {"text": "Pending.", "path": "checks:1", "start": 1, "end": 1}
+    record.side_effect = ["open", "pending"]
+    ask = responses({"read": "pr:1"}, incomplete, {"read": "checks:1"}, {"steps": [pr, checks]})
+    result = asyncio.run(questions.answer("Status?", ask, None, agent="Reviewer", records=["pr:1", "checks:1"]))
+    assert "[Live pr:1]" in result and "[Live checks:1]" in result

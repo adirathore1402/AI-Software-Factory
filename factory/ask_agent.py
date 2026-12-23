@@ -148,19 +148,20 @@ async def answer(question, ask, session, *, agent, records=()):
                 raise Problem("Expected a supported answer")
             try:
                 result = render(reply["steps"], investigation.lines)
+                if not set(records) <= {step["path"] for step in reply["steps"]}:
+                    raise Problem("Missing selected record citations")
             except Problem:
                 if corrected or not investigation.lines or not remaining:
                     raise
                 corrected = True
                 print("Answer validation failed; requesting one corrected answer.")
                 history.append({"role": "user", "content": (
-                    "Return the final steps again using only numbered evidence already read. "
+                    "Read any outstanding selected records and cite each one. "
+                    "Return the final steps again using only numbered evidence actually read. "
                     "Use exact keys and valid line ranges. Plain text only, up to 400 characters per step. "
                     "No Markdown, backticks, links, code, brackets, private values or special formatting."
                 )})
                 continue
-            if not set(records) <= {step["path"] for step in reply["steps"]}:
-                raise Problem("Missing selected record citations")
             return result
         for call in calls:
             if not remaining:
