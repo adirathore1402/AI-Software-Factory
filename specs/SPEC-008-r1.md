@@ -1,0 +1,31 @@
+# SPEC-008-r1
+
+## Product ask
+
+Let the maintainer compare a single coding agent with the factory team on the same calculator task, including failures, time, tokens and price estimates.
+
+## Scope
+
+The separate implementation task adds one command, `python factory/pilot.py`, for a trusted checkout with existing Foundry access and a sealed test image. Each invocation evaluates exactly the clamp request from SPEC-007-r1. It reads the starting product files once, uses the current Git HEAD as revision and never saves proposals. Use a fresh agent session per strategy. No task arguments or user prompts.
+
+Single goes first. It uses the existing request guard, one Developer call with the starting files and request, the existing file parser, secret and safe-source checks, the change guard and a sealed candidate test run. No generated plan, reviewer or Developer retries. Team goes second and uses the existing guarded build path unchanged, including planning, candidate tests, review and bounded correction. Both must change a production source file and pass their own gates to count as completed. Grade each completed proposal independently with the SPEC-007-r1 grader. Never feed the independent grading results or held-out test file into either generation path.
+
+Each strategy has 50000 tokens and eight agent calls. These are stopping thresholds, not a promise about billing. Before each logical model call stop that attempt as incomplete if either threshold has already been reached. Count every returned input and output token, including guards and the entire final response even if it takes the attempt over budget. A final delivery needing no further calls still counts as completed; the scorecard excludes over-budget work from success. Count one retry for each call with positive retry index. Measure whole elapsed milliseconds from strategy start to the end of grading or refusal.
+
+## Non-goals
+
+No workflow changes, repository writes, new cloud resources, automatic reruns, claims of statistical significance or price guesses.
+
+## Acceptance criteria
+
+- AC-01: Run single then team on identical inputs with the generation rules above. Never execute proposed code without the sealed test image. Test-only changes and failed gates count as incomplete. Only completed work is independently graded. A failed independent check does not undo completion.
+- AC-02: Enforce the call and token thresholds separately per strategy. A guard refusal with recorded usage, blocked next call or exhausted generation retries counts as incomplete with both grading flags false. Count all measured usage and retries, including those from incomplete attempts. Sum short and long estimates separately in billionths of a dollar. If any call in a strategy lacks a price, both prices for that strategy are null.
+- AC-03: Emit one JSON object containing `batch` (SPEC-006-r2, source `measured`, one task `clamp` with the HEAD revision and budget 50000) and `scorecard` (the corresponding aggregate report). On missing image, missing input or output count, transport failure or grader startup error exit nonzero with `Evaluation unavailable` and no report. Do not print prompts, replies, candidate code, test output, model names, raw exceptions or additional trace lines.
+
+## Verification
+
+In the runner implementation PR simulate both agents and sealed tests. Compare their starting inputs, ensure the original files remain unchanged, and exercise independent failure, refusal, exactly 50000 tokens, eight calls and a final over-budget delivery. Confirm unknown prices stay unknown. Simulate missing counts and infrastructure errors and check both output streams. Validate a successful pair with the existing offline scorecard. Live execution is a separate workflow task.
+
+## Tasks
+
+- T01: AC-01, AC-02, AC-03
