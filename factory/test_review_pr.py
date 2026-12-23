@@ -244,7 +244,17 @@ def test_product_infrastructure_failure_has_no_repair_output(run_main, product, 
     assert not (tmp_path / "output").exists()
 
 
-def test_previously_rejected_product_head_cannot_request_another_repair(run_main, product):
+def test_previously_rejected_product_head_cannot_request_another_repair(run_main, product, tmp_path):
+    def first_review(agent, message):
+        assert agent == "Approver" and message.startswith("REVIEW MODE: VERIFIED PRODUCT\n")
+        assert product["issues/7"]["body"] in message
+        return "DECISION: CHANGES\nREPAIR: TESTS"
+
+    _, first_output = run_main(first_review)
+    assert first_output == "state=failure\nrepair=tests\n"
+
+    # A rerun has a fresh step output file but the same head and its rejection history.
+    (tmp_path / "output").unlink()
     bot = {"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}}
     run_main.pages = [[{**bot, "state": "pending"}], [{**bot, "state": "failure"}]]
     comment, output = run_main(never_asked)
