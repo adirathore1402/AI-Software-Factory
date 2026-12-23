@@ -53,3 +53,9 @@ with:
 The PR installing approval cannot review itself. Run the pinned factory Approver from a separate trusted workflow against the exact setup commit and trusted base. Never run the PR's code in that reviewer. Wait for the actual `Approval bot` status and `test` check. Workflow changes require a local handoff: from a trusted factory checkout, set `GH_REPO` to the project, `PROJECT_DIR` to its trusted default-branch checkout and `PR_NUMBER` to the PR number. Run `python factory/merge_pr.py --check`, then `python factory/merge_pr.py` only when ready. It rechecks approval, tests, outstanding reviews and unresolved threads.
 
 Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, inspect the linked run. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
+
+## Read agent traces
+
+In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.
+
+The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text; other workflow output, such as test logs, is separate.
