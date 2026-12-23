@@ -2,13 +2,13 @@
 
 ## Product ask
 
-Let the factory reviewer verify the linked task Issue so maintainers can merge valid changes without giving the review job permission to edit Issues.
+When a factory task PR opens, let the maintainer see whether its linked GitHub Issue is eligible for review instead of losing the review to a missing read permission.
 
 ## Scope
 
 The `review` job of `.github/workflows/approve.yml` must read the linked Issue's numeric ID, creator and state. The pilot stopped at the Issue lookup before reaching the Approver. Add only `issues: read` to this job's existing token permissions. Keep `contents: read`, `pull-requests: write`, `statuses: write` and `id-token: write` for the existing review operations. The separate merge job keeps its current permissions.
 
-An eligible task has a matching repository task record, numeric Issue ID and workflow bot creator, an open Issue in the same repository and an active spec revision. All normal evidence checks still apply. The reviewer loads requirements from the pinned spec, never from the Issue body.
+This is one workflow permission correction. No change to how a decision is made. For example, branch `task/SPEC-002-r1/T01` is linked to Issue #70. The existing gate compares the Issue ID with its recorded ID, requires the workflow bot as creator, verifies the spec revision is active and checks that the Issue is open. The PR must close that Issue and include evidence for each criterion of that task. Issue text is not a source of requirements.
 
 ## Non-goals
 
@@ -16,12 +16,12 @@ No new credentials, changes to merge authority, exceptions to task checks or cha
 
 ## Acceptance criteria
 
-- AC-01: The trusted review job has read access to Issues but not Issue write permission. The existing merge job retains its separate permissions.
-- AC-02: With all evidence supplied for the open trace revision task, the Approver receives AC-01 through AC-03 and returns a review decision. For a closed Issue, a different stored ID, a different creator or an unavailable Issue API, the review must not approve or merge the PR. Retrying a lookup must not change the Issue.
+- AC-01: In the approval workflow the only difference in job permissions is `issues: read` added to `review`. No other job or workflow changes permissions.
+- AC-02: Given the matching open Issue #70 and complete evidence for SPEC-002-r1 task T01, the review can read that Issue, retrieve the three assigned criteria from the approved file and call the Approver. Either a positive decision or a request for changes counts as a completed review. A closed Issue instead produces a failed approval check; no Approver call or merge occurs.
 
 ## Verification
 
-Compare the effective job permissions before and after the change. Check the task lookup against an open and a closed task. Repeat the previously blocked pilot after merging and verify a real review decision.
+For AC-01 compare the two parsed workflow permission maps. For AC-02 run the existing task check with the open task and a closed task. After the fix reaches main, repeat the review on PR #71 and confirm that the workflow logs a completed Approver call instead of stopping at the Issue lookup.
 
 ## Tasks
 
