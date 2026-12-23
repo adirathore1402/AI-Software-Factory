@@ -94,13 +94,41 @@ def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
     result = clarify.proposal(current, answered, planner)
     assert "Not available" in planner.call_args.args[1] and GOAL in planner.call_args.args[1]
     monkeypatch.setattr(clarify.subprocess, "run", lambda *_a, **_kw: pytest.fail("Unexpected write"))
-    with pytest.raises(SystemExit, match="omitted"):
-        clarify.publish(current, answered, {**result, "tests": ["Missing: Unknown."]})
     with pytest.raises(SystemExit, match="Repeated"):
         clarify.publish(current, clarify.conversation(current, event), {"questions": QUESTIONS[1:]})
     assert draft.comments[0]["body"] == current["body"]
     final = specs.parse(PATH, clarify.completed(current, answered, result))
-    assert final.ask == GOAL and final.tests == ("A report has a missing price.", "Missing: Not available.", "Zero: 0.")
+    assert final.ask == GOAL and final.tests == (
+        "A report has a missing price.",
+        "Owner decision: What should users see for a missing price? Answer: Not available",
+        "Missing: Not available.", "Zero: 0.",
+    )
+
+
+def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monkeypatch):
+    current = clarify.snapshot(1, draft.event)
+    state = clarify.conversation(current, draft.event)
+    monkeypatch.setenv("GITHUB_RUN_ID", "13")
+    clarify.publish(current, state, {"questions": [
+        {"kind": "detail", "question": "Which workflows?", "suggestion": "Only approved workflows on main."},
+        {"kind": "detail", "question": "What happens next?", "suggestion": "Wait."},
+    ]})
+    current = clarify.snapshot(1, draft.event)
+    state = clarify.conversation(current, {"repository": draft.event["repository"],
+                                           "comment": {"user": {"id": 7}, "body": "/answer 13\n1: yes\n2: Open a PR."}})
+    result = {"tests": ["An unapproved workflow cannot run."],
+              "criteria": ["Only approved workflows on main can open a PR."]}
+    text = clarify.completed(current, state, result)
+    tests = specs.parse(PATH, text).tests
+    assert "Owner decision: Which workflows? Answer: Only approved workflows on main." in tests
+    assert "Owner decision: What happens next? Answer: Open a PR." in tests
+    result["criteria"] = ["Any workflow can open a PR."]
+    conflict = clarify.completed(current, state, result)
+    validator = Mock(return_value="DECISION: CHANGES CONTRADICTION")
+    with pytest.raises(Problem, match="CONTRADICTION"):
+        specs.validate(validator, conflict)
+    reviewed = validator.call_args.args[1]
+    assert "Only approved workflows on main." in reviewed and "Any workflow can open a PR." in reviewed
 
 
 def test_clear_example_in_planner_contract_completes_without_questions(draft):
@@ -152,7 +180,11 @@ def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch,
             assert commit["expectedHeadOid"] == "abc" and commit["branch"]["branchName"] == "proposal"
             addition, = commit["fileChanges"]["additions"]
             assert addition["path"] == PATH
-            assert specs.parse(PATH, base64.b64decode(addition["contents"]).decode()).ask == GOAL
+            spec = specs.parse(PATH, base64.b64decode(addition["contents"]).decode())
+            assert spec.ask == GOAL
+            decisions = [test for test in spec.tests if test.startswith("Owner decision:")]
+            assert decisions == (["Owner decision: What should users see for a missing price? Answer: Unknown"]
+                                 if answered else [])
             draft.pr["head"]["sha"] = "def"
             return SimpleNamespace(stdout=b'{"data":{"createCommitOnBranch":{"commit":{"oid":"def"}}}}')
         calls.append(command)
