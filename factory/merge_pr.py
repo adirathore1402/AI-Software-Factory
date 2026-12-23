@@ -15,6 +15,7 @@ import sys
 import time
 
 from project import PROJECT
+from specs import FACTORY_REPO, PATH as SPEC_PATH
 
 BOT_LOGIN = "github-actions[bot]"
 WAIT_MINUTES = 15
@@ -204,6 +205,11 @@ def main():
     try:
         if on_github:
             close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
+            if os.environ["GH_REPO"] == FACTORY_REPO and len(paths) == 1 and SPEC_PATH.fullmatch(next(iter(paths))):
+                subprocess.run(
+                    ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
+                    check=True,
+                )
             start_releases(needed_releases(paths), pr["base"]["ref"])
     finally:
         try:

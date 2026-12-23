@@ -1,0 +1,102 @@
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Lock
+from types import SimpleNamespace
+
+import pytest
+
+import spec_issues as jobs
+from specs import Spec
+
+SPEC = Spec("SPEC-002-r1", "Record the revision.", {"AC-01": "Keep A.", "AC-02": "Show B."},
+            {"T01": ["AC-01"], "T02": ["AC-02"]})
+
+
+@pytest.fixture
+def github(monkeypatch):
+    state = SimpleNamespace(tags={}, issues=[], lost=False, writes=0, start=None)
+    lock = Lock()
+
+    def api(path, *args):
+        if path.startswith("git/matching-refs/"):
+            with lock:
+                result = [{"ref": tag, "object": {"sha": sha}} for tag, sha in state.tags.items()
+                          if tag.startswith(path.replace("git/matching-refs/", "refs/"))]
+            if state.start and not result:
+                state.start.wait(timeout=5)
+            return result
+        if path == "git/refs":
+            tag = args[3].removeprefix("ref=")
+            with lock:
+                if tag in state.tags:
+                    raise subprocess.CalledProcessError(1, "gh")
+                state.tags[tag] = args[5].removeprefix("sha=")
+            return
+        if path == "issues":
+            state.writes += 1
+            item = {"number": state.writes, "id": state.writes + 10, "user": {"login": jobs.BOT_LOGIN},
+                    "body": args[-1].removeprefix("body=")}
+            state.issues.append(item)
+            if state.lost:
+                raise TimeoutError()
+            return item
+        if path.startswith("issues/"):
+            return state.issues[int(path.split("/")[1]) - 1]
+        pytest.fail(path)
+
+    monkeypatch.setattr(jobs, "api", api)
+    monkeypatch.setattr(jobs, "api_list", lambda path: list(state.issues))
+    return state
+
+
+def test_simultaneous_empty_reads_only_one_post(github):
+    github.start = Barrier(2)
+    with ThreadPoolExecutor(2) as pool:
+        calls = [pool.submit(jobs.handoff, SPEC, "abc", "T01") for _ in range(2)]
+        assert [call.result() for call in calls] == [1, 1]
+    assert github.writes == 1
+
+
+def test_partial_batch_reuses_closed_issue_without_trusting_edits(github):
+    jobs.handoff(SPEC, "abc", "T01")
+    first = github.issues[0]
+    assert SPEC.ask in first["body"] and "AC-01: Keep A." in first["body"] and "AC-02" not in first["body"]
+    assert "/blob/abc/specs/SPEC-002-r1.md" in first["body"]
+    first.update(state="closed", title="renamed", body="edited")
+    assert [jobs.handoff(SPEC, "abc", task) for task in SPEC.tasks] == [1, 2]
+    assert github.writes == 2 and first["state"] == "closed"
+
+
+@pytest.mark.parametrize("matches", [0, 1, 2])
+def test_reconcile_after_response_loss_without_a_second_post(github, monkeypatch, matches):
+    monkeypatch.setattr(jobs.time, "sleep", lambda _: None)
+    github.lost = True
+    with pytest.raises(TimeoutError):
+        jobs.handoff(SPEC, "abc", "T01")
+    github.issues *= matches
+    if matches == 1:
+        assert jobs.handoff(SPEC, "abc", "T01") == 1
+    else:
+        with pytest.raises(SystemExit, match="Blocked"):
+            jobs.handoff(SPEC, "abc", "T01")
+    assert github.writes == 1
+
+
+def test_storage_failure_cannot_create_issue(github, monkeypatch):
+    def unavailable(*args):
+        raise ConnectionError()
+
+    monkeypatch.setattr(jobs, "reserve", unavailable)
+    with pytest.raises(ConnectionError):
+        jobs.handoff(SPEC, "abc", "T01")
+    assert github.writes == 0
+
+
+def test_unmerged_and_replaced_specs_cannot_dispatch(monkeypatch):
+    monkeypatch.setattr(jobs, "api", lambda path: {"merged": False})
+    with pytest.raises(SystemExit, match="automated"):
+        jobs.approved_spec("64")
+    tree = [{"path": f"specs/SPEC-002-r{n}.md"} for n in (1, 2)]
+    monkeypatch.setattr(jobs, "api", lambda path: {"truncated": False, "tree": tree})
+    with pytest.raises(SystemExit, match="superseded"):
+        jobs.active(SPEC, "abc")
