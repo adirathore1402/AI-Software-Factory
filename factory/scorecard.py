@@ -81,17 +81,21 @@ def summarize(tasks, strategy):
     }
 
 
+def report(batch):
+    validate(batch)
+    tasks = batch["tasks"]
+    return {
+        "source": batch["source"], "task_count": len(tasks),
+        "single": summarize(tasks, "single"), "team": summarize(tasks, "team"),
+    }
+
+
 def main():
     try:
         batch = json.loads(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=unique_object)
-        validate(batch)
+        print(json.dumps(report(batch)))
     except (ValueError, RecursionError):
         raise SystemExit("Invalid evaluation batch") from None
-    tasks = batch["tasks"]
-    print(json.dumps({
-        "source": batch["source"], "task_count": len(tasks),
-        "single": summarize(tasks, "single"), "team": summarize(tasks, "team"),
-    }))
 
 
 if __name__ == "__main__":
