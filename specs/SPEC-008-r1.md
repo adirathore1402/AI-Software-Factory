@@ -24,13 +24,13 @@ No workflow changes, repository writes, new cloud resources, automatic reruns, c
 
 ## Acceptance criteria
 
-- AC-01: Run single then team on identical inputs with the generation rules above. Never execute proposed code without the sealed test image. Test-only changes and failed gates count as incomplete. Only completed work is independently graded. A failed independent check does not undo completion.
+- AC-01: Run single then team on identical inputs with the generation rules above. Never execute proposed code without the sealed test image. Completion requires both changed production source and an added or changed test file containing a test function that calls clamp, plus passing the strategy's gates. Source-only, test-only and failed-gate attempts are incomplete. Only completed work is independently graded. A failed independent check does not undo completion.
 - AC-02: Enforce the call and token thresholds separately per strategy. A guard refusal with recorded usage, blocked next call or exhausted generation retries counts as incomplete with both grading flags false. Count all measured usage and retries, including those from incomplete attempts. Sum short and long estimates separately in billionths of a dollar. If any call in a strategy lacks a price, both prices for that strategy are null.
 - AC-03: Emit one JSON object containing `batch` (SPEC-006-r2, source `measured`, one task `clamp` with the HEAD revision and budget 50000) and `scorecard` (the corresponding aggregate report). On missing image, missing input or output count, transport failure or grader startup error exit nonzero with `Evaluation unavailable` and no report. Do not print prompts, replies, candidate code, test output, model names, raw exceptions or additional trace lines.
 
 ## Verification
 
-In the runner implementation PR simulate both agents and sealed tests. Compare their starting inputs, ensure the original files remain unchanged, and exercise independent failure, refusal, exactly 50000 tokens, eight calls and a final over-budget delivery. Confirm unknown prices stay unknown. Simulate missing counts and infrastructure errors and check both output streams. Validate a successful pair with the existing offline scorecard. Live execution is a separate workflow task.
+In the runner implementation PR simulate both agents and sealed tests. Compare their starting inputs, ensure the original files remain unchanged, and exercise independent failure, refusal, exactly 50000 tokens, eight calls and a final over-budget delivery. Compare a source-only proposal with one that also supplies a test calling clamp. Confirm unknown prices stay unknown. Simulate missing counts and infrastructure errors and check both output streams. Validate a successful pair with the existing offline scorecard. Live execution is a separate workflow task.
 
 ## Tasks
 
