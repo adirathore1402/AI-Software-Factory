@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import spec_issues as jobs
-from specs import Spec
+from specs import Spec, parse
 
 SPEC = Spec("SPEC-002-r1", "Record the revision.", {"AC-01": "Keep A.", "AC-02": "Show B."},
             {"T01": ["AC-01"], "T02": ["AC-02"]})
@@ -67,6 +67,37 @@ def test_partial_batch_reuses_closed_issue_without_trusting_edits(github):
     assert github.writes == 2 and first["state"] == "closed"
 
 
+def test_plain_request_replay_and_review_keep_approved_examples(github, monkeypatch):
+    spec = parse("specs/SPEC-002-r1.md", """# SPEC-002-r1
+## Product ask
+Show the tested version.
+## Tests
+- Start on A. Expect A.
+- Publish B. Still expect A.
+## Acceptance criteria
+- Show A.
+- Keep A after B.
+""")
+    assert jobs.handoff(spec, "abc", "T01") == 1
+    issue, = github.issues
+    expected = [spec.ask, *spec.tests, "AC-01: Show A.", "AC-02: Keep A after B."]
+    positions = [issue["body"].index(line) for line in expected]
+    assert positions == sorted(positions)
+    issue.update(state="open", body="Use B instead.")
+    assert jobs.handoff(spec, "abc", "T01") == 1 and github.writes == 1
+    monkeypatch.setattr(jobs, "tracked", lambda key, task: ("abc", 1))
+    monkeypatch.setattr(jobs, "load_spec", lambda key, ref: spec if ref == "abc" else None)
+    monkeypatch.setattr(jobs, "active", lambda spec, sha: None)
+    branch = "task/SPEC-002-r1/T01"
+    body = "Closes #1\n- AC-01: Saw A."
+    with pytest.raises(SystemExit, match="Missing evidence for AC-02"):
+        jobs.task_context(branch, body, {"README.md"})
+    context = jobs.task_context(branch, body + "\n- AC-02: Still saw A.", {"README.md"})
+    assert issue["body"] not in context
+    positions = [context.index(line) for line in expected]
+    assert positions == sorted(positions)
+
+
 @pytest.mark.parametrize("matches", [0, 1, 2])
 def test_reconcile_after_response_loss_without_a_second_post(github, monkeypatch, matches):
     monkeypatch.setattr(jobs.time, "sleep", lambda _: None)
@@ -121,7 +152,14 @@ def test_review_uses_pinned_task_and_requires_all_evidence(monkeypatch):
 
 
 def test_replacement_links_all_prior_work_and_only_closes_unfinished_tasks(github, monkeypatch):
-    previous = Spec("SPEC-002-r2", SPEC.ask, SPEC.criteria, SPEC.tasks)
+    replacement = parse("specs/SPEC-002-r2.md", """# SPEC-002-r2
+## Product ask
+Show the tested version.
+## Tests
+- Run on A. Expect A.
+## Acceptance criteria
+- Show A.
+""")
     monkeypatch.setattr(jobs, "load_spec", lambda key, ref: SPEC)
     monkeypatch.setattr(jobs, "tracked", lambda key, task: ("abc", {"T01": 31, "T02": 32}[task]))
     writes = []
@@ -135,9 +173,9 @@ def test_replacement_links_all_prior_work_and_only_closes_unfinished_tasks(githu
         return original(path, *args)
 
     monkeypatch.setattr(jobs, "api", api)
-    numbers = jobs.supersede(previous)
+    numbers = jobs.supersede(replacement)
     [(path, args)] = writes
     assert path == "issues/31" and "state=closed" in args and "state_reason=not_planned" in args
     assert "superseded by SPEC-002-r2" in args[-1]
-    jobs.handoff(previous, "def", "T01", numbers)
+    jobs.handoff(replacement, "def", "T01", numbers)
     assert "Previous tasks: #31, #32" in github.issues[0]["body"]

@@ -89,6 +89,12 @@ def tracked(key, task):
     return sha, linked(records(prefix, sha))
 
 
+def examples(spec):
+    if not spec.tests:
+        return []
+    return ["Tests:", *(f"- {test}" for test in spec.tests), "", "Acceptance criteria:"]
+
+
 def task_context(branch, body, paths):
     """Both review and merge resolve the requirement independently of editable Issue text."""
     match = re.fullmatch(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})", branch)
@@ -106,7 +112,7 @@ def task_context(branch, body, paths):
     require(api(f"issues/{number}")["state"] == "open", "Task Issue is not open")
     body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     require(re.findall(r"\bcloses #(\d+)\b", body, re.I) == [str(number)], f"Expected Closes #{number}")
-    lines = [f"{key} / {task}: {spec.ask}"]
+    lines = [f"{key} / {task}: {spec.ask}", *examples(spec)]
     for rule in spec.tasks[task]:
         require(re.search(rf"^- {rule}: [^\s].+", body, re.MULTILINE), f"Missing evidence for {rule}")
         lines.append(f"{rule}: {spec.criteria[rule]}")
@@ -138,7 +144,7 @@ def handoff(spec, sha, task, previous=()):
         if previous:
             lines.extend(["", "Previous tasks: " + ", ".join(f"#{number}" for number in previous)])
         url = f"https://github.com/{FACTORY_REPO}/blob/{sha}/specs/{spec.key}.md"
-        body = "\n".join([marker, "", spec.ask, "", f"[{spec.key}]({url}) / {task}", "", *lines])
+        body = "\n".join([marker, "", spec.ask, "", f"[{spec.key}]({url}) / {task}", "", *examples(spec), *lines])
         issue = api("issues", "-X", "POST", "-f", f"title={spec.key} / {task}", "-f", f"body={body}")
     else:
         # A concurrent writer or a lost response. Never retry the Issue POST here.
