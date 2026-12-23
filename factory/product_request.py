@@ -40,14 +40,18 @@ def ready_request(number):
     return title, digest
 
 
+def closing_issues(description):
+    visible = re.sub(r"<!--.*?-->", "", description, flags=re.DOTALL)
+    return re.findall(r"\bcloses #(\d+)\b", visible, re.IGNORECASE)
+
+
 def verified_issue(branch, description, head):
     if not branch.startswith("agent/issue-"):
         return None
     match = re.fullmatch(r"agent/issue-([1-9][0-9]*)", branch)
     require(match, "Invalid generated branch")
     number = match[1]
-    require(re.findall(r"\bcloses #(\d+)\b", description, re.I) == [number],
-            f"Expected exactly one Closes #{number}")
+    require(closing_issues(description) == [number], f"Expected exactly one Closes #{number}")
 
     tag = api(f"git/ref/tags/factory-request/issue-{number}")["object"]
     original = tag["sha"]

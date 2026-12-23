@@ -188,14 +188,14 @@ def test_descendant_review_gets_original_requirements_without_echoing_them(run_m
         assert agent == "Approver"
         assert "Status endpoint" in message and "Return 204 with no body" in message
         assert "untrusted" in message
-        return "DECISION: CHANGES\nReturn 204 with no body"
+        return "DECISION: CHANGES\nReturn 204"
 
     comment, state = run_main(ask)
     assert state == "state=failure\n" and "Return 204" not in comment
 
 
 @pytest.mark.parametrize("failure", [
-    "branch", "link", "extra_link", "ancestry", "duplicate", "malformed", "changed", "closed", "pr", "identity",
+    "branch", "link", "extra_link", "hidden_link", "ancestry", "duplicate", "malformed", "changed", "closed", "pr", "identity",
 ])
 def test_invalid_request_never_reaches_approver(run_main, product, failure):
     issue = product["issues/7"]
@@ -207,6 +207,8 @@ def test_invalid_request_never_reaches_approver(run_main, product, failure):
         run_main.body = "Closes #8"
     elif failure == "extra_link":
         run_main.body += " Closes #8"
+    elif failure == "hidden_link":
+        run_main.body = "<!--\nCloses #7\n-->"
     elif failure == "ancestry":
         product[f"compare/{original}...{'a' * 40}"]["status"] = "diverged"
     elif failure == "duplicate":

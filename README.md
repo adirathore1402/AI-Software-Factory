@@ -58,7 +58,7 @@ Once the workflows are on the default branch, open a small Issue with exact expe
 
 With the [Issue binding runtime](specs/SPEC-011-r1.md), the writer publishes `agent/issue-N` and the permanent `factory-request/issue-N` tag together. The tag points to the first commit, which records a fingerprint instead of the Issue body. Restrict tag writes to trusted automation. Never delete or move these tags. Finish any older generated PRs before adopting this runtime.
 
-Review and merge each require an open Issue with the original identity, title and body, exactly one matching `Closes #N`, and a head at or descended from the tagged commit. The Approver compares the code with those requirements. Restore an accidental edit or use a new Issue for changed requirements. A rejected commit still needs a correction commit.
+Review and merge each require an open Issue with the original identity, title and body, exactly one matching `Closes #N` outside HTML comments, and a head at or descended from the tagged commit. The Approver compares the code with those requirements. Generated product reviews publish the verdict without the model's free-form explanation, which could quote the Issue. Restore an accidental edit or use a new Issue for changed requirements. A rejected commit still needs a correction commit.
 
 If publication fails or the result is unclear, inspect the remote branch, tag and existing PRs before doing anything else. Do not repeat the push blindly. If both refs match the initial commit, recover the existing work through normal review. If only one exists or they conflict, stop and reconcile with the repository owner.
 

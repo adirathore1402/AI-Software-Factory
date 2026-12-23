@@ -146,12 +146,10 @@ def main():
             )
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
-            if issue and issue["body"]:
-                # A model can quote part of a multiline requirement, including JSON escapes.
-                lines = [line.strip() for line in issue["body"].splitlines() if line.strip()]
-                if any(line in explanation or json.dumps(line, ensure_ascii=False)[1:-1] in explanation
-                       for line in lines):
-                    explanation = "Reviewed against the original product requirements. Issue text withheld."
+            if issue:
+                # Free-form replies can quote even a fragment of a private requirement.
+                explanation = ("Product review passed." if approved else
+                               "Product review did not pass. Check the original Issue and the proposed changes.")
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:

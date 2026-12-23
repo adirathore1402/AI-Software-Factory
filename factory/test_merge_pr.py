@@ -137,7 +137,8 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     assert "sha=new" in command
 
 
-def test_issue_edit_after_approval_stops_merge(github, monkeypatch, capsys):
+@pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
+def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
     head = "a" * 40
     github.head.update(ref="agent/issue-7", sha=head)
     github.body = "Closes #7"
@@ -152,9 +153,12 @@ def test_issue_edit_after_approval_stops_merge(github, monkeypatch, capsys):
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--check"])
     merge_pr.main()
     assert capsys.readouterr().out.startswith("merge:")
-    issue["body"] = "Return 200"
+    if change == "edit":
+        issue["body"] = "Return 200"
+    else:
+        github.body = "<!-- Closes #7 -->"
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
-    with pytest.raises(SystemExit, match="requirements changed"):
+    with pytest.raises(SystemExit, match=reason):
         merge_pr.main()
     assert not github.merges
 

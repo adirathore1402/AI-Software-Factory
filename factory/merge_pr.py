@@ -8,7 +8,6 @@ For workflow changes, GitHub Actions checks readiness but leaves the merge to a 
 
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -16,7 +15,7 @@ import time
 
 from checks import Problem
 from github_api import BOT_LOGIN, api, api_list
-from product_request import verified_issue
+from product_request import closing_issues, verified_issue
 from project import PROJECT
 from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
@@ -128,7 +127,7 @@ def close_issues(description):
 
     A problem here is only a warning, so it never stops the releases.
     """
-    for number in dict.fromkeys(re.findall(r"\bcloses #(\d+)\b", description, re.IGNORECASE)):
+    for number in dict.fromkeys(closing_issues(description)):
         for command in (["close", number], ["edit", number, "--remove-label", "in-review", "--add-label", "done"]):
             if subprocess.run(["gh", "issue", *command]).returncode:
                 print(f"::warning::Could not {command[0]} issue #{number}. Do it by hand")
@@ -214,7 +213,7 @@ def main():
     print(f"Merged #{number}")
     try:
         if on_github:
-            close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
+            close_issues(pr["body"] or "")
             if os.environ["GH_REPO"] == FACTORY_REPO and len(paths) == 1 and SPEC_PATH.fullmatch(next(iter(paths))):
                 subprocess.run(
                     ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
