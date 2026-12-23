@@ -2,6 +2,8 @@
 
 python factory/merge_pr.py          merge, waiting for checks that are still running
 python factory/merge_pr.py --check  only say what would happen
+
+For workflow changes, GitHub Actions checks readiness but leaves the merge to a local run.
 """
 
 import json
@@ -174,6 +176,16 @@ def main():
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
         action, reason = decide(pr, reviews, threads, statuses, checks)
+        if action == "merge" and on_github and any(path.startswith(".github/workflows/") for path in paths):
+            message = (
+                f"PR #{number} not merged: the checks passed, but workflow changes require a local merge. "
+                f"Run `python factory/merge_pr.py` locally with GH_REPO set to the target repo and PR_NUMBER={number}."
+            )
+            print(f"::notice::{message}")
+            if not only_check and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+                with open(summary, "a", encoding="utf-8") as report:
+                    print(message, file=report)
+            return
         print(f"{action}: {reason}", flush=True)
         if only_check:
             return
@@ -182,9 +194,6 @@ def main():
         if action == "stop" or time.monotonic() > deadline:
             raise SystemExit(f"::error::Not merged. {reason}")
         time.sleep(15)
-
-    if on_github and any(path.startswith(".github/workflows/") for path in paths):
-        raise SystemExit("::error::Not merged. A workflow may not merge changes to workflows, so run this script on a PC")
 
     # GitHub refuses this if a new commit arrived after the check above.
     result = api(
