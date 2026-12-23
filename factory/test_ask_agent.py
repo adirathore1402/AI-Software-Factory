@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-import ask_developer as questions
+import ask_agent as questions
 from checks import Problem
 from github_mcp import ReadError
 
@@ -18,22 +18,23 @@ def reader(monkeypatch):
     return read
 
 
-def run(*replies):
+def run(*replies, agent="Developer"):
     ask = Mock(side_effect=[json.dumps(reply) for reply in replies])
-    result = asyncio.run(questions.answer("What happens?", ask, None))
+    result = asyncio.run(questions.answer("What happens?", ask, None, agent=agent))
     return result, ask
 
 
-def test_developer_selects_paths_and_only_sees_results_after_each_read(reader, capsys):
+@pytest.mark.parametrize("agent", sorted(questions.AGENTS))
+def test_agent_selects_paths_and_only_sees_results_after_each_read(reader, capsys, agent):
     result, ask = run({"read": ""}, {"read": "src"}, {"read": "src/flow.py"},
                       {"steps": [{"text": "Step one.", "path": "src/flow.py", "start": 1, "end": 1},
-                                 {"text": "Step two.", "path": "src/flow.py", "start": 2, "end": 2}]})
+                                 {"text": "Step two.", "path": "src/flow.py", "start": 2, "end": 2}]}, agent=agent)
     assert [call.args[1] for call in reader.await_args_list] == ["", "src", "src/flow.py"]
     requests = []
     for call in ask.call_args_list:
         name, message = call.args
         mode, data = message.split("\n", 1)
-        assert name == "Developer" and mode == "FACTORY QUESTION"
+        assert name == agent and mode == "FACTORY QUESTION"
         requests.append(json.loads(data)["reads"])
     assert not requests[0] and requests[1] == {"": ["src/"]}
     assert requests[-1]["src/flow.py"] == "1: first\n2: second"
@@ -85,7 +86,7 @@ def test_file_size_checked_before_requesting_content(monkeypatch, size):
     listing = SimpleNamespace(type="text", text=json.dumps([entry]))
     session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(isError=False, content=[listing])))
     ask = Mock(side_effect=['{"read":""}', '{"read":"large.py"}'])
-    assert asyncio.run(questions.answer("Explain it.", ask, session)) == questions.INSUFFICIENT
+    assert asyncio.run(questions.answer("Explain it.", ask, session, agent="Reviewer")) == questions.INSUFFICIENT
     session.call_tool.assert_awaited_once()
     assert session.call_tool.await_args.args[1]["path"] == ""
 
@@ -101,11 +102,12 @@ def test_json_that_looks_like_a_listing_is_still_a_file(monkeypatch):
     ]))
     ask = Mock(side_effect=['{"read":""}', '{"read":"config.json"}',
                             '{"steps":[{"text":"A target.","path":"config.json","start":1,"end":1}]}'])
-    assert "config.json#L1-L1" in asyncio.run(questions.answer("What is configured?", ask, session))
+    assert "config.json#L1-L1" in asyncio.run(questions.answer("What is configured?", ask, session, agent="Planner"))
     assert json.loads(ask.call_args.args[1].split("\n", 1)[1])["reads"]["config.json"] == "1: " + content
 
 
-def test_unavailable_mcp_stops_before_calling_developer(monkeypatch, tmp_path):
+def test_unavailable_mcp_stops_before_calling_agent(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT", "Approver")
     summary = tmp_path / "summary"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setattr(questions.github_mcp, "connect", Mock(side_effect=ReadError("private error")))
@@ -115,3 +117,30 @@ def test_unavailable_mcp_stops_before_calling_developer(monkeypatch, tmp_path):
         asyncio.run(questions.main())
     agent.assert_not_called()
     assert not summary.exists()
+
+
+@pytest.mark.parametrize("key,tool,method,field,url", [
+    ("issue:12", "issue_read", "get", "issue_number", "issues/12"),
+    ("pr:12", "pull_request_read", "get", "pullNumber", "pull/12"),
+    ("checks:12", "pull_request_read", "get_check_runs", "pullNumber", "pull/12/checks"),
+])
+def test_explicit_live_record_uses_matching_read_and_link(monkeypatch, key, tool, method, field, url):
+    monkeypatch.setenv("GITHUB_REPOSITORY", questions.FACTORY_REPO)
+    data = {"number": 12, "state": "closed", "total_count": 1, "check_runs": [{"name": "test", "status": "completed"}]}
+    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=json.dumps(data))])
+    session = SimpleNamespace(call_tool=AsyncMock(return_value=result))
+    ask = Mock(side_effect=[json.dumps({"read": key}),
+                            json.dumps({"steps": [{"text": "Done.", "path": key, "start": 1, "end": 3}]})])
+    output = asyncio.run(questions.answer("Status?", ask, session, agent="Planner", records=[key]))
+    owner, repo = questions.FACTORY_REPO.split("/")
+    session.call_tool.assert_awaited_once_with(tool, {"owner": owner, "repo": repo, field: 12, "method": method})
+    assert f"[Live {key}](https://github.com/{questions.FACTORY_REPO}/{url})" in output
+
+
+def test_unknown_agent_or_unrequested_record_cannot_read(reader):
+    with pytest.raises(Problem):
+        run({"read": ""}, agent="Other")
+    assert run({"read": "issue:12"})[0] == questions.INSUFFICIENT
+    with pytest.raises(Problem, match="Citation"):
+        run({"steps": [{"path": "issue:12", "start": 1, "end": 1, "text": "Claim."}]})
+    reader.assert_not_awaited()

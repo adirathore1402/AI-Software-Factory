@@ -48,9 +48,12 @@ def read_agent(path):
             raise SystemExit("SKILL.md: expected a description")
         instructions = f"{skill}\n\n{instructions}"
 
+    question = (FACTORY / "agents" / "github-question.txt").read_text(encoding="utf-8").strip()
+    if not question:
+        raise SystemExit("Missing shared GitHub question instructions")
     definition = PromptAgentDefinition(
         model=settings["model"],
-        instructions=instructions,
+        instructions=f"{question}\n\n{instructions}",
         reasoning=Reasoning(effort=settings["reasoning"]),
         tools=[],
     )

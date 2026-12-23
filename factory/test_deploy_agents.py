@@ -2,6 +2,20 @@ import pytest
 from azure.core.exceptions import AzureError
 
 import deploy_agents
+from telemetry import AGENTS
+
+
+def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_role():
+    folder = deploy_agents.FACTORY / "agents"
+    contract = (folder / "github-question.txt").read_text(encoding="utf-8").strip()
+    roles = set()
+    for path in folder.glob("*.md"):
+        name, agent = deploy_agents.read_agent(path)
+        roles.add(name)
+        assert agent.instructions.startswith(contract)
+        assert agent.instructions.endswith(deploy_agents.read_instructions(path)[1])
+        assert not agent.tools
+    assert roles == AGENTS
 
 
 def test_only_the_two_review_agents_receive_the_skill():

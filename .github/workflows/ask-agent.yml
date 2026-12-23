@@ -1,7 +1,17 @@
-name: Ask the Developer
+name: Ask a factory agent
 on:
   workflow_dispatch:
     inputs:
+      agent:
+        description: Agent to consult (answers never approve changes)
+        type: choice
+        options: [Developer, Planner, Security-Guard, Reviewer, Spec-Validator, Approver]
+        required: true
+        default: Developer
+      records:
+        description: Optional live records, separated by spaces (issue:12 pr:34 checks:34)
+        type: string
+        required: false
       question:
         description: Ask about factory behavior. Do not include private information.
         type: string
@@ -19,6 +29,9 @@ jobs:
     environment: factory
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
+      checks: read
       id-token: write
     steps:
       - run: test "$GITHUB_REF" = refs/heads/main
@@ -36,4 +49,6 @@ jobs:
           GITHUB_PERSONAL_ACCESS_TOKEN: ${{ github.token }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
           QUESTION: ${{ inputs.question }}
-        run: python factory/ask_developer.py
+          AGENT: ${{ inputs.agent }}
+          RECORDS: ${{ inputs.records }}
+        run: python factory/ask_agent.py
