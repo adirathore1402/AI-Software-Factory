@@ -5,6 +5,19 @@ name: Approval bot
 # GitHub cannot start this when a comment is resolved. Start it by hand with the pull request number then.
 # pull_request_target always uses this file from main, so a pull request cannot change its own reviewer.
 on:
+  workflow_call:
+    inputs:
+      pr:
+        description: Pull request number for manual runs
+        type: number
+        default: 0
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      FOUNDRY_PROJECT_ENDPOINT:
+        required: true
   pull_request_target:
     types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
@@ -18,20 +31,24 @@ permissions: {}
 
 env:
   GH_REPO: ${{ github.repository }}
-  PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+  PROJECT_DIR: ${{ github.workspace }}
+  PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   review:
-    # Pull requests from other people's copies of the repo are reviewed only when started by hand.
+    # workflow_call preserves the caller's payload. Only a manual run can review a fork.
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.id == github.repository_id)
+      ((contains(fromJSON('["workflow_dispatch","workflow_call"]'), github.event_name) &&
+      !github.event.pull_request && inputs.pr > 0) ||
+      (contains(fromJSON('["pull_request_target","workflow_call"]'), github.event_name) &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.id == github.repository_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: approval-${{ inputs.pr || github.event.pull_request.number }}
+      group: approval-${{ github.event.pull_request.number || inputs.pr }}
       cancel-in-progress: true
     outputs:
       state: ${{ steps.review.outputs.state }}
@@ -53,14 +70,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+          sha=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid --jq 'select(.baseRefName == "main") | .headRefOid')
+          test -n "$sha" || { echo "::error::Expected a PR targeting main"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/statuses/$sha" --silent -f context="Approval bot" \
             -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"
           gh auth setup-git
           git fetch --quiet origin "refs/pull/$PR_NUMBER/head"
       - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      # A caller's checkout is the project, never the source of its own reviewer.
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -68,7 +94,7 @@ jobs:
         id: review
         timeout-minutes: 5
         env:
-          FACTORY: ${{ steps.factory.outputs.path }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
@@ -101,7 +127,7 @@ jobs:
     timeout-minutes: 20
     # Never cancelled, so a merge is always followed by its releases.
     concurrency:
-      group: merge-${{ inputs.pr || github.event.pull_request.number }}
+      group: merge-${{ github.event.pull_request.number || inputs.pr }}
       cancel-in-progress: false
     permissions:
       actions: write
@@ -116,11 +142,17 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
         with:
           sign-in: 'false'
       - name: Merge and start the needed releases
         env:
-          FACTORY: ${{ steps.factory.outputs.path }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"
