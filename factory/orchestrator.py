@@ -169,7 +169,7 @@ def final_answer(response):
 
 
 @contextmanager
-def connect():
+def connect(*, on_usage=None):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -196,6 +196,8 @@ def connect():
                         raise
                     raise Stopped("Azure's safety filter blocked this") from None
                 record_usage(span, response)
+                if on_usage is not None:
+                    on_usage(span.attributes)
                 return final_answer(response)
 
         yield ask
