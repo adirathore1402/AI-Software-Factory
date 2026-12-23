@@ -189,10 +189,9 @@ def tracked_review(request, message, requirements):
         print("get_task_context: failed")
         raise Stopped("Expected one get_task_context call without arguments")
     call = calls[0]
-    history.extend([
-        {"type": "function_call", "name": call.name, "arguments": call.arguments, "call_id": call.call_id},
-        {"type": "function_call_output", "call_id": call.call_id, "output": requirements},
-    ])
+    # Stateless continuation needs the encrypted reasoning items alongside the original call.
+    history.extend(response.output)
+    history.append({"type": "function_call_output", "call_id": call.call_id, "output": requirements})
     print("get_task_context: success")
     result = request("Approver", history)
     if any(item.type == "function_call" for item in result.output):
@@ -223,7 +222,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, task_requirements=
                 try:
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
-                        response = client.responses.create(input=message, store=False)
+                        options = {"include": ["reasoning.encrypted_content"]} if task_requirements else {}
+                        response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
                         raise

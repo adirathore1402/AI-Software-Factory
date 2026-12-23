@@ -1,6 +1,8 @@
 import json
 import subprocess
 from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from azure.core.exceptions import AzureError
@@ -133,20 +135,22 @@ def run_main(monkeypatch, tmp_path):
 
     def output_of(*command):
         pr = {"title": "Add add", "body": run.body, "comments": run.comments, "headRefName": run.branch}
-        return json.dumps(pr) if command[0] == "gh" else DIFF
+        return json.dumps(pr) if command[0] == "gh" else run.diff
 
     def run(ask):
         @contextmanager
         def connect(*, verbatim=False, task_requirements=""):
             run.verbatim = verbatim
-            run.requirements = task_requirements
+            assert not task_requirements
             yield ask
 
-        monkeypatch.setattr(review_pr, "connect", connect)
+        if ask is not None:
+            monkeypatch.setattr(review_pr, "connect", connect)
         review_pr.main()
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
     run.comments = []
+    run.diff = DIFF
     run.branch = "task/SPEC-001-r1/T02"
     run.body = ""
     run.pages = [[]]
@@ -347,8 +351,14 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     assert "Expected Closes #67" in comment and state == "state=failure\n"
 
 
-@pytest.mark.parametrize("linked", [32, 33])
-def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(run_main, monkeypatch, linked):
+@pytest.mark.parametrize("linked, report, lookup, expected, turns", [
+    (32, "zero", True, "failure", 0),
+    (33, "blank", True, "failure", 2),
+    (33, "zero", True, "success", 2),
+    (33, "zero", False, "failure", 1),
+])
+def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
+        run_main, monkeypatch, linked, report, lookup, expected, turns):
     import spec_issues
 
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
@@ -362,20 +372,32 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(run_main, 
     issues = {f"issues/{n}": {"state": "open", "body": "Show blank"} for n in (32, 33)}
     monkeypatch.setattr(spec_issues, "api", issues.__getitem__)
     run_main.body = f"Closes #{linked}\n- AC-02: Checked the report."
-    if linked == 32:
-        assert run_main(never_asked)[1] == "state=failure\n"
-        assert not hasattr(run_main, "requirements")
-        return
-    messages = []
+    run_main.diff = f"+Report: {report}\n"
+    project = MagicMock()
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
+    monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
+    monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
+    create = project.return_value.__enter__.return_value.get_openai_client.return_value.__enter__.return_value.responses.create
 
-    def ask(agent, message):
-        messages.append(message)
-        return "DECISION: APPROVE"
+    def respond(*, input, store, include):
+        prompt = input[0]["content"]
+        assert all(text not in prompt for text in ("GoalMarker", "ExampleMarker", "Show zero", "Show blank"))
+        if len(input) == 1 and lookup:
+            item = SimpleNamespace(type="function_call", name="get_task_context", arguments="{}", call_id="read")
+        else:
+            verdict = "APPROVE"
+            if lookup:
+                assert input[-1]["output"] == (
+                    "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-02: Show zero")
+                if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
+                    verdict = "CHANGES"
+            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}")
+            item = SimpleNamespace(type="message", phase=None, content=[text])
+        return SimpleNamespace(model="m", usage=None, output=[item])
 
-    assert run_main(ask)[1] == "state=success\n"
-    assert all(text not in messages[0] for text in ("GoalMarker", "ExampleMarker", "Show zero", "Show blank"))
-    assert run_main.requirements == (
-        "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-02: Show zero")
+    create.side_effect = respond
+    assert run_main(None)[1] == f"state={expected}\n"
+    assert create.call_count == turns
 
 
 @pytest.mark.parametrize("verdict, expected", [

@@ -262,6 +262,7 @@ def test_only_question_mode_receives_arbitrary_function_calls(foundry):
 
 def lookup(arguments="{}"):
     result = response()
+    result.output[0].encrypted_content = "opaque-state"
     result.output.append(SimpleNamespace(type="function_call", name="get_task_context",
                                          arguments=arguments, call_id="read"))
     return result
@@ -287,7 +288,8 @@ def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
     create = foundry.client.responses.create
     decision = response((None, f"DECISION: {verdict}"))
     approve = response((None, "DECISION: APPROVE"))
-    create.side_effect = [lookup(), decision, approve, lookup('{"task":"T01"}'), lookup(), lookup()]
+    initial = lookup()
+    create.side_effect = [initial, decision, approve, lookup('{"task":"T01"}'), lookup(), lookup()]
     with orchestrator.connect(task_requirements=requirements) as ask:
         assert ask("Approver", "Check report") == f"DECISION: {verdict}"
         for _ in range(3):
@@ -295,13 +297,14 @@ def test_tracked_verdict_requires_fresh_read(foundry, capsys, verdict):
                 ask("Approver", "Check report")
     first, second, missed, wrong, repeated, _ = [c.kwargs["input"] for c in create.call_args_list]
     assert first == missed == wrong == repeated == [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\nCheck report"}]
-    assert second == first + [
-        {"type": "function_call", "name": "get_task_context", "arguments": "{}", "call_id": "read"},
+    assert create.call_args_list[0].kwargs["include"] == ["reasoning.encrypted_content"]
+    assert second[1].encrypted_content == "opaque-state"
+    assert second == first + initial.output + [
         {"type": "function_call_output", "call_id": "read", "output": requirements},
     ]
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "get_task_context: failed" in logs
-    assert "Marker" not in logs
+    assert "Marker" not in logs and "opaque-state" not in logs
 
 
 def test_strict_review_preserves_whitespace_in_final_answer(foundry):
