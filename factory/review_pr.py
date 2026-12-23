@@ -78,7 +78,8 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
             raise Stopped("Invalid tracked review verdict")
         # A free-form response can echo the entire tool result.
         if lines[0] == "DECISION: APPROVE":
-            if (len(lines) != 3 or lines[2] != "PROBLEMS: none"
+            report = reply.replace("\r\n", "\n").removesuffix("\n")
+            if (len(lines) != 3 or report != "\n".join(lines) or lines[2] != "PROBLEMS: none"
                     or not re.fullmatch(r"SUMMARY: \S.*", lines[1])
                     or re.search(r"\b(DECISION|SUMMARY|PROBLEMS):", lines[1][9:], re.I)):
                 raise Stopped("Invalid tracked approval report")

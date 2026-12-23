@@ -367,6 +367,10 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "truncated", True, "failure", 2),
     (33, "conflict", True, "failure", 2),
     (33, "extra", True, "failure", 2),
+    (33, "indented", True, "failure", 2),
+    (33, "trailing", True, "failure", 2),
+    (33, "separator", True, "failure", 2),
+    (33, "crlf", True, "success", 2),
     (33, "malformed", True, "failure", 2),
     (33, "binary", True, "failure", 0),
 ])
@@ -424,7 +428,16 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                 verdict += "\nDECISION: CHANGES"
             if report == "malformed" and create.call_count == 2:
                 verdict = "CHANGES - the report is blank"
-            text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none")
+            result = f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none"
+            if report == "indented":
+                result = " " + result
+            elif report == "trailing":
+                result += "\n\n"
+            elif report == "separator":
+                result = result.replace("\n", "\u2028")
+            elif report == "crlf":
+                result = result.replace("\n", "\r\n") + "\r\n"
+            text = SimpleNamespace(type="output_text", text=result)
             item = SimpleNamespace(type="message", phase=None, content=[text])
         status = "incomplete" if report == "truncated" and len(input) > 1 else "completed"
         return SimpleNamespace(model="m", usage=None, output=[item], status=status)

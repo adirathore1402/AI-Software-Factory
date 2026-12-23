@@ -191,7 +191,8 @@ def contains_verdict(items):
     for item in items:
         if item.type == "message":
             text = "".join(part.text for part in item.content if part.type == "output_text")
-            if re.search(r"\bDECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", text, re.I):
+            if any(re.match(r"\s*DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", line, re.I)
+                   for line in text.splitlines()):
                 return True
     return False
 
@@ -224,7 +225,7 @@ def tracked_review(request, message, requirements):
             or any(item.phase != "commentary" for item in messages[:-1])
             or contains_verdict(messages[:-1])):
         raise Stopped("Expected one final tracked review verdict")
-    return final_answer(result)
+    return final_answer(result, verbatim=True)
 
 
 @contextmanager
