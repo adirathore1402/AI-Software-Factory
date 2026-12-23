@@ -62,13 +62,21 @@ def test_unknown_price_on_undelivered_work_affects_only_its_strategy():
 
 @pytest.mark.parametrize("change", [
     {"id": "private label"}, {"revision": "A" * 40}, {"budget": 0}, {"budget": True},
-    {"team": None}, {"team": {}}, {"extra": "private"}, {"single": result(short_nusd=None)},
+    {"team": None}, {"team": {}}, {"extra": "private"},
     {"team": result(completed=False)}, {"team": result(tokens=False)}, {"team": result(retries=-1)},
     {"single": result(held_out=1)}, {"team": result(duration_ms=1.5)}, {"single": result(tokens=10**15 + 1)},
 ])
 def test_invalid_task_rejects_whole_batch(change):
     tasks = [task("private", result(), result()), task("other", result(), result()) | change]
     assert_invalid(json.dumps({"source": "fixture", "tasks": tasks}).encode())
+
+
+@pytest.mark.parametrize("missing", ["short_nusd", "long_nusd"])
+def test_partial_price_pair_is_invalid_input(missing):
+    attempt = result()
+    attempt[missing] = None
+    batch = {"source": "fixture", "tasks": [task("private", attempt, result())]}
+    assert_invalid(json.dumps(batch).encode())
 
 
 def assert_invalid(data):

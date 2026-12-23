@@ -93,3 +93,5 @@ The OpenTelemetry exporter writes these lines to standard output instead of prin
 Run `python factory/scorecard.py < batch.json` in Bash with one [paired evaluation batch](specs/SPEC-006-r1.md). The scorecard is offline: it summarizes supplied results, not agent prompts or code. `fixture` means synthetic input. `measured` is the producer's label, not proof of a live benchmark.
 
 Each task pairs a single agent with the team on the same starting revision and token limit. Delivery counts as completion. Success also requires passing the held-out and regression checks within budget. Each strategy's estimated USD per success includes money spent on unsuccessful attempts. Missing prices or no successes give `null`, not a free run. Invalid batches produce no report and exit nonzero.
+
+The [input contract](specs/SPEC-006-r1.md#scope) says "both prices in billionths of a US dollar may instead be null together." One trace provides both estimates or neither. A half-populated pair is malformed input. A valid pair of nulls on even one attempt makes both per-success prices unknown for that strategy only.
