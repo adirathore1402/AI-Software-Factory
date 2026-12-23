@@ -17,11 +17,12 @@ class Unavailable(Exception):
 
 
 def supports(question, agent):
-    words = set(re.findall(r"[a-z0-9]+", question.casefold()))
-    others = {role.casefold().replace("-", "") for role in AGENTS if role != agent}
-    compact = re.sub(r"[\s_-]+", "", question.casefold())
-    return ("version" in words and not words.intersection({"health", "healthy", "status", "project"})
-            and not any(role in compact for role in others))
+    role = re.escape(agent)
+    return re.fullmatch(
+        rf"(?:what is |what's |show )?(?:your |{role}'s |the )?latest (?:foundry )?version"
+        rf"(?: (?:of|for) {role})?\??(?: reference: [\w-]+\.?)?",
+        question.strip(), re.IGNORECASE | re.ASCII,
+    ) is not None
 
 
 def project_endpoint():

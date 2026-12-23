@@ -142,7 +142,7 @@ async def answer(question, ask, session, *, agent, records=(), topic="", azure=F
         if not azure_mcp.supports(question, agent):
             return AZURE_INSUFFICIENT
         investigation = azure_mcp.Azure(agent)
-        prompt = json.dumps({"question": question, "azure_role": agent}, ensure_ascii=False)
+        prompt = json.dumps({"question": "What is your latest Foundry version?", "azure_role": agent})
     else:
         investigation = learn_mcp.Learn(session, topic) if topic else Investigation(session, agent, records)
         prompt = json.dumps({"question": question, "records": records, "learn_topic": topic}, ensure_ascii=False)

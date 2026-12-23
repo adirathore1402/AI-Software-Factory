@@ -69,7 +69,8 @@ def test_local_version_only_returns_verified_role_and_version(monkeypatch, capsy
     monkeypatch.setattr(azure_mcp, "lookup", lambda role: azure_mcp.read_version(session, role))
     ask = azure_turns({"version": True})
     monkeypatch.setattr(questions.orchestrator, "connect", lambda question: nullcontext(ask))
-    result = asyncio.run(questions.local_version(agent, "Latest version? private question"))
+    result = asyncio.run(questions.local_version(agent, f"Latest version of {agent}? Reference: private-marker"))
+    assert "private-marker" not in str(ask.call_args)
     assert result == f"{agent} version 8 (live Azure MCP)"
     assert ask.call_args.args[1][-1]["output"] == f"11 attempts left.\n{agent} version 8"
     tool, request = session.call_tool.await_args.args
@@ -103,8 +104,11 @@ def test_azure_questions_reject_other_sources_and_invented_evidence(monkeypatch)
         return asyncio.run(questions.answer(question, ask, None, agent="Developer", **options))
 
     assert query(responses({"insufficient": True}), azure=True) == "Insufficient Azure version evidence."
-    for text in ("Is deployment healthy?", "Planner version?", "Spec Validator version?", "Version and health?"):
-        assert query(azure_turns(), text, azure=True) == "Insufficient Azure version evidence."
+    for text in ("Is deployment healthy?", "What is the latest version of Planner?", "Spec Validator version?",
+                 "What is the latest version of Python?", "Your latest Foundry version and health?"):
+        ask = azure_turns()
+        assert query(ask, text, azure=True) == "Insufficient Azure version evidence."
+        ask.assert_not_called()
     for ask in (responses({"version": True}), responses({"read": ""}),
                 azure_turns(args={"key": "version", "projectEndpoint": "other"})):
         with pytest.raises(Problem):
