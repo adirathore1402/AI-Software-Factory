@@ -64,7 +64,33 @@ If publication fails or the result is unclear, inspect the remote branch, tag an
 
 ## Propose a factory requirement
 
-In the factory repository add one new file, `specs/SPEC-001-r1.md`, in a spec-only PR. Use `# SPEC-001-r1` and these six `##` sections in order: Product ask, Scope, Non-goals, Acceptance criteria, Verification, Tasks. Keep the ask to one line (400 characters or fewer). Give observable examples, including failure cases, and say what proves each criterion. Use one `- AC-01: expected result` per criterion and one `- T01: AC-01, AC-02` per task, up to ten tasks. Use stable task IDs. A replacement adds the next revision and starts Scope with `Supersedes: SPEC-001-r1` for revision two.
+Describe one change: **what you want, how to try it, and what counts as success**. The Planner chooses how to build and test it. You don't need to name files, write commands or assign tasks.
+
+Here is [SPEC-012](specs/SPEC-012-r1.md) in the new form. This is an example, not a replacement for the approved record.
+
+```markdown
+# SPEC-012-r1
+
+## Product ask
+
+I want a connected project to check work against my original request so a later edit can't get the wrong change approved.
+
+## Tests
+
+- Request a change and leave the request alone. The reviewer should check the work against that request.
+- Edit the request after work starts. The change should be blocked.
+- After a rejection, edit only the description. The same work should still be blocked.
+
+## Acceptance criteria
+
+- The reviewer sees the original request.
+- Work cannot merge if the request has changed.
+- Rejected work needs a correction and a fresh review.
+```
+
+Add one new file in a spec-only PR. For example, use `specs/SPEC-016-r1.md` with the matching title `# SPEC-016-r1` if 016 is the next unused number. Keep these three headings in order. Write the ask on one line (up to 400 characters). Use a separate `- ` bullet for each test and criterion. Include at least one of each, with at most 99 criteria.
+
+The factory creates one Issue and numbers the criteria for you. To change a request, submit the complete new version with the next revision number, such as `SPEC-016-r2`. Don't edit the original. Earlier approved specs keep their original task lists.
 
 The trusted approval workflow reads the proposed Git blob, not executable PR code. The Spec Validator must pass before the Approver can approve the same head. An invalid or ambiguous response blocks the approval. This check does not change the owner-only product Issue flow.
 

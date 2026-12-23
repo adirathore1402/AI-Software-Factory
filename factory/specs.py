@@ -7,7 +7,8 @@ from checks import Problem, check_secrets
 
 FACTORY_REPO = "adirathore1402/AI-Software-Factory"
 PATH = re.compile(r"specs/(SPEC-[0-9]{3})-r([1-9][0-9]{0,3})\.md")
-HEADINGS = ("Product ask", "Scope", "Non-goals", "Acceptance criteria", "Verification", "Tasks")
+HEADINGS = ("Product ask", "Tests", "Acceptance criteria")
+OLD_HEADINGS = ("Product ask", "Scope", "Non-goals", "Acceptance criteria", "Verification", "Tasks")
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,14 @@ class Spec:
     ask: str
     criteria: dict[str, str]
     tasks: dict[str, list[str]]
+    tests: tuple[str, ...] = ()
+
+
+def bullets(section):
+    lines = [line for line in section.splitlines() if line.strip()]
+    if not lines or any(not line.startswith("- ") or not line[2:].strip() for line in lines):
+        raise Problem("Write each test and acceptance criterion as a nonempty '- ' bullet.")
+    return tuple(line[2:].strip() for line in lines)
 
 
 def parse(path, text):
@@ -24,13 +33,26 @@ def parse(path, text):
         raise Problem("Use specs/SPEC-001-r1.md naming and at most 30000 characters.")
     key = path[6:-3]
     check_secrets({"Spec": text})
-    parts = re.split(r"^## (.+)$", text, flags=re.MULTILINE)
-    if parts[0].strip() != f"# {key}" or tuple(parts[1::2]) != HEADINGS:
-        raise Problem("Use the file stem as title and the six required spec headings in order.")
-    sections = [item.strip() for item in parts[2::2]]
-    ask, scope, _, criteria, _, tasks = sections
-    if not all(sections) or len(ask.splitlines()) != 1 or len(ask) > 400:
+    parts = re.split(r"^## (.+)$", text.replace("\r\n", "\n"), flags=re.MULTILINE)
+    headings = tuple(parts[1::2])
+    if parts[0].strip() != f"# {key}" or headings not in (HEADINGS, OLD_HEADINGS):
+        raise Problem("Use the file stem as title, then Product ask, Tests and Acceptance criteria.")
+    sections = parts[2::2]
+    ask = sections[0].strip()
+    if not all(section.strip() for section in sections) or len(ask.splitlines()) != 1 or len(ask) > 400:
         raise Problem("Fill every section and give a single-line product ask of at most 400 characters.")
+    if headings == HEADINGS:
+        if [line for line in parts[0].splitlines() if line.strip()] != [f"# {key}"]:
+            raise Problem("Use the file stem as title without indentation.")
+        tests = bullets(sections[1])
+        outcomes = bullets(sections[2])
+        if len(outcomes) > 99:
+            raise Problem("Use at most 99 acceptance criteria.")
+        rules = {f"AC-{i:02d}": text for i, text in enumerate(outcomes, 1)}
+        return Spec(key, ask, rules, {"T01": list(rules)}, tests)
+
+    # Previously merged specs retain their original task assignments.
+    _, scope, _, criteria, _, tasks = (section.strip() for section in sections)
     number, revision = match.groups()
     if revision != "1" and scope.splitlines()[0] != f"Supersedes: {number}-r{int(revision) - 1}":
         raise Problem("Start Scope with Supersedes: followed by the preceding spec key.")
@@ -71,7 +93,8 @@ def candidate(read, base, head):
     if not read("git", "ls-tree", head, "--", path).startswith("100644 blob "):
         raise Problem("The spec must be a regular Markdown file.")
     text = read("git", "show", f"{head}:{path}")
-    parse(path, text)
+    if not parse(path, text).tests:
+        raise Problem("For new submissions use only Product ask, Tests and Acceptance criteria.")
     return text
 
 
