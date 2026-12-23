@@ -1,0 +1,35 @@
+# SPEC-007-r1
+
+## Product ask
+
+Let the owner measure one coding agent and the factory team on the same calculator change without letting either see the grading tests or change the repository.
+
+## Scope
+
+This specification defines two implementation tasks for a one-pair pilot, not a performance benchmark. The request for both strategies is to add `clamp(value, lower, upper)` to the existing calculator, returning the nearest boundary outside the inclusive interval and the original value inside it. Inputs are integers. Raise ValueError for inverted bounds. Preserve existing behavior and add tests.
+
+Each attempt starts from the same checkout's product source and original tests. The single strategy uses the existing Developer once with the request and starting files, without a generated plan or reviewer. Retain both Security Guard checks and deterministic source checks. The team uses the existing guarded plan, build, test, retry and review path. Calls to all roles count, including the guards. Delivery means a changed implementation passed its own test run and the strategy's gates. No proposed files are saved to the checkout.
+
+For delivered work, grade only the proposed production source overlaid on the original source. Run the original unmodified test suite and separate evaluator-owned acceptance tests in independent sealed containers. Do not include proposed tests in either grading run. The acceptance tests must be absent from all model inputs, including retry feedback. They are held out of generation, not secret from repository readers.
+
+Use a scoring limit of 50000 input plus output tokens per strategy. Stop before another model request once that amount is reached or eight logical requests are made. A final response may exceed the token limit; count it in full. These are call and scoring controls, not a billing guarantee. Count each agent call with a positive retry index as one retry. Measure elapsed milliseconds through grading, excluding runner setup. Keep both prices unknown for an attempt if any call lacks an estimate.
+
+## Non-goals
+
+No scheduled runs, custom prompts, generated PRs, deployments, edits to existing product behavior, new Azure resources, ranking claims or automatic expansion beyond one pair.
+
+## Acceptance criteria
+
+- AC-01: Run one guarded Developer attempt and one ordinary team attempt from identical starting files and request. Enforce the eight-call and 50000-token limits before each new call. Include every observed token, retry and elapsed time. No proposal is written back to the project.
+- AC-02: Grade delivered source with both untouched regression tests and independent clamp cases for inside, below, above, equal bounds and inverted bounds. Show that replacing proposed tests cannot hide a wrong answer or regression. Never send grading cases or results to the models. Refuse to start without a configured sealed test image.
+- AC-03: Produce a SPEC-006-r2 measured pair for the checkout revision and its aggregate scorecard. A refusal, exhausted limit or failed strategy gate counts as undelivered with both checks false. Unknown pricing stays null. Missing token counts, model transport errors or grading infrastructure failure stop the pilot with no score. Never print model content, code, test output or raw exception details.
+- AC-04: Only an owner-initiated manual main run in the factory repository may start the evaluation job. Use the existing agent environment, read-only repository access and OIDC. No user-supplied code or task inputs. Pin checkout to the event revision, build the existing sealed image, limit the job to 20 minutes and run one pair. No repository writes or deployment authority.
+
+## Verification
+
+For T01 use controlled model replies, a fake clock or elapsed time checks and test doubles for sealed execution. Verify both strategies, independent test inputs, rejected work, stop limits, price propagation and absence of private test strings. Exercise the evaluator's cases against known correct and broken trusted examples. For T02 compare the parsed workflow against the required restrictions before merge. After merge dispatch once on main and check the measured output against the workflow revision. A completed one-pair run demonstrates the pipeline, not a reliable advantage for either strategy.
+
+## Tasks
+
+- T01: AC-01, AC-02, AC-03
+- T02: AC-04
