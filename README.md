@@ -10,6 +10,8 @@ Set the regions, names, budget and first day of the initial budget month. Keep t
 
 The app release does not read local files. In the factory repository's `azure-dev` GitHub environment, set the Actions secret `AZURE_RESOURCE_GROUP` to the deployed group name. Keep `WEBAPP_NAME` and the OIDC identity settings aligned with that deployment. The group name selects the destination; it does not grant Azure access.
 
+In **Settings > Environments > azure-dev > Deployment branches and tags**, choose **Selected branches and tags**. Add only the branch `main`, with no tag rules. GitHub enforces this setting separately from the workflow files. Both app and agent releases require a successful build on `main`, including manual releases. Pull requests can still run tests without deploying.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
