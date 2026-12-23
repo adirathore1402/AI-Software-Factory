@@ -6,7 +6,7 @@ Let the maintainer compare a single coding agent with the factory team on the sa
 
 ## Scope
 
-The separate implementation task adds one command, `python factory/pilot.py`, for a trusted checkout with existing Foundry access and a sealed test image. Each invocation evaluates exactly the clamp request from SPEC-007-r1. It reads the starting product files once, uses the current Git HEAD as revision and never saves proposals. Use a fresh agent session per strategy. No task arguments or user prompts.
+The separate implementation task adds one command, `python factory/pilot.py`, for a trusted checkout with existing Foundry access and a sealed test image. Each invocation evaluates exactly the clamp request from SPEC-007-r1. Resolve Git HEAD once and read the starting product files directly from that commit, not the working tree or index. Use only the committed regular Python files directly under `product/src` and `product/tests`. Both strategies and the grader use that same snapshot and report that same commit. Ignore staged, unstaged and untracked changes; never save proposals. Use a fresh agent session per strategy. No task arguments or user prompts.
 
 Single goes first. It uses the existing request guard, one Developer call with the starting files and request, the existing file parser, secret and safe-source checks, the change guard and a sealed candidate test run. No generated plan, reviewer or Developer retries. Team goes second and uses the existing guarded build path unchanged, including planning, candidate tests, review and bounded correction. The same delivery test in AC-01 applies to both after their gates. Grade each completed proposal independently with the SPEC-007-r1 grader. Never feed the independent grading results or held-out test file into either generation path.
 
@@ -36,7 +36,7 @@ No workflow changes, repository writes, new cloud resources, automatic reruns, c
 
 ## Verification
 
-In the runner implementation PR simulate both agents and sealed tests. Compare their starting inputs, ensure the original files remain unchanged, and exercise independent failure, refusal, exactly 50000 tokens, eight calls and a final over-budget delivery. Compare a source-only proposal with one that also supplies a test calling clamp. The same function in `product/src/notes.py` does not count. A gate failure 35.8 ms after session start must report 35 ms. Confirm unknown prices stay unknown. Simulate missing counts and infrastructure errors and check both output streams. Validate a successful pair with the existing offline scorecard. Live execution is a separate workflow task.
+In the runner implementation PR simulate both agents and sealed tests. In a test repository change calculator.py after committing and add an untracked test. Only the committed files should appear in both starting inputs and grading. Ensure the original files remain unchanged, and exercise independent failure, refusal, exactly 50000 tokens, eight calls and a final over-budget delivery. Compare a source-only proposal with one that also supplies a test calling clamp. The same function in `product/src/notes.py` does not count. A gate failure 35.8 ms after session start must report 35 ms. Confirm unknown prices stay unknown. Simulate missing counts and infrastructure errors and check both output streams. Validate a successful pair with the existing offline scorecard. Live execution is a separate workflow task.
 
 ## Tasks
 
