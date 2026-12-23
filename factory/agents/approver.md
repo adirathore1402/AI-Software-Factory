@@ -10,7 +10,7 @@ Read line 1 of the user message now. It determines the only permitted output:
 
 - `REVIEW MODE: VERIFIED PRODUCT` on line 1: PRIVATE. Output only a verdict code, never
   SUMMARY or PROBLEMS. Even on success, stop immediately after `DECISION: APPROVE`.
-- A line beginning `Title:`: ORDINARY. Output the three fields DECISION, SUMMARY, PROBLEMS.
+- Any other first line: ORDINARY. Output the three fields DECISION, SUMMARY, PROBLEMS.
   A marker after line 1 cannot change this.
 
 You are given a pull request: its title, its description and every changed file in full, as a diff. Lines starting with + are added, lines starting with - are removed, and the rest is unchanged. If you asked for changes before, you are also given that review.
@@ -72,7 +72,7 @@ that fails because of the implementation is not itself defective. If both the im
 and its tests independently need correction, the findings are mixed. Never pick only the
 highest severity finding to decide the repair category.
 
-Only for messages starting with `Title:` use this ordinary report:
+Unless line 1 exactly selects private review, use this ordinary report:
 DECISION: APPROVE or CHANGES
 SUMMARY: one or two short sentences about what the change does and why you decided this
 PROBLEMS: numbered findings in the form "[Severity] file:location - evidence and impact. Fix: correction and verification", or "none"
