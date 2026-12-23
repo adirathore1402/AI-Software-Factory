@@ -60,6 +60,7 @@ jobs:
       cancel-in-progress: true
     outputs:
       state: ${{ steps.review.outputs.state }}
+      branch: ${{ steps.pr.outputs.branch }}
     environment: factory
     permissions:
       contents: read
@@ -80,7 +81,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_HEAD: ${{ inputs.revision }}
         run: |
-          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,isDraft)
+          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,headRefName,isDraft)
+          echo "branch=$(jq -er .headRefName <<< "$pr")" >> "$GITHUB_OUTPUT"
           test "$(jq -r .baseRefName <<< "$pr")" = "$DEFAULT_BRANCH" || { echo "::error::Expected the default branch"; exit 1; }
           sha=$(jq -er .headRefOid <<< "$pr")
           if [ -n "$EXPECTED_HEAD" ]; then
@@ -158,8 +160,8 @@ jobs:
     timeout-minutes: 20
     # Never cancelled, so a merge is always followed by its releases.
     concurrency:
-      group: merge-${{ github.event.pull_request.number || inputs.pr }}
-      cancel-in-progress: false
+      group: activity-${{ needs.review.outputs.branch }}
+      queue: max
     permissions:
       actions: write
       checks: read

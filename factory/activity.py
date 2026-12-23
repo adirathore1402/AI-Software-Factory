@@ -1,12 +1,14 @@
 """Render trusted GitHub records, never submitted prose, on both sides of a task."""
 
+import base64
 import json
 import os
 import re
+import tomllib
 from pathlib import Path
 
 from github_api import BOT_LOGIN, api, api_list
-from merge_pr import changed_paths, needed_releases, rejected
+from merge_pr import changed_paths, rejected
 from product_request import closing_issues, request_record
 from spec_issues import approved_spec, require, tracked
 from specs import FACTORY_REPO
@@ -100,6 +102,16 @@ def release(name, sha):
     return label, "passed" if run["conclusion"] == "success" else "failed"
 
 
+def historical_releases(merge, paths):
+    blob = api(f"contents/factory.toml?ref={merge}")
+    require(blob["encoding"] == "base64", "Missing release configuration")
+    rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
+    for name, patterns in rules.items():
+        require(re.fullmatch(r"[\w.-]+\.ya?ml", name), "Unexpected release name")
+        if any(path.startswith(p) if p.endswith("/") else path == p for p in patterns for path in paths):
+            yield name
+
+
 def progress(pr, writer):
     n, sha = pr["number"], pr["head"]["sha"]
     tests, review, action, build, approval = checks(sha)
@@ -112,7 +124,7 @@ def progress(pr, writer):
         merge = pr["merge_commit_sha"]
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
-        for name in needed_releases(changed_paths(n)):
+        for name in historical_releases(merge, changed_paths(n)):
             link, state = release(name, merge)
             lines.append(f"- Release {link}: {state}")
             states.add(state)
@@ -142,19 +154,27 @@ def publish(number, body):
 
 def refresh(branch, requested=0):
     owner = FACTORY_REPO.split("/")[0]
+    task = TASK.fullmatch(branch)
+    if task:
+        key, part = task.groups()
+        sha, number = tracked(key, part)
+    else:
+        number = int(branch.split("-")[-1])
     pulls = api_list(f"pulls?state=all&head={owner}:{branch}&base=main&per_page=100")
-    latest = max((p["number"] for p in pulls if p["head"]["ref"] == branch
-                  and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO), default=None)
+    linked = [p for p in pulls if p["head"]["ref"] == branch
+              and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO
+              and closing_issues(p["body"] or "") == [str(number)]]
+    require(not pulls or linked, "Wrong task link")
+    current = max(linked, key=lambda p: (p["state"] == "open", bool(p.get("merged_at")),
+                                        p.get("closed_at") or "", p["number"]), default=None)
+    latest = current["number"] if current else None
     target = requested or latest
     pr = api(f"pulls/{target}") if target else None
     if pr:
         require(pr["number"] == target and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
                 and pr["head"]["repo"]["full_name"] == FACTORY_REPO, "PR changed")
         body = pr["body"] or ""
-    task = TASK.fullmatch(branch)
     if task:
-        key, part = task.groups()
-        sha, number = tracked(key, part)
         source = f"[{key}]({URL}/blob/{sha}/specs/{key}.md) / {part}"
         if pr:
             require(closing_issues(body) == [str(number)], "Wrong task link")

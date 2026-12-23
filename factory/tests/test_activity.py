@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,8 @@ def work(monkeypatch):
     monkeypatch.setattr(a, "api_list", lambda path, *args: data[path.split("?")[0]])
 
     def api(path, *args):
+        if path == "contents/factory.toml?ref=M":
+            return dict(encoding="base64", content=base64.b64encode(b'[releases]\n"release.yml"=["product/"]'))
         if path.startswith("actions/runs/"):
             return data[path]
         if path == "pulls/21":
@@ -128,7 +131,7 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
         a.refresh(pr["head"]["ref"])
     records["git/ref/tags/factory-request/issue-20"] = dict(object=dict(type="commit", sha=original))
     pr.update(body="Closes #30")
-    with pytest.raises(product.Problem, match="Closes #20"):
+    with pytest.raises(SystemExit, match="Wrong task link"):
         a.refresh(pr["head"]["ref"])
     assert not data["issues/20/comments"] and not data["issues/21/comments"]
     pr.update(body="Closes #20")
@@ -155,6 +158,35 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
     a.refresh(branch, 21)
     assert "#21" in data["issues/21/comments"][0]["body"]
     assert "Waiting for a PR" in data["issues/20/comments"][0]["body"]
+    data["pulls"][1]["state"] = "closed"
+    a.refresh(branch, 21)
+    assert data["issues/20/comments"][0]["body"] == data["issues/21/comments"][0]["body"]
+
+
+def test_premerge_and_build_publish_in_the_same_queue(work):
+    import yaml
+    folder = a.Path(a.__file__).parents[1] / ".github" / "workflows"
+    branch, pr, data = work
+    data["pulls"].append(pr)
+    groups = []
+    for workflow, job, field in [("approve", "merge", "needs.review.outputs.branch"),
+                                 ("activity", "refresh", "matrix.target.branch")]:
+        config = yaml.safe_load((folder / f"{workflow}.yml").read_text(encoding="utf-8"))
+        lock = config["jobs"][job]["concurrency"]
+        assert lock["queue"] == "max"
+        groups.append(lock["group"].replace("${{ " + field + " }}", branch))
+        a.refresh(branch, 21)
+    assert groups[0] == groups[1] and branch in groups[0]
+    assert len(data["issues/20/comments"]) == len(data["issues/21/comments"]) == 1
+
+
+def test_release_rules_pinned_to_merge(monkeypatch):
+    def read(path):
+        prefix = "old" if path.endswith("ref=M") else "new"
+        text = f'[releases]\n"{prefix}.yml"=["src/"]'
+        return dict(encoding="base64", content=base64.b64encode(text.encode()))
+    monkeypatch.setattr(a, "api", read)
+    assert list(a.historical_releases("M", {"src/a"})) == ["old.yml"]
 
 
 def test_activity_never_replaces_review_feedback():
