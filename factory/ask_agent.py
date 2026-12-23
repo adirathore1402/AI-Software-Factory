@@ -19,6 +19,8 @@ from telemetry import AGENTS
 MAX_READS = 12
 MAX_CONTEXT = 80_000
 INSUFFICIENT = "Insufficient evidence in the inspected repository."
+ATTEMPTS = "Tool attempt limit reached. No supported answer published."
+CONTEXT = "Conversation context limit reached. No supported answer published."
 
 
 def render(steps, lines):
@@ -53,57 +55,97 @@ def validate_selection(agent, records):
         raise Problem("Unknown agent or invalid record selection")
 
 
+class Investigation:
+    def __init__(self, session, agent, records):
+        self.session = session
+        self.agent = agent
+        self.records = records
+        self.entries = {"": True}
+        self.seen = set()
+        self.lines = {}
+
+    async def execute(self, call):
+        args = json.loads(call.arguments)
+        field = {"github_search": "query", "github_read": "key"}.get(call.name)
+        if not field or not isinstance(args, dict) or args.keys() != {field} or not isinstance(args[field], str):
+            raise Problem("Invalid tool request")
+        value = args[field]
+        if (field, value) in self.seen:
+            print("Duplicate request")
+            return "Already read. Use the previous result or choose another key."
+        if field == "query":
+            check_secrets({"Search": value})
+            paths = await github_mcp.search(self.session, value)
+            self.seen.add((field, value))
+            print(f"{self.agent} -> {github_mcp.SEARCH}: {len(paths)} hints")
+            if not paths:
+                return "No matches. Try another term or browse with an empty key."
+            return "Hints only. List parents from root before reading: " + json.dumps(paths)
+        if value in self.records:
+            data = await github_mcp.record(self.session, value, self.records)
+            check_secrets({"Live record": data})
+            tool = github_mcp.ISSUE if value.startswith("issue:") else github_mcp.PULL
+            evidence = f"{tool}: {value} (live)"
+        elif value in self.entries:
+            directory = self.entries[value]
+            data = await github_mcp.read(self.session, value, directory=directory)
+            if isinstance(data, list) != directory:
+                raise github_mcp.ReadError("Unexpected repository entry type")
+            evidence = f"{github_mcp.TOOL}: {value or '/'} at {os.environ['GITHUB_SHA']}"
+        elif github_mcp.valid_path(value):
+            print("Undiscovered path")
+            return "Not listed. List the parent first, starting with the empty root key. Use only listed paths."
+        else:
+            raise Problem("Unauthorized read")
+        self.seen.add((field, value))
+        print(f"{self.agent} -> {evidence}")
+        if isinstance(data, list):
+            names = [name for name in data if re.fullmatch(r"[\w.-]+/?", name, re.ASCII)
+                     and name.rstrip("/") not in (".", "..")]
+            for name in names:
+                self.entries[(value + "/" if value else "") + name.rstrip("/")] = name.endswith("/")
+            return json.dumps(names)
+        source = data.split("\n")
+        if source[-1] == "":
+            source.pop()
+        self.lines[value] = len(source)
+        return "\n".join(f"{i}: {line}" for i, line in enumerate(source, 1))
+
+
 async def answer(question, ask, session, *, agent, records=()):
     validate_selection(agent, records)
     if not question.strip() or not question.isprintable() or len(question) > 500:
         raise Problem("Invalid question")
     check_secrets({"Question": question})
-    reads, lines = {}, {}
-    directories = {"": True}
-    for remaining in range(MAX_READS, -1, -1):
-        prompt = json.dumps({"question": question, "records": records, "reads": reads, "remaining": remaining},
-                            ensure_ascii=False)
-        if len(prompt) > MAX_CONTEXT:
-            return INSUFFICIENT
-        reply = json.loads(ask(agent, "FACTORY QUESTION\n" + prompt))
-        if reply == {"insufficient": True}:
-            return INSUFFICIENT
-        if isinstance(reply, dict) and reply.keys() == {"steps"}:
-            return render(reply["steps"], lines)
-        if not isinstance(reply, dict) or reply.keys() != {"read"}:
-            raise Problem("Expected a content read")
-        path = reply["read"]
-        if not remaining or not isinstance(path, str) or path in reads:
-            return INSUFFICIENT
-        async with asyncio.timeout(30):
-            if path in records:
-                data = await github_mcp.record(session, path, records)
-                check_secrets({"Live record": data})
-                tool = github_mcp.ISSUE if path.startswith("issue:") else github_mcp.PULL
-                evidence = f"{tool}: {path} (live)"
-            elif path in directories:
-                data = await github_mcp.read(session, path, directory=directories[path])
-                if isinstance(data, list) != directories[path]:
-                    raise github_mcp.ReadError("Unexpected repository entry type")
-                evidence = f"{github_mcp.TOOL}: {path or '/'} at {os.environ['GITHUB_SHA']}"
-            else:
-                return INSUFFICIENT
-        if isinstance(data, list):
-            names = [name for name in data if re.fullmatch(r"[\w.-]+/?", name, re.ASCII)
-                     and name.rstrip("/") not in (".", "..")]
-            for name in names:
-                directories[(path + "/" if path else "") + name.rstrip("/")] = name.endswith("/")
-            reads[path] = names
-        else:
-            if len(data) > MAX_CONTEXT:
-                return INSUFFICIENT
-            source = data.split("\n")
-            if source[-1] == "":
-                source.pop()
-            lines[path] = len(source)
-            reads[path] = "\n".join(f"{i}: {line}" for i, line in enumerate(source, 1))
-        print(f"{agent} -> {evidence}")
-    return INSUFFICIENT
+    investigation = Investigation(session, agent, records)
+    prompt = json.dumps({"question": question, "records": records}, ensure_ascii=False)
+    history = [{"role": "user", "content": "FACTORY QUESTION\n" + prompt}]
+    remaining = MAX_READS
+    while True:
+        if len(json.dumps(history, ensure_ascii=False)) > MAX_CONTEXT:
+            return CONTEXT
+        response = ask(agent, history.copy())
+        calls = [item for item in response.output if item.type == "function_call"]
+        if not calls:
+            reply = json.loads(orchestrator.final_answer(response))
+            if reply == {"insufficient": True}:
+                return INSUFFICIENT if remaining else ATTEMPTS
+            if not isinstance(reply, dict) or reply.keys() != {"steps"}:
+                raise Problem("Expected a supported answer")
+            result = render(reply["steps"], investigation.lines)
+            if not set(records) <= {step["path"] for step in reply["steps"]}:
+                raise Problem("Missing selected record citations")
+            return result
+        for call in calls:
+            if not remaining:
+                return ATTEMPTS
+            remaining -= 1
+            async with asyncio.timeout(30):
+                output = await investigation.execute(call)
+            history.append({"type": "function_call", "name": call.name, "arguments": call.arguments,
+                            "call_id": call.call_id})
+            history.append({"type": "function_call_output", "call_id": call.call_id,
+                            "output": f"{remaining} attempts left.\n{output}"})
 
 
 async def main():
@@ -114,8 +156,8 @@ async def main():
     except Problem as error:
         raise SystemExit(str(error)) from None
     try:
-        async with github_mcp.connect(records=records) as session:
-            with orchestrator.connect() as ask:
+        async with github_mcp.connect(records=records, discovery=True) as session:
+            with orchestrator.connect(question=True) as ask:
                 result = await answer(os.environ["QUESTION"], ask, session, agent=agent, records=records)
     except* (github_mcp.ReadError, OSError, TimeoutError):
         raise SystemExit("GitHub MCP or agent unavailable. No fallback used.") from None
@@ -127,7 +169,7 @@ async def main():
         print(f"Cited {path}:{start}-{end}")
     for key in re.findall(r"\[Live ([a-z]+:\d+)\]", result):
         print(f"Cited live {key}")
-    print("Published cited steps." if result != INSUFFICIENT else INSUFFICIENT)
+    print(result if result in (INSUFFICIENT, CONTEXT, ATTEMPTS) else "Published cited steps.")
 
 
 if __name__ == "__main__":

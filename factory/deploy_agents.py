@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 from azure.ai.projects import AIProjectClient
-from azure.ai.projects.models import PromptAgentDefinition, Reasoning
+from azure.ai.projects.models import FunctionTool, PromptAgentDefinition, Reasoning
 from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.identity import AzureCliCredential
 from dotenv import load_dotenv
@@ -30,6 +30,13 @@ def read_instructions(path):
     if not body.strip():
         raise SystemExit(f"{path.name}: instructions are empty")
     return yaml.safe_load(settings), body.strip()
+
+
+def question_tool(name, field, description):
+    return FunctionTool(name=name, description=description, strict=True, parameters={
+        "type": "object", "properties": {field: {"type": "string"}},
+        "required": [field], "additionalProperties": False,
+    })
 
 
 def read_agent(path):
@@ -55,7 +62,12 @@ def read_agent(path):
         model=settings["model"],
         instructions=f"{question}\n\n{instructions}",
         reasoning=Reasoning(effort=settings["reasoning"]),
-        tools=[],
+        tools=[
+            question_tool("github_search", "query", "FACTORY QUESTION only. Search this repository for simple "
+                          "words or an identifier. Returns path hints only; no qualifiers."),
+            question_tool("github_read", "key", "FACTORY QUESTION only. Read an authorized live record key or "
+                          "a listed path at the pinned commit. Empty string lists root. List each parent first."),
+        ],
     )
     return settings["name"], definition
 

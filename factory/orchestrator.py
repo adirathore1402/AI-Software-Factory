@@ -170,7 +170,7 @@ def final_answer(response, *, verbatim=False):
 
 
 @contextmanager
-def connect(*, on_usage=None, verbatim=False):
+def connect(*, on_usage=None, verbatim=False, question=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -199,6 +199,10 @@ def connect(*, on_usage=None, verbatim=False):
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
+                if question:
+                    return response
+                if any(item.type == "function_call" for item in response.output):
+                    raise Stopped("Unexpected tool request outside question mode")
                 return final_answer(response, verbatim=verbatim)
 
         yield ask

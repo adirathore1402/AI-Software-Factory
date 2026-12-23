@@ -248,6 +248,16 @@ def test_only_the_final_answer_is_used(items, expected):
     assert orchestrator.final_answer(response(*items)) == expected
 
 
+def test_only_question_mode_receives_function_calls(foundry):
+    result = response()
+    result.output.append(MagicMock(type="function_call"))
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
+        ask("Planner", "Plan this")
+    with orchestrator.connect(question=True) as ask:
+        assert ask("Planner", "FACTORY QUESTION") is result
+
+
 def test_strict_review_preserves_whitespace_in_final_answer(foundry):
     text = " DECISION: APPROVE\n\n"
     foundry.client.responses.create.return_value = response(("commentary", "Checking"), ("final_answer", text))
