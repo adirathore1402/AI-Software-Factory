@@ -311,6 +311,21 @@ def test_large_page_stops_remaining_parallel_fetches():
     ask.assert_called_once()
 
 
+def test_learn_cannot_answer_live_deployment_status(reader):
+    ask = responses({"insufficient": True})
+    session = SimpleNamespace(call_tool=AsyncMock())
+    question = "Is the production deployment running now?"
+    output = asyncio.run(questions.answer(question, ask, session, agent="Reviewer", topic="azure-functions"))
+    assert output == "Insufficient evidence in Microsoft Learn."
+    assert json.loads(ask.call_args.args[1][0]["content"].split("\n", 1)[1])["learn_topic"] == "azure-functions"
+    reader.assert_not_awaited()
+    session.call_tool.assert_not_awaited()
+    with pytest.raises(Problem, match="Expected a Learn read"):
+        asyncio.run(questions.answer(question, responses({"read": ""}), session,
+                                     agent="Reviewer", topic="azure-functions"))
+    reader.assert_not_awaited()
+
+
 def test_answer_must_cite_each_requested_record(monkeypatch):
     record = AsyncMock(return_value="open")
     monkeypatch.setattr(questions.github_mcp, "record", record)
