@@ -197,6 +197,7 @@ def test_check_only_reports(github, monkeypatch, capsys):
 
 @pytest.mark.parametrize("files, started", [
     ([{"filename": "README.md"}], []),
+    ([{"filename": ".github/skills/pr-review/SKILL.md"}], ["release-agents.yml"]),
     ([{"filename": "product/app.py"}], ["release.yml"]),
     ([{"filename": "docs/app.py", "previous_filename": "product/app.py"}], ["release.yml"]),
     ([{"filename": "product/app.py"}, {"filename": "factory/agents/planner.md"}], ["release.yml", "release-agents.yml"]),
