@@ -9,9 +9,9 @@ import merge_pr
 
 
 def pull(**changes):
-    same_repo = {"repo": {"id": 1}}
+    same_repo = {"repo": {"id": 1, "default_branch": "main"}}
     return {"state": "open", "draft": False, "base": {"ref": "main", **same_repo},
-            "head": {"sha": "new", **same_repo}, **changes}
+            "head": {"ref": "feature/example", "sha": "new", **same_repo}, **changes}
 
 
 def review(state):
@@ -63,9 +63,16 @@ def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
     fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]],
                            merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0,
-                           body=None, issues=[], issue_result=0)
+                           body=None, issues=[], issue_result=0, merged=True, pushes=[], open_pulls=[],
+                           default_branch="main", push_error=None,
+                           branches=[{"name": "feature/example", "protected": False, "commit": {"sha": "new"}}])
 
     def run(command, **options):
+        if command[0] == "git":
+            fake.pushes.append(command)
+            if fake.push_error:
+                raise fake.push_error
+            return SimpleNamespace(returncode=0)
         if command[1] == "issue":
             fake.issues.append(command[2:])
             return SimpleNamespace(returncode=fake.issue_result)
@@ -84,7 +91,11 @@ def github(monkeypatch):
             }}}}
         elif path.endswith("/merge"):
             fake.merges.append(command)
-            answer = {}
+            answer = {"merged": fake.merged}
+        elif "/branches?" in path:
+            answer = [fake.branches]
+        elif "/pulls?" in path:
+            answer = [fake.open_pulls]
         elif "/statuses" in path:
             answer = [fake.statuses.pop(0)]
         elif "/check-runs" in path:
@@ -93,6 +104,7 @@ def github(monkeypatch):
             answer = [fake.files]
         else:
             answer = pull(title="Title", body=fake.body)
+            answer["base"]["repo"]["default_branch"] = fake.default_branch
         return SimpleNamespace(stdout=json.dumps(answer))
 
     monkeypatch.setattr(merge_pr.subprocess, "run", run)
@@ -114,7 +126,54 @@ def test_waits_then_squash_merges_the_checked_commit(github):
 
 def test_reads_comments_right_before_merging(github):
     merge_pr.main()
-    assert github.paths[-2:] == ["graphql", "repos/owner/repo/pulls/7/merge"]
+    index = github.paths.index("repos/owner/repo/pulls/7/merge")
+    assert github.paths[index - 1] == "graphql"
+
+
+@pytest.mark.parametrize("on_github", [True, False])
+def test_deletes_only_the_merged_tip_in_the_right_repo(github, monkeypatch, on_github):
+    if on_github:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    merge_pr.main()
+    [command] = github.pushes
+    assert "--force-with-lease=refs/heads/feature/example:new" in command
+    assert command[-2:] == ["https://github.com/owner/repo.git", ":refs/heads/feature/example"]
+
+
+@pytest.mark.parametrize("case", ["gone", "changed", "protected", "default", "base", "head"])
+def test_leaves_other_branches_alone(github, case):
+    if case == "gone":
+        github.branches.clear()
+    elif case == "changed":
+        github.branches[0]["commit"]["sha"] = "newer"
+    elif case == "protected":
+        github.branches[0]["protected"] = True
+    elif case == "default":
+        github.default_branch = "feature/example"
+    else:
+        other = {"head": {"ref": "other"}, "base": {"ref": "main"}}
+        other[case]["ref"] = "feature/example"
+        github.open_pulls = [other]
+    merge_pr.main()
+    assert not github.pushes
+
+
+def test_no_cleanup_or_release_if_merge_not_confirmed(github, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.merged = False
+    github.files = [{"filename": "product/app.py"}]
+    with pytest.raises(SystemExit, match="Not merged"):
+        merge_pr.main()
+    assert not github.pushes and not github.started
+
+
+def test_cleanup_failure_warns_without_stopping_release(github, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.push_error = merge_pr.subprocess.CalledProcessError(1, ["git", "push"])
+    github.files = [{"filename": "product/app.py"}]
+    merge_pr.main()
+    assert github.started == ["release.yml"]
+    assert "::warning::Merged #7" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("statuses, merges", [([status()], 1), ([], 0)])
@@ -133,7 +192,7 @@ def test_check_only_reports(github, monkeypatch, capsys):
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--check"])
     merge_pr.main()
     assert capsys.readouterr().out.startswith("merge:")
-    assert not github.merges
+    assert not github.merges and not github.pushes
 
 
 @pytest.mark.parametrize("files, started", [
