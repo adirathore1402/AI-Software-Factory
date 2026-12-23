@@ -2,9 +2,11 @@
 
 ## Product ask
 
-When a factory task PR opens, let the maintainer see whether its linked GitHub Issue is eligible for review instead of losing the review to a missing read permission.
+Let the factory reviewer read a task's linked GitHub Issue so an eligible PR reaches the Approver.
 
 ## Scope
+
+This document defines a future repair. Its merge creates the tracking Issue for T01, not a permission change. The workflow change and evidence for both criteria belong to the separate implementation PR for that Issue.
 
 The `review` job of `.github/workflows/approve.yml` must read the linked Issue's numeric ID, creator and state. The pilot stopped at the Issue lookup before reaching the Approver. Add only `issues: read` to this job's existing token permissions. Keep `contents: read`, `pull-requests: write`, `statuses: write` and `id-token: write` for the existing review operations. The separate merge job keeps its current permissions.
 
@@ -21,7 +23,7 @@ No new credentials, changes to merge authority, exceptions to task checks or cha
 
 ## Verification
 
-For AC-01 compare the two parsed workflow permission maps. For AC-02 run the existing task check with the open task and a closed task. After the fix reaches main, repeat the review on PR #71 and confirm that the workflow logs a completed Approver call instead of stopping at the Issue lookup.
+For AC-01 compare the two parsed workflow permission maps. For AC-02 run the existing task check with the open task and a simulated closed task, without changing the live Issue. Record the observed results in the T01 PR. After the fix reaches main, repeat the review on PR #71 and confirm that the workflow logs a completed Approver call instead of stopping at the Issue lookup.
 
 ## Tasks
 
