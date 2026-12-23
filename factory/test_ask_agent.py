@@ -112,6 +112,23 @@ def test_throttling_retries_only_one_model_turn(reader, monkeypatch):
     assert ask.call_args_list[1] == ask.call_args_list[2]
 
 
+@pytest.mark.parametrize("invalid,error", [("{", json.JSONDecodeError), ('{"wrong":[]}', Problem)])
+@pytest.mark.parametrize("corrected", [True, False])
+def test_invalid_final_response_has_one_correction(reader, invalid, error, corrected):
+    reply = responses({})()
+    reply.output[0].content[0].text = invalid
+    valid = responses({"steps": [{"text": "Done.", "path": "src/flow.py", "start": 1, "end": 1}]})()
+    reads = responses({"read": ""}, {"read": "src"}, {"read": "src/flow.py"})
+    ask = Mock(side_effect=[reads(), reads(), reads(), reply, valid if corrected else reply])
+    attempt = questions.answer("Check.", ask, None, agent="Planner")
+    if corrected:
+        assert "src/flow.py#L1-L1" in asyncio.run(attempt)
+    else:
+        with pytest.raises(error):
+            asyncio.run(attempt)
+    assert ask.call_count == 5 and reader.await_count == 3
+
+
 def test_budget_stops_before_an_extra_read(reader, monkeypatch):
     monkeypatch.setattr(questions, "MAX_READS", 1)
     assert run({"read": ""}, {"read": "src"})[0] == questions.ATTEMPTS

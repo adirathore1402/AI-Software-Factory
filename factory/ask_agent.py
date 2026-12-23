@@ -141,23 +141,23 @@ async def answer(question, ask, session, *, agent, records=()):
             continue
         calls = [item for item in response.output if item.type == "function_call"]
         if not calls:
-            reply = json.loads(orchestrator.final_answer(response))
-            if reply == {"insufficient": True}:
-                return INSUFFICIENT if remaining else ATTEMPTS
-            if not isinstance(reply, dict) or reply.keys() != {"steps"}:
-                raise Problem("Expected a supported answer")
             try:
+                reply = json.loads(orchestrator.final_answer(response))
+                if isinstance(reply, dict) and reply.keys() == {"insufficient"} and reply["insufficient"] is True:
+                    return INSUFFICIENT if remaining else ATTEMPTS
+                if not isinstance(reply, dict) or reply.keys() != {"steps"}:
+                    raise Problem("Expected a supported answer")
                 result = render(reply["steps"], investigation.lines)
                 if not set(records) <= {step["path"] for step in reply["steps"]}:
                     raise Problem("Missing selected record citations")
-            except Problem:
+            except (Problem, json.JSONDecodeError):
                 if corrected or not investigation.lines or not remaining:
                     raise
                 corrected = True
                 print("Answer validation failed; requesting one corrected answer.")
                 history.append({"role": "user", "content": (
                     "Read any outstanding selected records and cite each one. "
-                    "Return the final steps again using only numbered evidence actually read. "
+                    "Return only a JSON object containing steps using numbered evidence actually read. "
                     "Use exact keys and valid line ranges. Plain text only, up to 400 characters per step. "
                     "No Markdown, backticks, links, code, brackets, private values or special formatting."
                 )})
