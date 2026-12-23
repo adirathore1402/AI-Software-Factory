@@ -65,13 +65,18 @@ def test_what_the_agent_cannot_check_is_refused(title, description, diff, commit
     assert explanation
 
 
-def test_only_known_ids_and_noreply_addresses_are_allowed():
+def test_only_known_ids_and_noreply_addresses_are_allowed(capsys):
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
     ask = answer("DECISION: APPROVE")
     public = "Co-authored-by: Bot <1+Bot@" + f"users.noreply.github.com>\nvar userRoleId = '{role}'\n"
     assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
+    assert review_pr.review(ask, "Add role", "", DIFF, "", requirement=public)[0]
+    approved, reason = review_pr.review(never_asked, "Add role", "", DIFF, "", requirement=unknown)
+    logs = capsys.readouterr()
+    assert not approved and "tracked assignment" in reason
+    assert unknown not in logs.out + logs.err + reason
 
 
 @pytest.fixture

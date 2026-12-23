@@ -282,6 +282,21 @@ def test_context_denied_outside_tracked_review(foundry, agent, options):
     assert create.call_count == 1
 
 
+@pytest.mark.parametrize("first_turn", [True, False])
+def test_multiple_lookups_are_individually_refused(foundry, capsys, first_turn):
+    batch = lookup()
+    batch.output.append(SimpleNamespace(type="function_call", name="get_task_context",
+                                        arguments='{"task":"HiddenMarker"}', call_id="other"))
+    create = foundry.client.responses.create
+    create.side_effect = [batch] if first_turn else [lookup(), batch]
+    with orchestrator.connect(task_requirements="GoalMarker") as ask, pytest.raises(orchestrator.Stopped):
+        ask("Approver", "Check report")
+    logs = capsys.readouterr().out
+    assert logs.count("get_task_context: failed") == 2
+    assert logs.count("get_task_context: success") == (0 if first_turn else 1)
+    assert "Marker" not in logs
+
+
 @pytest.mark.parametrize("status", ["completed", "incomplete"])
 def test_repeated_lookup_is_always_audited(foundry, capsys, status):
     repeat = lookup()

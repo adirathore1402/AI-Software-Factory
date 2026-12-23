@@ -56,7 +56,8 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
     # The title and description become the squash commit message.
-    parts = {"The title": title, "The description": description, "A commit": commits}
+    parts = {"The title": title, "The description": description, "A commit": commits,
+             "The tracked assignment": requirement}
     for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
         parts = {name: re.sub(public, "", text) for name, text in parts.items()}
     try:

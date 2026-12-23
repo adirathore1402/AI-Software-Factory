@@ -179,6 +179,12 @@ def agent_model(agent):
     return "unknown"
 
 
+def reject_lookups(calls, reason):
+    for _ in calls:
+        print("get_task_context: failed")
+    raise Stopped(reason)
+
+
 def tracked_review(request, message, requirements):
     """Only a fresh, argument-free read of this review's verified assignment can precede a verdict."""
     history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + message}]
@@ -186,17 +192,18 @@ def tracked_review(request, message, requirements):
     calls = [item for item in response.output if item.type == "function_call"]
     if (response.status != "completed" or len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
             or not re.fullmatch(r"[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*", calls[0].arguments or "")):
-        print("get_task_context: failed")
-        raise Stopped("Expected one get_task_context call without arguments")
+        if not calls:
+            print("get_task_context: missing")
+        reject_lookups(calls, "Expected one get_task_context call without arguments")
     call = calls[0]
     # Stateless continuation needs the encrypted reasoning items alongside the original call.
     history.extend(response.output)
     history.append({"type": "function_call_output", "call_id": call.call_id, "output": requirements})
     print("get_task_context: success")
     result = request("Approver", history)
-    if any(item.type == "function_call" for item in result.output):
-        print("get_task_context: failed")
-        raise Stopped("Unexpected tool request after task lookup")
+    repeats = [item for item in result.output if item.type == "function_call"]
+    if repeats:
+        reject_lookups(repeats, "Unexpected tool request after task lookup")
     if result.status != "completed":
         raise Stopped("Tracked task review did not complete")
     return final_answer(result)
@@ -244,9 +251,10 @@ def connect(*, on_usage=None, verbatim=False, question=False, task_requirements=
             if task_requirements and agent == "Approver" and not question and not verbatim:
                 return tracked_review(request, message, task_requirements)
             response = request(agent, message)
-            if any(item.type == "function_call" and item.name == "get_task_context" for item in response.output):
-                print("get_task_context: denied")
-                raise Stopped("Unexpected tool request outside tracked review")
+            denied = [item for item in response.output
+                      if item.type == "function_call" and item.name == "get_task_context"]
+            if denied:
+                reject_lookups(denied, "Unexpected tool request outside tracked review")
             if question:
                 return response
             if any(item.type == "function_call" for item in response.output):
