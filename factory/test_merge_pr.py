@@ -39,6 +39,7 @@ def check(status="completed", conclusion="success", number=1):
     ("stop", {"pr": pull(state="closed")}),
     ("stop", {"pr": pull(draft=True)}),
     ("stop", {"pr": pull(base={"ref": "other", "repo": {"id": 1}})}),
+    ("stop", {"pr": pull(base={"ref": "main", "repo": {"id": 1, "default_branch": "trunk"}})}),
     ("stop", {"pr": pull(head={"sha": "new", "repo": {"id": 2}})}),
     ("stop", {"pr": pull(head={"sha": "new", "repo": None})}),
     ("stop", {"reviews": [review("APPROVED"), review("CHANGES_REQUESTED")]}),
@@ -78,6 +79,7 @@ def github(monkeypatch):
             fake.issues.append(command[2:])
             return SimpleNamespace(returncode=fake.issue_result)
         if command[1] == "workflow":
+            assert command[-2:] == ["--ref", fake.default_branch]
             if fake.failures:
                 fake.failures -= 1
                 return SimpleNamespace(returncode=1)
@@ -105,6 +107,7 @@ def github(monkeypatch):
             answer = [fake.files]
         else:
             answer = pull(title="Title", body=fake.body)
+            answer["base"]["ref"] = fake.default_branch
             answer["base"]["repo"]["default_branch"] = fake.default_branch
         return SimpleNamespace(stdout=json.dumps(answer))
 
@@ -211,6 +214,14 @@ def test_on_github_starts_only_the_needed_releases(github, monkeypatch, files, s
     assert github.started == started
 
 
+def test_merges_and_releases_on_the_project_default_branch(github, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    github.default_branch = "trunk"
+    github.files = [{"filename": "product/app.py"}]
+    merge_pr.main()
+    assert github.merges and github.started == ["release.yml"]
+
+
 @pytest.mark.parametrize("body, closed", [
     ("Closes #32. Also closes #4, and closes #32 again", ["32", "4"]),
     ("See #32", []),
@@ -238,14 +249,14 @@ def test_an_issue_that_cannot_be_closed_does_not_stop_the_release(github, monkey
 
 def test_tries_again_when_a_release_does_not_start(github):
     github.failures = 1
-    merge_pr.start_releases(["release.yml"])
+    merge_pr.start_releases(["release.yml"], "main")
     assert github.started == ["release.yml"]
 
 
 def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(github):
     github.failures = 4
     with pytest.raises(SystemExit, match="by hand: gh workflow run release.yml --ref main$"):
-        merge_pr.start_releases(["release.yml", "release-agents.yml"])
+        merge_pr.start_releases(["release.yml", "release-agents.yml"], "main")
     assert github.started == ["release-agents.yml"]
 
 

@@ -9,6 +9,7 @@ For workflow changes, GitHub Actions checks readiness but leaves the merge to a 
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -23,8 +24,8 @@ def decide(pr, reviews, threads, statuses, checks):
     """Return ("merge", "wait" or "stop", reason)."""
     if pr["state"] != "open" or pr["draft"]:
         return "stop", "The pull request is closed or a draft"
-    if pr["base"]["ref"] != "main":
-        return "stop", "The pull request does not go to main"
+    if pr["base"]["ref"] != pr["base"]["repo"].get("default_branch"):
+        return "stop", "The pull request does not go to the default branch"
     if not pr["head"]["repo"] or pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
         return "stop", "The pull request comes from another copy of the repo"
 
@@ -87,7 +88,7 @@ def comments(number):
 
 
 def needed_releases(paths):
-    """Workflow merges do not trigger push workflows. Use the project's rules from main."""
+    """Workflow merges do not trigger push workflows. Use the default branch's rules."""
     def matches(rule):
         return any(path.startswith(rule) for path in paths) if rule.endswith("/") else rule in paths
 
@@ -100,12 +101,12 @@ def changed_paths(number):
     return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
 
 
-def start_releases(names):
+def start_releases(names, branch):
     """Try each release a few times. One that fails does not stop the others."""
     failed = []
     for name in names:
         for wait in (5, 20, 60, None):
-            if subprocess.run(["gh", "workflow", "run", name, "--ref", "main"]).returncode == 0:
+            if subprocess.run(["gh", "workflow", "run", name, "--ref", branch]).returncode == 0:
                 print(f"Started {name}")
                 break
             if wait:
@@ -113,7 +114,7 @@ def start_releases(names):
         else:
             failed.append(name)
     if failed:
-        commands = ", ".join(f"gh workflow run {name} --ref main" for name in failed)
+        commands = ", ".join(f"gh workflow run {name} --ref {shlex.quote(branch)}" for name in failed)
         raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
 
 
@@ -203,7 +204,7 @@ def main():
     try:
         if on_github:
             close_issues(re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL))
-            start_releases(needed_releases(paths))
+            start_releases(needed_releases(paths), pr["base"]["ref"])
     finally:
         try:
             clean_up_branch(pr)
