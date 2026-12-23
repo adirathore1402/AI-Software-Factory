@@ -157,19 +157,20 @@ def hide_azure_details(text):
     return re.sub(r"(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "[id hidden]", text)
 
 
-def final_answer(response):
+def final_answer(response, *, verbatim=False):
     """Models may first say what they are about to do. `response.output_text` joins that to the answer."""
-    return "".join(
+    text = "".join(
         part.text
         for item in response.output
         if item.type == "message" and item.phase in (None, "final_answer")
         for part in item.content
         if part.type == "output_text"
-    ).strip()
+    )
+    return text if verbatim else text.strip()
 
 
 @contextmanager
-def connect(*, on_usage=None):
+def connect(*, on_usage=None, verbatim=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -198,7 +199,7 @@ def connect(*, on_usage=None):
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
-                return final_answer(response)
+                return final_answer(response, verbatim=verbatim)
 
         yield ask
 

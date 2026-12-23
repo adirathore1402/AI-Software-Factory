@@ -35,8 +35,18 @@ PUBLIC_IDS = {
 NOREPLY_EMAIL = r"[\w.+-]+@users\.noreply\.github\.com\b"
 
 
-def review(ask, title, description, diff, commits, previous=""):
-    """Return (approved, explanation).
+def product_decision(reply):
+    """A product rejection may carry a private category, never free-form feedback."""
+    if re.fullmatch(r"DECISION: APPROVE(?:\r?\n)?", reply):
+        return True, ""
+    match = re.fullmatch(r"DECISION: CHANGES\r?\nREPAIR: (TESTS|BEHAVIOR|MANUAL)(?:\r?\n)?", reply)
+    if match and match[1] != "MANUAL":
+        return False, match[1].lower()
+    return False, ""
+
+
+def review(ask, title, description, diff, commits, previous="", *, product=False):
+    """Return (approved, explanation or private product category).
 
     `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
     """
@@ -57,6 +67,8 @@ def review(ask, title, description, diff, commits, previous=""):
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
     if previous:
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
+    if product:
+        return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message))
     verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
     return verdict == "APPROVE", reply.partition("\n")[2].strip()
 
@@ -108,6 +120,7 @@ def main():
     from openai import OpenAIError
 
     sha = os.environ["SHA"]
+    repair = None
     try:
         if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
             raise Problem(REJECTION)
@@ -138,15 +151,18 @@ def main():
                 "Request changes if the implementation contradicts these requirements. "
                 "Do not quote the Issue text:\n" + request
             )
-        with connect() as ask:
+        with connect(verbatim=bool(issue)) as ask:
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(
                 ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
+                product=bool(issue),
             )
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:
+                if not approved and explanation in ("tests", "behavior"):
+                    repair = explanation
                 # Free-form replies can quote even a fragment of a private requirement.
                 explanation = ("Product review passed." if approved else
                                "Product review did not pass. Check the original Issue and the proposed changes.")
@@ -158,6 +174,8 @@ def main():
     Path(os.environ["COMMENT_FILE"]).write_text(as_comment(approved, explanation, sha), encoding="utf-8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"state={'success' if approved else 'failure'}\n")
+        if repair:
+            output.write(f"repair={repair}\n")
 
 
 if __name__ == "__main__":

@@ -72,6 +72,8 @@ The trusted approval workflow reads the proposed Git blob, not executable PR cod
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
 
+For a verified product PR, a rejection solely about tests or requested behavior can include a private `repair=tests` or `repair=behavior` step output. Mixed findings, safety concerns and malformed replies stay blocked without a hint. The category is not published in the review comment and does not authorize a change or a merge.
+
 ### How task Issues are created
 
 An automated spec merge dispatches **Spec Issues** on `main`. To replay a missed handoff, run `gh workflow run spec-issues.yml --ref main -f pr=64` with the merged spec PR number. The workflow checks the automatic merge, approval run, reviewed blob and current revision. It does not run proposed code or use Azure credentials. The Issues track work; they do not give the product agent permission to edit the factory.

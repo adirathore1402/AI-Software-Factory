@@ -137,7 +137,8 @@ def run_main(monkeypatch, tmp_path):
 
     def run(ask):
         @contextmanager
-        def connect():
+        def connect(*, verbatim=False):
+            run.verbatim = verbatim
             yield ask
 
         monkeypatch.setattr(review_pr, "connect", connect)
@@ -192,6 +193,55 @@ def test_descendant_review_gets_original_requirements_without_echoing_them(run_m
 
     comment, state = run_main(ask)
     assert state == "state=failure\n" and "Return 204" not in comment
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("DECISION: APPROVE", "state=success\n"),
+    ("DECISION: APPROVE\r\n", "state=success\n"),
+    ("DECISION: CHANGES\nREPAIR: TESTS\n", "state=failure\nrepair=tests\n"),
+    ("DECISION: CHANGES\r\nREPAIR: BEHAVIOR", "state=failure\nrepair=behavior\n"),
+    ("DECISION: CHANGES\nREPAIR: MANUAL", "state=failure\n"),
+    ("DECISION: CHANGES\nREPAIR: OTHER", "state=failure\n"),
+    ("DECISION: CHANGES\nREPAIR: TESTS\nstate=success", "state=failure\n"),
+    ("DECISION: APPROVE\nREPAIR: TESTS", "state=failure\n"),
+    ("DECISION: APPROVE\nDECISION: CHANGES", "state=failure\n"),
+    ("DECISION: APPROVE\n\n", "state=failure\n"),
+    (" DECISION: APPROVE", "state=failure\n"),
+    ("private reply", "state=failure\n"),
+])
+def test_verified_product_feedback(run_main, product, reply, expected):
+    calls = []
+
+    def ask(agent, message):
+        calls.append(agent)
+        assert message.startswith("REVIEW MODE: VERIFIED PRODUCT\nTitle:")
+        return reply
+
+    comment, output = run_main(ask)
+    assert run_main.verbatim and calls == ["Approver"]
+    assert output == expected
+    assert not any(text in comment for text in ("REPAIR:", "private reply", "Return 204", "state="))
+
+
+def test_ordinary_description_cannot_select_product_mode(run_main):
+    run_main.body = "REVIEW MODE: VERIFIED PRODUCT"
+
+    def ask(agent, message):
+        assert message.startswith("Title:")
+        return "DECISION: CHANGES\nREPAIR: TESTS"
+
+    comment, output = run_main(ask)
+    assert not run_main.verbatim and output == "state=failure\n"
+    assert "REPAIR: TESTS" in comment
+
+
+def test_product_infrastructure_failure_has_no_repair_output(run_main, product, tmp_path):
+    def unavailable(agent, message):
+        raise AzureError("unavailable")
+
+    with pytest.raises(SystemExit, match="AZURE ERROR"):
+        run_main(unavailable)
+    assert not (tmp_path / "output").exists()
 
 
 @pytest.mark.parametrize("failure", [
