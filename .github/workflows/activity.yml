@@ -1,0 +1,73 @@
+name: Factory activity
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        required: true
+        type: number
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Refresh the linked implementation PR and Issue
+        required: true
+        type: number
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, closed]
+  workflow_run:
+    workflows: [Spec Issues, Build, Release, Release agents]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: read
+  statuses: read
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  locate:
+    if: github.repository == 'adirathore1402/AI-Software-Factory' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      branches: ${{ steps.find.outputs.branches }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+        run: python3 factory/activity.py
+
+  refresh:
+    needs: locate
+    if: needs.locate.outputs.branches != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.locate.outputs.branches) }}
+    concurrency:
+      group: activity-${{ matrix.branch }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ACTIVITY_BRANCH: ${{ matrix.branch }}
+        run: python3 factory/activity.py

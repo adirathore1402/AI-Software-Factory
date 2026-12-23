@@ -111,7 +111,8 @@ def read_commits(sha):
 
 def last_review(comments):
     """Return this workflow's own last comment if it asked for changes."""
-    own = [comment["body"] for comment in comments if comment["viewerDidAuthor"]]
+    own = [comment["body"] for comment in comments if comment["viewerDidAuthor"]
+           and comment["body"].startswith((f"### {CHANGES_HEADING}", "### ✅ Approval bot: approved"))]
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 

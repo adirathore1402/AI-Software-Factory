@@ -1,0 +1,111 @@
+import pytest
+
+import activity as a
+import review_pr
+
+
+@pytest.fixture
+def work(monkeypatch):
+    branch = "task/SPEC-032-r1/T01"
+    pr = dict(number=21, head=dict(ref=branch, repo=dict(full_name=a.FACTORY_REPO), sha="A"),
+              base=dict(ref="main"), user=dict(type="User", login=a.FACTORY_REPO.split("/")[0]),
+              body="Closes #20\nImplementation: Chat-assisted\nHiddenGoal", state="open", merged=False)
+    data = {"pulls": [], "commits/A/check-runs": [], "commits/A/statuses": [],
+            "issues/20/comments": [], "issues/21/comments": []}
+    monkeypatch.setattr(a, "tracked", lambda *_: ("abc", 20))
+    monkeypatch.setattr(a, "api_list", lambda path, *args: data[path.split("?")[0]])
+
+    def api(path, *args):
+        if path == "pulls/21":
+            return pr
+        assert path in ("issues/20/comments", "issues/21/comments", "issues/comments/20", "issues/comments/21")
+        body = args[-1].removeprefix("body=")
+        if args[1] == "POST":
+            data[path].append(dict(id=int(path.split("/")[1]), user=dict(login=a.BOT_LOGIN), body=body))
+        else:
+            number = path.split("/")[-1]
+            data[f"issues/{number}/comments"][-1]["body"] = body
+
+    monkeypatch.setattr(a, "api", api)
+    return branch, pr, data
+
+
+def test_both_pages_follow_current_head_and_restore_missing_reports(work, monkeypatch):
+    branch, pr, data = work
+    issue, pull = data["issues/20/comments"], data["issues/21/comments"]
+    a.refresh(branch)
+    assert "SPEC-032-r1" in issue[0]["body"] and "Waiting for a PR" in issue[0]["body"]
+    data["pulls"].append(pr)
+    pull.append(dict(user=dict(login="SampleAuthor"), body=a.MARK + "\nApproved"))
+
+    def expect(*parts):
+        a.refresh(branch)
+        assert len(issue) == 1 and len(pull) == 2 and pull[0]["body"].endswith("Approved")
+        body = issue[0]["body"]
+        assert body == pull[-1]["body"] and all(part in body for part in parts)
+        assert all(text not in body for text in ("HiddenGoal", "PrivateTrace", "SampleAuthor"))
+        return body
+
+    expect("#20", "#21", "Opened by: owner", "Chat-assisted (reported)", "pending", "Wait for checks")
+    job = dict(id=1, app=dict(slug="github-actions"), name="test", status="completed",
+               conclusion="success", output="PrivateTrace")
+    data["commits/A/check-runs"].append(job)
+    expect("passed", "pending", "/pull/21/checks")
+    bot = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")
+    data["commits/A/statuses"].append(bot)
+    expect("passed", "approved", "Await merge")
+    pr["head"]["sha"] = "B"
+    pr["body"] = "Closes #20"
+    data["commits/B/check-runs"], data["commits/B/statuses"] = [], []
+    assert expect("Implementation: unknown", "Wait for checks").count("pending") == 2
+    data["commits/B/statuses"].append(bot)
+    data["commits/B/check-runs"].append(dict(job, conclusion="failure"))
+    expect("failed", "approved", "corrections")
+    data["commits/B/check-runs"].append(dict(job, id=2))
+    data["commits/B/statuses"].append(dict(bot, state="failure"))
+    expect("passed", "changes requested", "corrections")
+    pr["head"]["sha"] = "A"
+    pr.update(merged=True, merged_by=dict(type="Bot"), merge_commit_sha="M")
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/calculator.py"})
+    run = dict(head_sha="A", head_branch="main", id=3, event="push", status="completed", conclusion="success")
+    data["actions/workflows/release.yml/runs"] = [run]
+    expect("by: automation", "Wait for release")
+    run.update(head_sha="M", conclusion="failure")
+    expect("Release failed", "/runs/3")
+    run.update(conclusion="success")
+    result = expect("Complete.", "/runs/3): passed")
+    pull.pop()
+    issue[0]["body"] = a.MARK + "\nstale"
+    assert expect() == expect() == result
+
+
+def test_forged_link_or_missing_record_cannot_publish(work, monkeypatch):
+    branch, pr, data = work
+    data["pulls"].append(pr)
+    pr.update(body="Closes #30")
+    with pytest.raises(SystemExit, match="Wrong task"):
+        a.refresh(branch)
+    monkeypatch.setattr(a, "tracked", lambda *_: a.require(False, "Missing tag"))
+    with pytest.raises(SystemExit, match="Missing tag"):
+        a.refresh(branch)
+    assert not data["issues/20/comments"] and not data["issues/21/comments"]
+
+
+def test_product_authorship_is_limited_to_original(work, monkeypatch):
+    _, pr, data = work
+    pr["head"]["ref"] = "agent/issue-20"
+    pr.update(merged=True, merged_by=pr["user"], user=dict(type="Bot"), merge_commit_sha="M")
+    data["pulls"].append(pr)
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
+    monkeypatch.setattr(a, "request_record", lambda *_: ({"number": 20}, "original"))
+    a.refresh(pr["head"]["ref"])
+    for n in [20, 21]:
+        text = data[f"issues/{n}/comments"][0]["body"]
+        assert "factory Developer (original proposal); later edits unknown" in text
+        assert "Opened by: automation" in text and "by: owner" in text
+
+
+def test_activity_never_replaces_review_feedback():
+    changes = review_pr.as_comment(False, "Correct the result", "abc")
+    comments = [dict(viewerDidAuthor=True, body=changes), dict(viewerDidAuthor=True, body=a.MARK)]
+    assert review_pr.last_review(comments) == changes

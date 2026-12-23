@@ -158,6 +158,8 @@ After a lost response, replay looks for the exact bot-created marker across open
 
 Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual linked Issue number) in the PR and one line per assigned criterion under **How it was tested**, for example `- AC-07: test_missing_evidence passed and rejected the missing result.` Include the actual checks and observed outcomes. The Approver receives the criteria from the pinned spec. The merge script rechecks the task, active revision and evidence lines. The factory's spec-only and product-only PRs and other repositories do not need a task branch.
 
+**Factory activity** keeps a linked comment on each task Issue and implementation PR in this repository. Use `Implementation: Chat-assisted` on its own line to report assistance; the opener alone does not establish authorship. Product attribution covers the tagged original proposal, not arbitrary later edits. Check the linked Build for individual steps: failure can stop later tests from running. To restore missing reports run `gh workflow run activity.yml --ref main -f pr=NUMBER` with the implementation PR number. Reports never authorize merges.
+
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
 ## Read agent traces

@@ -121,7 +121,7 @@ jobs:
           SHA: ${{ steps.pr.outputs.sha }}
           STATE: ${{ steps.review.outputs.state }}
         run: |
-          gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body-file "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md"
           if [ "$STATE" = success ]; then text="Approved"; else text="Changes needed, see the comment"; fi
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
             -f state="$STATE" -f description="$text" -f target_url="$RUN_URL"
@@ -133,6 +133,20 @@ jobs:
         run: |
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
             -f state=error -f description="The review did not finish, see the log" -f target_url="$RUN_URL"
+
+  reviewed:
+    needs: review
+    if: always() && github.repository == 'adirathore1402/AI-Software-Factory' && needs.review.result != 'skipped'
+    permissions: &report
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/activity.yml
+    with:
+      pr: ${{ github.event.pull_request.number || inputs.pr }}
 
   merge:
     needs: review
@@ -171,3 +185,11 @@ jobs:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"
+
+  merged:
+    needs: merge
+    if: always() && github.repository == 'adirathore1402/AI-Software-Factory' && needs.merge.result != 'skipped'
+    permissions: *report
+    uses: ./.github/workflows/activity.yml
+    with:
+      pr: ${{ github.event.pull_request.number || inputs.pr }}
