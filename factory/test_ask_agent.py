@@ -298,6 +298,18 @@ def test_learn_rejects_mixed_sources_unread_citations_and_missing_service(monkey
         asyncio.run(questions.main())
 
 
+def test_large_page_stops_remaining_parallel_fetches():
+    results = [{"title": key, "contentUrl": "https://learn.microsoft.com/" + key} for key in ("one", "two")]
+    search = SimpleNamespace(isError=False, structuredContent={"results": results})
+    page = SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text="x" * 80001)])
+    session = SimpleNamespace(call_tool=AsyncMock(side_effect=[search, page]))
+    calls = [learn_call(key) for key in ("search", "learn:1", "learn:2")]
+    ask = Mock(return_value=SimpleNamespace(output=calls))
+    result = asyncio.run(questions.answer("Check.", ask, session, agent="Planner", topic="azure-functions"))
+    assert result == questions.CONTEXT and session.call_tool.await_count == 2
+    ask.assert_called_once()
+
+
 def test_answer_must_cite_each_requested_record(monkeypatch):
     record = AsyncMock(return_value="open")
     monkeypatch.setattr(questions.github_mcp, "record", record)

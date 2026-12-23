@@ -183,6 +183,8 @@ async def answer(question, ask, session, *, agent, records=(), topic=""):
                             "call_id": call.call_id})
             history.append({"type": "function_call_output", "call_id": call.call_id,
                             "output": f"{remaining} attempts left.\n{output}"})
+            if len(json.dumps(history, ensure_ascii=False)) > MAX_CONTEXT:
+                return CONTEXT
 
 
 async def main():
