@@ -248,6 +248,13 @@ def test_only_the_final_answer_is_used(items, expected):
     assert orchestrator.final_answer(response(*items)) == expected
 
 
+def test_strict_review_preserves_whitespace_in_final_answer(foundry):
+    text = " DECISION: APPROVE\n\n"
+    foundry.client.responses.create.return_value = response(("commentary", "Checking"), ("final_answer", text))
+    with orchestrator.connect(verbatim=True) as ask:
+        assert ask("Approver", "Review") == text
+
+
 def test_connect_asks_the_chosen_agent(foundry):
     foundry.client.responses.create.return_value = response(("commentary", "Let me see."), ("final_answer", "Done"))
     with orchestrator.connect() as ask:
