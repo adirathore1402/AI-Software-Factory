@@ -5,6 +5,7 @@ import pytest
 from azure.core.exceptions import AzureError
 from openai import OpenAIError
 from openai.types.responses import Response, ResponseUsage
+from openai.types.responses.response_usage import InputTokensDetails
 
 import checks
 import orchestrator
@@ -274,6 +275,45 @@ def test_agent_trace_groups_calls_without_logging_content(foundry, capsys):
     assert plan["input_tokens"] == 13 and plan["output_tokens"] == 0
     assert "input_tokens" not in develop and "output_tokens" not in develop
     assert all(row["status"] == "OK" and row["duration_ms"] >= 0 for row in (plan, develop, run))
+
+
+def test_token_estimates_distinguish_cache_hits_and_context_rates(foundry, capsys):
+    result = response((None, "Done"))
+    result.model = "gpt-6-luna-2026-09-22"
+    result.usage = ResponseUsage.construct(
+        input_tokens=1000, output_tokens=100, total_tokens=1100,
+        input_tokens_details=InputTokensDetails(cached_tokens=400, cache_write_tokens=0),
+    )
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect() as ask:
+        assert ask("Developer", "Add add") == "Done"
+    call, run = map(json.loads, capsys.readouterr().out.splitlines())
+    assert call["estimated_usd"] == {"short": 0.000114, "long": 0.000203}
+    assert "estimated_usd" not in run
+
+
+@pytest.mark.parametrize("model, total, details", [
+    ("private deployment", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
+    ("gpt-6-luna", 999, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
+    ("gpt-6-luna", None, InputTokensDetails(cached_tokens=0, cache_write_tokens=0)),
+    ("gpt-6-luna", 12, None),
+    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=11, cache_write_tokens=0)),
+    ("gpt-6-luna", 12, InputTokensDetails(cached_tokens=0, cache_write_tokens=2)),
+])
+def test_unknown_prices_do_not_become_zero_or_expose_model_names(foundry, capsys, model, total, details):
+    result = response((None, "Done"))
+    result.model = model
+    result.usage = ResponseUsage.construct(
+        input_tokens=10, output_tokens=2, total_tokens=total, input_tokens_details=details,
+    )
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect() as ask:
+        assert ask("Developer", "Add add") == "Done"
+    log = capsys.readouterr().out
+    assert "private deployment" not in log
+    call = json.loads(log.splitlines()[0])
+    assert call["estimated_usd"] is None
+    assert call["input_tokens"] == 10
 
 
 def test_failed_call_propagates_without_logging_exception_details(foundry, capsys):

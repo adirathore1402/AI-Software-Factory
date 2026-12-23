@@ -60,4 +60,6 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
+`estimated_usd` compares the short and long context prices for the same call. These are estimates for GPT-6 Luna Global Standard as configured in the infrastructure template, not Azure charges. The [Azure retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) checked on 2026-12-23 were $0.10/$0.01/$0.50 (short) and $0.20/$0.02/$0.75 (long) per million ordinary input, cached input and output tokens respectively. The factory uses this snapshot offline. Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
+
 The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text. The factory passes test failures and review feedback back to the Developer without printing those details during retries.
