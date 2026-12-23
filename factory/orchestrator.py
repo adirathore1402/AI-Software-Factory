@@ -163,27 +163,27 @@ def connect():
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
     from openai import BadRequestError
+    from telemetry import record_usage, trace_run
 
     # The factory's own settings, never those of the project.
     load_dotenv(FACTORY.parent / ".env")
 
-    with AzureCliCredential() as credential, AIProjectClient(
+    with trace_run() as call, AzureCliCredential() as credential, AIProjectClient(
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
 
         def ask(agent, message):
-            print(f"\n=== {agent} ===", flush=True)
-            try:
-                # Each agent's own endpoint needs only permission to talk to it, not to edit it.
-                with project.get_openai_client(agent_name=agent) as client:
-                    response = client.responses.create(input=message, store=False)
-            except BadRequestError as error:
-                if error.code != "content_filter":
-                    raise
-                raise Stopped("Azure's safety filter blocked this") from None
-            reply = final_answer(response)
-            print(reply, flush=True)
-            return reply
+            with call(agent) as span:
+                try:
+                    # Each agent's own endpoint needs only permission to talk to it, not to edit it.
+                    with project.get_openai_client(agent_name=agent) as client:
+                        response = client.responses.create(input=message, store=False)
+                except BadRequestError as error:
+                    if error.code != "content_filter":
+                        raise
+                    raise Stopped("Azure's safety filter blocked this") from None
+                record_usage(span, response.usage)
+                return final_answer(response)
 
         yield ask
 

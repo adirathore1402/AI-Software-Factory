@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 from azure.core.exceptions import AzureError
 from openai import OpenAIError
-from openai.types.responses import Response
+from openai.types.responses import Response, ResponseUsage
 
 import checks
 import orchestrator
@@ -255,6 +255,36 @@ def test_connect_asks_the_chosen_agent(foundry):
     foundry.client.responses.create.assert_called_once_with(input="Add add", store=False)
     foundry.client.__exit__.assert_called_once()
     foundry.__exit__.assert_called_once()
+
+
+def test_agent_trace_groups_calls_without_logging_content(foundry, capsys):
+    result = response(("final_answer", "private answer"))
+    result.usage = ResponseUsage.construct(input_tokens=13, output_tokens=0, total_tokens=13)
+    foundry.client.responses.create.side_effect = [result, response()]
+    with orchestrator.connect() as ask:
+        assert ask("Planner", "private request") == "private answer"
+        ask("Developer", "private code")
+
+    log = capsys.readouterr().out
+    assert "private" not in log
+    plan, develop, run = map(json.loads, log.splitlines())
+    assert [plan["name"], develop["name"], run["name"]] == ["Planner", "Developer", "factory.run"]
+    assert plan["trace_id"] == develop["trace_id"] == run["trace_id"]
+    assert plan["parent_id"] == develop["parent_id"] == run["span_id"]
+    assert plan["input_tokens"] == 13 and plan["output_tokens"] == 0
+    assert "input_tokens" not in develop and "output_tokens" not in develop
+    assert all(row["status"] == "OK" and row["duration_ms"] >= 0 for row in (plan, develop, run))
+
+
+def test_failed_call_propagates_without_logging_exception_details(foundry, capsys):
+    foundry.client.responses.create.side_effect = AzureError("private details")
+    with pytest.raises(AzureError, match="private details"), orchestrator.connect() as ask:
+        ask("Approver", "private changes")
+    log = capsys.readouterr().out
+    assert "private" not in log
+    call, run = map(json.loads, log.splitlines())
+    assert call["name"] == "Approver"
+    assert call["status"] == run["status"] == "ERROR"
 
 
 def test_the_projects_own_env_file_is_not_used(foundry, monkeypatch, tmp_path):
