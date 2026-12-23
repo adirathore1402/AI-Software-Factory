@@ -20,6 +20,15 @@ from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
 
 WAIT_MINUTES = 15
+REJECTION = "The Approval bot rejected this commit. Address the feedback in a new commit."
+
+
+def rejected(statuses):
+    return any(
+        status["context"] == "Approval bot" and status["state"] == "failure"
+        and (status["creator"] or {}).get("login") == BOT_LOGIN
+        for status in statuses
+    )
 
 
 def decide(pr, reviews, threads, statuses, checks):
@@ -36,6 +45,9 @@ def decide(pr, reviews, threads, statuses, checks):
     unresolved = sum(not thread["isResolved"] for thread in threads)
     if unresolved:
         return "stop", f"Unresolved comments: {unresolved}"
+
+    if rejected(statuses):
+        return "stop", REJECTION
 
     # GitHub lists the newest status first.
     bot = next((s for s in statuses if s["context"] == "Approval bot"), None)

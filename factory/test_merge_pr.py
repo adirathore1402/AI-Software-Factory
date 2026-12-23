@@ -35,7 +35,11 @@ def check(status="completed", conclusion="success", number=1):
 @pytest.mark.parametrize("expected, changes", [
     ("merge", {}),
     ("merge", {"reviews": [review("APPROVED")], "threads": [thread(True)]}),
-    ("merge", {"statuses": [status("success"), status("failure")]}),
+    ("stop", {"statuses": [status("success"), status("failure")]}),
+    ("stop", {"statuses": [status("pending"), status("failure")]}),
+    ("merge", {"statuses": [status(), status("error")]}),
+    ("merge", {"statuses": [status(), status("failure", login="someone")]}),
+    ("merge", {"statuses": [status(), {**status("failure"), "context": "Other"}]}),
     ("stop", {"pr": pull(state="closed")}),
     ("stop", {"pr": pull(draft=True)}),
     ("stop", {"pr": pull(base={"ref": "other", "repo": {"id": 1}})}),
@@ -100,7 +104,9 @@ def github(monkeypatch):
         elif "/pulls?" in path:
             answer = [fake.open_pulls]
         elif "/statuses" in path:
-            answer = [fake.statuses.pop(0)]
+            assert path.endswith("/commits/new/statuses?per_page=100")
+            assert "--paginate" in command and "--slurp" in command
+            answer = [fake.statuses.pop(0), *fake.older_pages]
         elif "/check-runs" in path:
             answer = [{"check_runs": [check()]}]
         elif "/files" in path:
@@ -111,6 +117,7 @@ def github(monkeypatch):
             answer["base"]["repo"]["default_branch"] = fake.default_branch
         return SimpleNamespace(stdout=json.dumps(answer))
 
+    fake.older_pages = []
     monkeypatch.setattr(merge_pr.subprocess, "run", run)
     monkeypatch.setattr(merge_pr.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
@@ -197,6 +204,28 @@ def test_check_only_reports(github, monkeypatch, capsys):
     merge_pr.main()
     assert capsys.readouterr().out.startswith("merge:")
     assert not github.merges and not github.pushes
+
+
+def test_rejection_on_second_page_stops_readiness_and_merge(github, monkeypatch, capsys):
+    github.older_pages = [[status("failure")]]
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--check"])
+    merge_pr.main()
+    assert capsys.readouterr().out.startswith("stop:")
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
+    with pytest.raises(SystemExit, match="new commit"):
+        merge_pr.main()
+    assert not github.merges
+
+
+def test_failed_status_read_prevents_merge(github, monkeypatch):
+    def unavailable(path, *args):
+        assert "/statuses" in path
+        raise merge_pr.subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(merge_pr, "api_list", unavailable)
+    with pytest.raises(merge_pr.subprocess.CalledProcessError):
+        merge_pr.main()
+    assert not github.merges
 
 
 @pytest.mark.parametrize("files, started", [

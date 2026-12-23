@@ -12,7 +12,8 @@ from pathlib import Path
 
 import specs
 from checks import Problem, check_secrets
-from merge_pr import changed_paths
+from github_api import api_list
+from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from spec_issues import task_context
 
@@ -107,6 +108,9 @@ def main():
 
     sha = os.environ["SHA"]
     try:
+        if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
+            raise Problem(REJECTION)
+
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
         number = os.environ["PR_NUMBER"]
