@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -356,39 +358,47 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "blank", True, "failure", 2),
     (33, "zero", True, "success", 2),
     (33, "zero", False, "failure", 1),
+    (33, "zero", True, "error", 2),
 ])
 def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
-        run_main, monkeypatch, linked, report, lookup, expected, turns):
+        run_main, monkeypatch, capsys, linked, report, lookup, expected, turns):
     import spec_issues
 
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
     monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
     monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
-    spec = review_pr.specs.Spec("SPEC-001-r1", "GoalMarker", {"AC-01": "Other", "AC-02": "Show zero"},
+    spec = review_pr.specs.Spec("SPEC-001-r1", "GoalMarker", {"AC-01": "Other", "AC-02": "RuleMarker Show zero"},
                                 {"T01": ["AC-01"], "T02": ["AC-02"]}, ("ExampleMarker",))
     monkeypatch.setattr(spec_issues, "tracked", lambda key, task: ("abc", {"T01": 32, "T02": 33}[task]))
     monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
     monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
     issues = {f"issues/{n}": {"state": "open", "body": "Show blank"} for n in (32, 33)}
     monkeypatch.setattr(spec_issues, "api", issues.__getitem__)
-    run_main.body = f"Closes #{linked}\n- AC-02: Checked the report."
+    run_main.body = f"Closes #{linked}\n- AC-02: Ran the empty report check and observed {report}."
     run_main.diff = f"+Report: {report}\n"
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
-    create = project.return_value.__enter__.return_value.get_openai_client.return_value.__enter__.return_value.responses.create
+    client = project.return_value.__enter__.return_value.get_openai_client.return_value
+    create = client.__enter__.return_value.responses.create
+    output = Path(os.environ["GITHUB_OUTPUT"])
+    comment = Path(os.environ["COMMENT_FILE"])
+    original = json.dumps(issues)
 
     def respond(*, input, store, include):
         prompt = input[0]["content"]
-        assert all(text not in prompt for text in ("GoalMarker", "ExampleMarker", "Show zero", "Show blank"))
+        assert all(text not in prompt for text in ("Marker", "Show zero", "Show blank"))
         if len(input) == 1 and lookup:
             item = SimpleNamespace(type="function_call", name="get_task_context", arguments="{}", call_id="read")
         else:
             verdict = "APPROVE"
             if lookup:
+                assert json.dumps(issues) == original and not output.exists() and not comment.exists()
                 assert input[-1]["output"] == (
-                    "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-02: Show zero")
+                    "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-02: RuleMarker Show zero")
+                if expected == "error":
+                    raise AzureError(input[-1]["output"])
                 if "+Report: blank" in prompt and "Show zero" in input[-1]["output"]:
                     verdict = "CHANGES"
             text = SimpleNamespace(type="output_text", text=f"DECISION: {verdict}")
@@ -396,7 +406,15 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
         return SimpleNamespace(model="m", usage=None, output=[item])
 
     create.side_effect = respond
-    assert run_main(None)[1] == f"state={expected}\n"
+    if expected == "error":
+        with pytest.raises(SystemExit, match="Tracked task review did not finish") as stopped:
+            run_main(None)
+        logs = capsys.readouterr()
+        assert stopped.value.__suppress_context__
+        assert "Marker" not in logs.out + logs.err + str(stopped.value)
+        assert not output.exists() and not comment.exists()
+    else:
+        assert run_main(None)[1] == f"state={expected}\n"
     assert create.call_count == turns
 
 

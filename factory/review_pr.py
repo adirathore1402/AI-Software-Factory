@@ -121,6 +121,7 @@ def main():
 
     sha = os.environ["SHA"]
     repair = None
+    requirement = ""
     try:
         if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
             raise Problem(REJECTION)
@@ -134,7 +135,6 @@ def main():
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         spec = None
-        requirement = ""
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
             spec = specs.candidate(output_of, review_base(), sha)
             if spec is None:
@@ -169,6 +169,8 @@ def main():
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
+        if requirement:
+            raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None
         raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
 
     Path(os.environ["COMMENT_FILE"]).write_text(as_comment(approved, explanation, sha), encoding="utf-8")
