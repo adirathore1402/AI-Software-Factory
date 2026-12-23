@@ -3,7 +3,7 @@
 import os
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 FACTORY = Path(__file__).resolve().parent
@@ -19,6 +19,7 @@ FOLDER = re.compile(r"[A-Za-z0-9_][\w-]*(/[A-Za-z0-9_][\w-]*)*", re.ASCII)
 class Project:
     source: str
     tests: str
+    releases: dict[str, list[str]] = field(default_factory=dict)
 
     def allows(self, path):
         """The factory may write only Python files directly inside the two folders."""
@@ -40,15 +41,27 @@ def real_path(root, path):
 
 def read_project(root):
     settings = tomllib.loads((root / "factory.toml").read_text(encoding="utf-8"))
+    releases = settings.pop("releases", {})
+    if not isinstance(releases, dict):
+        raise ValueError("releases in factory.toml must be a table")
+    for workflow, paths in releases.items():
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", workflow):
+            raise ValueError("Each release in factory.toml must name a workflow file")
+        if not isinstance(paths, list) or not paths or not all(
+            isinstance(path, str) and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*/?", path)
+            and not {".", ".."}.intersection(path.split("/"))
+            for path in paths
+        ):
+            raise ValueError("Each release in factory.toml needs a list of relative files or folders")
     if settings.keys() != {"source", "tests"}:
-        raise ValueError('factory.toml needs "source" and "tests", and nothing else')
+        raise ValueError('factory.toml needs "source" and "tests", with optional "releases"')
     for name, folder in settings.items():
         if not isinstance(folder, str) or not FOLDER.fullmatch(folder):
             raise ValueError(f'"{name}" in factory.toml must be a folder such as "product/src"')
         real_path(root, folder)
     if settings["source"] == settings["tests"]:
         raise ValueError('"source" and "tests" in factory.toml must be different folders')
-    return Project(**settings)
+    return Project(**settings, releases=releases)
 
 
 PROJECT = read_project(ROOT)

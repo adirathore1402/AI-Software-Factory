@@ -13,18 +13,10 @@ import subprocess
 import sys
 import time
 
+from project import PROJECT
+
 BOT_LOGIN = "github-actions[bot]"
 WAIT_MINUTES = 15
-
-# A merge made by a workflow does not start these, so this script starts the ones that are needed.
-# Keep this the same as the paths in each workflow.
-RELEASES = {
-    "release.yml": ("product/", ".github/workflows/release.yml"),
-    "release-agents.yml": (
-        ".github/skills/pr-review/SKILL.md",
-        "factory/agents/", "factory/deploy_agents.py", ".github/workflows/release-agents.yml",
-    ),
-}
 
 
 def decide(pr, reviews, threads, statuses, checks):
@@ -95,7 +87,11 @@ def comments(number):
 
 
 def needed_releases(paths):
-    return [name for name, starts in RELEASES.items() if any(path.startswith(starts) for path in paths)]
+    """Workflow merges do not trigger push workflows. Use the project's rules from main."""
+    def matches(rule):
+        return any(path.startswith(rule) for path in paths) if rule.endswith("/") else rule in paths
+
+    return [name for name, patterns in PROJECT.releases.items() if any(map(matches, patterns))]
 
 
 def changed_paths(number):
