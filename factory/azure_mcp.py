@@ -6,7 +6,7 @@ import re
 
 from azure.identity import AzureCliCredential
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.client.stdio import get_default_environment, stdio_client
 
 from checks import Problem
 from telemetry import AGENTS
@@ -55,7 +55,9 @@ async def read_version(session, agent):
 
 
 async def lookup(agent):
-    env = {"AZURE_TOKEN_CREDENTIALS": AzureCliCredential.__name__, "AZURE_MCP_COLLECT_TELEMETRY": "false"}
+    # Keep the SDK's platform and executable search paths, not the full caller environment.
+    env = get_default_environment()
+    env.update(AZURE_TOKEN_CREDENTIALS=AzureCliCredential.__name__, AZURE_MCP_COLLECT_TELEMETRY="false")
     if "AZURE_CONFIG_DIR" in os.environ:
         env["AZURE_CONFIG_DIR"] = os.environ["AZURE_CONFIG_DIR"]
     server = StdioServerParameters(

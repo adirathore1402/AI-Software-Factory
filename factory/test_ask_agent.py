@@ -115,6 +115,21 @@ def test_azure_questions_reject_other_sources_and_invented_evidence(monkeypatch)
     lookup.assert_not_awaited()
 
 
+def test_local_mcp_keeps_cli_path_and_selected_profile_without_question(monkeypatch):
+    monkeypatch.setenv("PATH", "local-tools")
+    monkeypatch.setenv("AZURE_CONFIG_DIR", "selected-profile")
+    monkeypatch.setenv("QUESTION", "private marker")
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "not forwarded")
+    start = Mock(side_effect=FileNotFoundError)
+    monkeypatch.setattr(azure_mcp, "stdio_client", start)
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(azure_mcp.lookup("Developer"))
+    env = start.call_args.args[0].env
+    assert env["PATH"] == "local-tools" and env["AZURE_CONFIG_DIR"] == "selected-profile"
+    assert env["AZURE_TOKEN_CREDENTIALS"] == azure_mcp.AzureCliCredential.__name__
+    assert "QUESTION" not in env and "GITHUB_PERSONAL_ACCESS_TOKEN" not in env
+
+
 @pytest.mark.parametrize("agent", sorted(questions.AGENTS))
 def test_agent_selects_paths_and_only_sees_results_after_each_read(reader, capsys, agent):
     result, ask = run({"read": ""}, {"read": "src"}, {"read": "src/flow.py"},
