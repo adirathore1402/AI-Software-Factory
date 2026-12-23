@@ -87,7 +87,7 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       # A caller's checkout is the project, never the source of its own reviewer.
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@59a6021f5b5d603c90ab6d79d546786711698632
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
@@ -149,7 +149,7 @@ jobs:
         id: factory
         with:
           sign-in: 'false'
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@59a6021f5b5d603c90ab6d79d546786711698632
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
