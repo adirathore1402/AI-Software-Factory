@@ -87,3 +87,11 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 For an unpriced call, `cost_reason` gives the first applicable reason: `no_response`, `unknown_model`, `missing_usage`, `missing_cache_read`, `missing_cache_write`, `inconsistent_usage` or `cache_write`. Missing cache counts are not treated as zero. Priced calls omit the reason. The session parent omits both cost fields.
 
 The OpenTelemetry exporter writes these lines to standard output instead of printing agent replies. It sends nothing to a monitoring service. The trace excludes prompts, responses and exception text. The factory passes test failures and review feedback back to the Developer without printing those details during retries.
+
+## Compare paired evaluations
+
+Run `python factory/scorecard.py < batch.json` in Bash with one [paired evaluation batch](specs/SPEC-006-r2.md). The scorecard is offline: it summarizes supplied results, not agent prompts or code. `fixture` means synthetic input. `measured` is the producer's label, not proof of a live benchmark.
+
+Each task pairs a single agent with the team on the same starting revision and token limit. Delivery counts as completion. Success also requires passing the held-out and regression checks within budget. Each strategy's estimated USD per success includes money spent on unsuccessful attempts. Missing prices or no successes give `null`, not a free run. Invalid batches produce no report and exit nonzero.
+
+Supply both `short_nusd` and `long_nusd` keys, in billionths of a dollar. Either value may be `null`. One unknown price makes both per-success prices unknown for that strategy only; the attempt still counts toward success and duration.
