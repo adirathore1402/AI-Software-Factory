@@ -1,9 +1,9 @@
 name: Approval bot
 
-# Reviews every pull request to main from this repo, comments on it and sets the "Approval bot" check.
+# Reviews pull requests to the default branch and sets the "Approval bot" check.
 # Once approved, merges it if the tests pass and no comment is unresolved.
 # GitHub cannot start this when a comment is resolved. Start it by hand with the pull request number then.
-# pull_request_target always uses this file from main, so a pull request cannot change its own reviewer.
+# pull_request_target keeps the review workflow outside the proposed changes.
 on:
   workflow_call:
     inputs:
@@ -31,6 +31,7 @@ permissions: {}
 
 env:
   GH_REPO: ${{ github.repository }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   PROJECT_DIR: ${{ github.workspace }}
   PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -39,11 +40,11 @@ jobs:
   review:
     # workflow_call preserves the caller's payload. Only a manual run can review a fork.
     if: >-
-      github.ref == 'refs/heads/main' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       ((contains(fromJSON('["workflow_dispatch","workflow_call"]'), github.event_name) &&
       !github.event.pull_request && inputs.pr > 0) ||
       (contains(fromJSON('["pull_request_target","workflow_call"]'), github.event_name) &&
-      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.head.repo.id == github.repository_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -59,10 +60,10 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
-      # This is main. The pull request is only downloaded to compare it, and never run.
+      # The pull request is only downloaded to compare it, and never run.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
       - name: Mark the check as waiting
@@ -70,8 +71,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid --jq 'select(.baseRefName == "main") | .headRefOid')
-          test -n "$sha" || { echo "::error::Expected a PR targeting main"; exit 1; }
+          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid)
+          test "$(jq -r .baseRefName <<< "$pr")" = "$DEFAULT_BRANCH" || { echo "::error::Expected the default branch"; exit 1; }
+          sha=$(jq -er .headRefOid <<< "$pr")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/statuses/$sha" --silent -f context="Approval bot" \
             -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"
@@ -84,7 +86,7 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       # A caller's checkout is the project, never the source of its own reviewer.
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@585432950704ceb16dc8d7981030a423066a19c4
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
@@ -139,14 +141,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: ./.github/actions/get-factory
         if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
         with:
           sign-in: 'false'
-      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@c6116b747eefda15e946a9370fd9415a201bae64
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@585432950704ceb16dc8d7981030a423066a19c4
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
         with:
