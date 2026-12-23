@@ -15,12 +15,12 @@ TEXT = """# SPEC-002-r1
 ## Product ask
 Make reports easier to read.
 ## Tests
-- A price is missing.
+- A report has a missing price.
 """
 GOAL = "Distinguish missing prices from zero."
 QUESTIONS = [
-    {"kind": "goal", "question": "Is this the goal?", "suggestion": GOAL},
-    {"kind": "detail", "question": "What should users see?", "suggestion": "Unknown"},
+    {"kind": "goal", "question": "Should reports distinguish missing prices from zero?", "suggestion": GOAL},
+    {"kind": "detail", "question": "What should users see for a missing price?", "suggestion": "Unknown"},
 ]
 
 
@@ -51,12 +51,27 @@ def draft(monkeypatch):
     return SimpleNamespace(pr=pr, event=event, entry=entry, comments=comments)
 
 
+def planner_example(current, state, label):
+    _, planner = deploy_agents.read_agent(deploy_agents.FACTORY / "agents" / "planner.md")
+    example = planner.instructions.split(f"{label} draft example:\n", 1)[1].splitlines()
+
+    def contract(agent, prompt):
+        mode, payload = prompt.split("\n")
+        assert agent == "Planner" and mode == "DRAFT SPEC"
+        assert json.loads(payload) == json.loads(example[0])
+        return example[1]
+
+    return clarify.proposal(current, state, contract)
+
+
 def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
     event = draft.event
     current = clarify.snapshot(1, event)
     state = clarify.conversation(current, event)
     monkeypatch.setenv("GITHUB_RUN_ID", "11")
-    clarify.publish(current, state, {"questions": QUESTIONS})
+    result = planner_example(current, state, "Unclear")
+    assert result == {"questions": QUESTIONS}
+    clarify.publish(current, state, result)
     current = clarify.snapshot(1, event)
     assert "Unknown" in current["body"] and GOAL in current["body"]
     assert not clarify.conversation(current, event)
@@ -85,24 +100,15 @@ def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
         clarify.publish(current, clarify.conversation(current, event), {"questions": QUESTIONS[1:]})
     assert draft.comments[0]["body"] == current["body"]
     final = specs.parse(PATH, clarify.completed(current, answered, result))
-    assert final.ask == GOAL and final.tests == ("A price is missing.", "Missing: Not available.", "Zero: 0.")
+    assert final.ask == GOAL and final.tests == ("A report has a missing price.", "Missing: Not available.", "Zero: 0.")
 
 
 def test_clear_example_in_planner_contract_completes_without_questions(draft):
-    _, planner = deploy_agents.read_agent(deploy_agents.FACTORY / "agents" / "planner.md")
-    example = planner.instructions.split("Clear draft example:\n", 1)[1].splitlines()
     current = clarify.snapshot(1, draft.event)
     current["request"] = clarify.draft(PATH, TEXT.replace("Make reports easier to read.", GOAL)
-                                       .replace("A price is missing.", "Missing: Unknown. Zero: 0."))
+                                       .replace("A report has a missing price.", "Missing: Unknown. Zero: 0."))
     state = clarify.conversation(current, draft.event)
-
-    def contract(agent, prompt):
-        mode, payload = prompt.split("\n")
-        assert agent == "Planner" and mode == "DRAFT SPEC"
-        assert json.loads(payload) == json.loads(example[0])
-        return example[1]
-
-    result = clarify.proposal(current, state, contract)
+    result = planner_example(current, state, "Clear")
     assert "questions" not in result
     spec = specs.parse(PATH, clarify.completed(current, state, result))
     assert spec.ask == GOAL and spec.criteria and "Unknown" in spec.tests[0]
@@ -130,7 +136,7 @@ def test_complete_request_goes_to_build_and_review_not_merge(draft, monkeypatch,
                                                "comment": {"user": {"id": 7}, "body": "/answer 123\n1: yes\n2: yes"}})
     else:
         current["request"] = clarify.draft(PATH, TEXT.replace("Make reports easier to read.", GOAL)
-                                           .replace("A price is missing.", "Missing: Unknown. Zero: 0."))
+                                           .replace("A report has a missing price.", "Missing: Unknown. Zero: 0."))
         state = clarify.conversation(current, draft.event)
     planner = Mock(return_value=json.dumps({"tests": ["Missing: Unknown.", "Zero: 0."],
                                             "criteria": ["Never substitute zero."]}))
