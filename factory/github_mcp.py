@@ -25,6 +25,10 @@ class ReadError(Exception):
     """Only fixed, public-safe messages may reach the workflow log."""
 
 
+class SearchUnavailable(ReadError):
+    """The index declined a query; pinned reads may still be available."""
+
+
 @asynccontextmanager
 async def connect(*, records=(), discovery=False):
     token = os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
@@ -59,7 +63,9 @@ async def search(session, query):
         raise ReadError("Invalid search scope")
     # The index tracks the default branch, not the immutable run SHA. Never return snippets.
     result = await session.call_tool(SEARCH, {"query": f'"{query}" repo:{FACTORY_REPO}', "perPage": 8})
-    if result.isError or len(result.content) != 1 or result.content[0].type != "text":
+    if result.isError:
+        raise SearchUnavailable("GitHub MCP search unavailable")
+    if len(result.content) != 1 or result.content[0].type != "text":
         raise ReadError("GitHub MCP search failed")
     raw = result.content[0].text
     if len(raw) > MAX_FILE_BYTES:

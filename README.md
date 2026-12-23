@@ -16,6 +16,8 @@ Foundry exposes two functions to each agent. `github_search` finds path hints in
 
 Each question has 12 tool attempts and 80,000 characters of conversation context. Empty searches, unknown paths and duplicates return guidance and count against the budget. Only listed regular files up to 64 KiB are available. The host checks citation ranges against supplied evidence, not the interpretation. Check the summary for cited steps, missing evidence or a limit message; a green job alone does not prove an answer. Missing access stops the run without a fallback. Answers are advisory, even from the Approver. Trusted automation still verifies original inputs and owns writes, status checks and merges.
 
+If the search index declines a query, the agent can still browse through the same pinned GitHub MCP connection. The host allows one wait for model throttling and one correction of a rejected answer. Neither resets the tool budget or relaxes citation checks.
+
 ## Configure Azure locally
 
 For a new deployment, copy [the example](infra/main.example.bicepparam) to `infra/main.local.bicepparam`. For an existing deployment, preserve the original parameters under that local name before updating the checkout. Only the example is tracked. Back up the local settings privately.
