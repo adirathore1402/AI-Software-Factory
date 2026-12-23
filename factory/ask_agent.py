@@ -112,6 +112,7 @@ class Investigation:
         source = data.split("\n")
         if source[-1] == "":
             source.pop()
+        # Files and live records share a numbered evidence index; listings and hints never enter it.
         self.lines[value] = len(source)
         return "\n".join(f"{i}: {line}" for i, line in enumerate(source, 1))
 

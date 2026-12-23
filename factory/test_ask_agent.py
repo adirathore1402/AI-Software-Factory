@@ -246,6 +246,24 @@ def test_ordinary_text_cannot_simulate_a_function_call(reader):
     reader.assert_not_awaited()
 
 
+@pytest.mark.parametrize("corrected", [True, False])
+def test_malformed_answer_after_only_live_record_reads(monkeypatch, corrected):
+    record = AsyncMock(return_value="closed")
+    monkeypatch.setattr(questions.github_mcp, "record", record)
+    malformed = responses({})()
+    malformed.output[0].content[0].text = "{"
+    valid = responses({"steps": [{"text": "Closed.", "path": "issue:1", "start": 1, "end": 1}]})()
+    ask = Mock(side_effect=[responses({"read": "issue:1"})(), malformed, valid if corrected else malformed])
+    attempt = questions.answer("Status?", ask, None, agent="Planner", records=["issue:1"])
+    if corrected:
+        assert "[Live issue:1]" in asyncio.run(attempt)
+    else:
+        with pytest.raises(json.JSONDecodeError):
+            asyncio.run(attempt)
+    assert ask.call_count == 3
+    record.assert_awaited_once()
+
+
 def test_answer_must_cite_each_requested_record(monkeypatch):
     record = AsyncMock(return_value="open")
     monkeypatch.setattr(questions.github_mcp, "record", record)
