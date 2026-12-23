@@ -15,7 +15,7 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
         assert agent.instructions.startswith(contract)
         assert agent.instructions.endswith(deploy_agents.read_instructions(path)[1])
         assert {tool.name: tool.parameters["required"] for tool in agent.tools} == {
-            "github_read": ["key"], "github_search": ["query"], "learn_read": ["key"]}
+            "github_read": ["key"], "github_search": ["query"], "learn_read": ["key"], "azure_read": ["key"]}
         assert all(tool.strict and not tool.parameters["additionalProperties"] for tool in agent.tools)
     assert roles == AGENTS
 
