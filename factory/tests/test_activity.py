@@ -176,16 +176,14 @@ def test_handoff_replay_and_reused_branch(work, monkeypatch):
     assert "Closed without merge" in data["issues/22/comments"][0]["body"]
 
 
-def test_premerge_waits_for_exact_activity_dispatch(monkeypatch):
+def test_premerge_never_waits_for_activity_run(monkeypatch, capsys):
     import merge_pr
-    def dispatch(path, *args):
-        assert path == "actions/workflows/activity.yml/dispatches" and "inputs[pr]=21" in args
-        return dict(workflow_run_id=123)
-    watched = []
-    monkeypatch.setattr(merge_pr, "api", dispatch)
-    monkeypatch.setattr(merge_pr.subprocess, "run", lambda cmd, **kwargs: watched.append(cmd))
+    def dispatch(cmd, **kwargs):
+        assert cmd == ["gh", "workflow", "run", "activity.yml", "--ref", "main", "-f", "pr=21"]
+        raise merge_pr.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+    monkeypatch.setattr(merge_pr.subprocess, "run", dispatch)
     merge_pr.report_activity(21)
-    assert watched == [["gh", "run", "watch", "123", "--exit-status"]]
+    assert "warning" in capsys.readouterr().out
 
 
 def test_release_rules_pinned_to_merge(monkeypatch):
@@ -200,9 +198,25 @@ def test_release_rules_pinned_to_merge(monkeypatch):
         return dict(encoding="base64", content=base64.b64encode(text.encode()))
     monkeypatch.setattr(a, "api", read)
     assert list(a.historical_releases("M", {"src/a"})) == ["old.yml"]
-    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["old.yml"]
+    assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == [None]
     tags.append(dict(ref="refs/tags/factory-policy/M", object=dict(sha="prior")))
     assert list(a.historical_releases("M", {"src/a", "factory.toml"}, True)) == ["new.yml"]
+
+
+def test_edited_link_retires_stale_activity_and_restores_valid_alternative(work):
+    branch, pr, data = work
+    data["pulls"].append(pr)
+    a.refresh(branch)
+    original = dict(pr, number=22)
+    pr.update(body="Closes #30")
+    with pytest.raises(SystemExit, match="Wrong task link"):
+        a.refresh(branch, 21)
+    assert "Waiting for a correctly linked PR" in data["issues/20/comments"][0]["body"]
+    assert "Link invalid" in data["issues/21/comments"][0]["body"]
+    data["pulls"].append(original)
+    data["issues/22/comments"] = []
+    a.refresh(branch, 21)
+    assert "#22" in data["issues/20/comments"][0]["body"]
 
 
 def test_activity_never_replaces_review_feedback():

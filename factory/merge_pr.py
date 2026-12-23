@@ -165,12 +165,10 @@ def clean_up_branch(pr):
 
 def report_activity(number):
     try:
-        run = api("actions/workflows/activity.yml/dispatches", "-f", "ref=main",
-                  "-f", f"inputs[pr]={number}", "-F", "return_run_details=true")
-        subprocess.run(["gh", "run", "watch", str(int(run["workflow_run_id"])), "--exit-status"],
-                       stdout=subprocess.DEVNULL, check=True, timeout=90)
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        print("::warning::Activity refresh failed or timed out")
+        subprocess.run(["gh", "workflow", "run", "activity.yml", "--ref", "main", "-f", f"pr={number}"],
+                       check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        print("::warning::Activity dispatch failed or timed out")
 
 
 def main():
@@ -214,7 +212,9 @@ def main():
             if (on_github and os.environ["GH_REPO"] == FACTORY_REPO and reported != sha
                     and pr["head"]["ref"].startswith(("task/", "agent/issue-"))):
                 reported = sha
+                start = time.monotonic()
                 report_activity(number)
+                deadline += time.monotonic() - start
                 continue  # Recheck all gates after publication.
             break
         if action == "stop" or time.monotonic() > deadline:

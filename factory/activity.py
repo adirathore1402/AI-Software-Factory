@@ -117,7 +117,11 @@ def historical_releases(merge, paths, automated=False):
     if automated:
         prefix = f"tags/factory-policy/{merge}"
         refs = api(f"git/matching-refs/{prefix}")
-        merge = next((ref["object"]["sha"] for ref in refs if ref["ref"] == f"refs/{prefix}"), merge)
+        policy = next((ref["object"]["sha"] for ref in refs if ref["ref"] == f"refs/{prefix}"), None)
+        if not policy and "factory.toml" in paths:
+            yield None
+            return
+        merge = policy or merge
     blob = api(f"contents/factory.toml?ref={merge}")
     require(blob["encoding"] == "base64", "Missing release configuration")
     rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
@@ -141,6 +145,15 @@ def progress(pr, writer):
         states = set()
         automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
         for name in historical_releases(merge, changed_paths(n), automated):
+            if name is None:
+                lines.append("- Release requirements unknown: missing policy record")
+                states.add("unknown")
+                for known in ("release.yml", "release-agents.yml"):
+                    link, state = release(known, merge)
+                    if link != known:
+                        lines.append(f"- Release {link}: {state}")
+                        states.add(state)
+                continue
             link, state = release(name, merge)
             lines.append(f"- Release {link}: {state}")
             states.add(state)
@@ -150,6 +163,8 @@ def progress(pr, writer):
             action += " Release failed. Investigate the linked run."
         elif "pending" in states:
             action += " Wait for release evidence for this merge."
+        elif "unknown" in states:
+            action += " Verify release requirements."
         action = action.strip() or "Complete."
         if not states:
             action += " No release required."
@@ -158,10 +173,12 @@ def progress(pr, writer):
     return "\n".join([*lines, "", "**Next:** " + action])
 
 
-def publish(number, body):
+def publish(number, body, *, existing_only=False):
     comments = api_list(f"issues/{number}/comments?per_page=100")
     own = [c for c in comments if c["user"]["login"] == BOT_LOGIN and c["body"].startswith(MARK + "\n")]
     require(len(own) <= 1, "Duplicate activity reports")
+    if not own and existing_only:
+        return
     if not own:
         api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
     elif own[0]["body"] != body:
@@ -180,7 +197,21 @@ def refresh(branch, requested=0):
     linked = [p for p in pulls if p["head"]["ref"] == branch
               and (p["head"]["repo"] or {}).get("full_name") == FACTORY_REPO
               and closing_issues(p["body"] or "") == [str(number)]]
-    require(not pulls or linked, "Wrong task link")
+    for old in pulls:
+        if (old not in linked and old["head"]["ref"] == branch
+                and (old["head"]["repo"] or {}).get("full_name") == FACTORY_REPO):
+            publish(old["number"], MARK + "\n### Factory activity\n\nLink invalid. Check the closing reference.",
+                    existing_only=True)
+    if pulls and not linked:
+        if task:
+            publish(number, f"{MARK}\n### Factory activity\n\n[{key}]({URL}/blob/{sha}/specs/{key}.md)"
+                    " | Waiting for a correctly linked PR.", existing_only=True)
+        else:
+            publish(number, MARK + "\n### Factory activity\n\nWaiting for a verified PR.", existing_only=True)
+        raise SystemExit("Wrong task link")
+    if requested and not any(p["number"] == requested for p in linked):
+        refresh(branch)
+        return
     current = max(linked, key=lambda p: (p["state"] == "open", bool(p.get("merged_at")),
                                         p.get("closed_at") or "", p["number"]), default=None)
     latest = current["number"] if current else None

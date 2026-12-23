@@ -129,7 +129,12 @@ def main():
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
         number = os.environ["PR_NUMBER"]
-        pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
+        pr = json.loads(output_of(
+            "gh", "pr", "view", number, "--json", "title,body,comments,headRefName", "--jq",
+            '.comments |= (map(select(.viewerDidAuthor and (.body | '
+            'startswith("### ❌ Approval bot: changes needed") or startswith("### ✅ Approval bot: approved"))))'
+            ' | .[-1:])',
+        ))
         pr["body"] = pr["body"] or ""
         # The large -U shows each changed file in full.
         diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
