@@ -133,6 +133,19 @@ def test_unmerged_and_replaced_specs_cannot_dispatch(monkeypatch):
         jobs.active(SPEC, "abc")
 
 
+def test_completed_draft_needs_a_trusted_review_for_its_exact_head():
+    run = {"event": "workflow_dispatch", "path": ".github/workflows/approve.yml", "head_branch": "main",
+           "actor": {"login": jobs.BOT_LOGIN}, "display_title": "Check spec 42 at abc"}
+    assert jobs.trusted_review(run, "42", "abc")
+    assert not jobs.trusted_review(run, "42", "other")
+    assert not jobs.trusted_review(run, "43", "abc")
+    for change in ({"actor": {"login": "other"}}, {"head_branch": "branch"}, {"path": "other"}):
+        assert not jobs.trusted_review(run | change, "42", "abc")
+    standard = {"event": "pull_request_target", "head_sha": "abc", "path": run["path"]}
+    assert jobs.trusted_review(standard, "42", "abc")
+    assert not jobs.trusted_review(standard, "42", "other")
+
+
 def test_review_uses_pinned_task_and_requires_all_evidence(monkeypatch):
     branch = "task/SPEC-002-r1/T01"
     paths = {"factory/review_pr.py"}

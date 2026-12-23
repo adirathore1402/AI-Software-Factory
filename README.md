@@ -66,6 +66,16 @@ If publication fails or the result is unclear, inspect the remote branch, tag an
 
 Describe one change: **what you want, how to try it, and what counts as success**. The Planner chooses how to build and test it. You don't need to name files, write commands or assign tasks.
 
+**Starting with just an outcome and an example?** As the repository owner, open a draft PR to main from this repository with one new spec. Include the title, Product ask and Tests as below. You can leave out the entire Acceptance criteria section. The Planner checks what is missing. If it needs a decision, it keeps one comment up to date. Copy its `/answer` line into a new PR comment and give numbered answers on the following lines:
+
+```text
+/answer 123456
+1: yes
+2: Show Not available
+```
+
+Use the current number from the comment, not this example. `yes` accepts the suggestion. To change a suggested goal, give the full goal instead. Use short plain text and no private information. You can answer a subset, then use the updated comment for the rest. Editing the draft starts a fresh round. Once clear, the factory completes the spec and requests independent review and tests on that commit. Check the **Clarify a draft request** run if it stops. Don't mark an incomplete draft ready yourself.
+
 Here is [SPEC-012](specs/SPEC-012-r1.md) in the new form. This is an example, not a replacement for the approved record.
 
 ```markdown

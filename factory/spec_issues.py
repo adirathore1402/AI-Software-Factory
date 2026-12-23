@@ -15,6 +15,18 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def trusted_review(review, number, head):
+    if review["path"] != ".github/workflows/approve.yml":
+        return False
+    if review["event"] == "pull_request_target":
+        return review["head_sha"] == head
+    # Bot commits don't start pull_request_target. The main workflow checks
+    # the dispatched revision against the actual PR head before publishing.
+    return (review["event"] == "workflow_dispatch" and review["head_branch"] == "main"
+            and review["actor"]["login"] == BOT_LOGIN
+            and review["display_title"] == f"Check spec {number} at {head}")
+
+
 def approved_spec(number):
     require(re.fullmatch(r"[1-9][0-9]*", number), "Expected a PR number")
     pr = api(f"pulls/{number}")
@@ -27,8 +39,7 @@ def approved_spec(number):
     run = re.fullmatch(rf"https://github.com/{FACTORY_REPO}/actions/runs/([0-9]+)", bot["target_url"] or "")
     require(run, "Missing review run")
     review = api(f"actions/runs/{run[1]}")
-    require(review["path"] == ".github/workflows/approve.yml" and review["event"] == "pull_request_target"
-            and review["head_sha"] == head, "Untrusted review run")
+    require(trusted_review(review, number, head), "Untrusted review run")
     sha = pr["merge_commit_sha"]
     files = api(f"commits/{sha}")["files"]
     require(len(files) == 1 and files[0]["status"] == "added", "Expected a single new file")
