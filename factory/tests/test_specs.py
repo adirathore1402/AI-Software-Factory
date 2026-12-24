@@ -87,6 +87,12 @@ def test_only_one_new_regular_spec_from_reviewed_head():
     show = ("git", "show", "head:" + PATH)
     results = {diff: PATH + "\0", tree: "", mode: "100644 blob file", show: PLAIN}
     assert specs.candidate(read, "base", "head") == PLAIN
+    without_tests = PLAIN.partition("## Tests")[0] + "## Acceptance criteria" + PLAIN.partition("## Acceptance criteria")[2]
+    results[show] = without_tests
+    assert specs.candidate(read, "base", "head") == without_tests
+    assert specs.parse(PATH, without_tests).criteria == specs.parse(PATH, PLAIN).criteria
+    with pytest.raises(Problem):
+        specs.submission(PATH, without_tests.partition("## Acceptance criteria")[0])
     for key, value in [(tree, PATH), (mode, "120000 blob link"), (diff, PATH + "\0app.py\0"), (show, TEXT)]:
         previous, results[key] = results[key], value
         with pytest.raises(Problem):

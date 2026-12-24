@@ -131,6 +131,24 @@ def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monk
     assert "Only approved workflows on main." in reviewed and "Any workflow can open a PR." in reviewed
 
 
+def test_goal_only_draft_needs_no_example_and_preserves_confirmed_decisions(draft):
+    current = clarify.snapshot(1, draft.event)
+    goal = "Show Unknown for a missing price and 0 for zero."
+    current["request"] = clarify.draft(PATH, f"# SPEC-002-r1\n## Product ask\n{goal}\n")
+    state = clarify.conversation(current, draft.event)
+    result = planner_example(current, state, "Goal-only")
+    text = clarify.completed(current, state, result)
+    assert "## Tests" not in text
+    spec = specs.submission(PATH, text)
+    assert spec.ask == goal and not spec.tests and len(spec.criteria) == 2
+    assert clarify.completed(current, state, {"criteria": result["criteria"]}) == text
+    state["answers"] = [{"kind": "detail", "question": "What if missing?", "answer": "Unknown"}]
+    updated = specs.submission(PATH, clarify.completed(current, state, result))
+    assert updated.tests == ("Owner decision: What if missing? Answer: Unknown",)
+    with pytest.raises(SystemExit):
+        clarify.completed(current, state, {"tests": [], "criteria": []})
+
+
 def test_clear_example_in_planner_contract_completes_without_questions(draft):
     current = clarify.snapshot(1, draft.event)
     current["request"] = clarify.draft(PATH, TEXT.replace("Make reports easier to read.", GOAL)

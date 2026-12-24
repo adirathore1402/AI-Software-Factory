@@ -67,19 +67,22 @@ def test_partial_batch_reuses_closed_issue_without_trusting_edits(github):
     assert github.writes == 2 and first["state"] == "closed"
 
 
-def test_plain_request_replay_and_review_keep_approved_examples(github, monkeypatch):
-    spec = parse("specs/SPEC-002-r1.md", """# SPEC-002-r1
-## Product ask
-Show the tested version.
-## Tests
+@pytest.mark.parametrize("with_examples", [True, False])
+def test_plain_request_replay_and_review_keep_approved_examples(github, monkeypatch, with_examples):
+    examples = """## Tests
 - Start on A. Expect A.
 - Publish B. Still expect A.
-## Acceptance criteria
+""" if with_examples else ""
+    spec = parse("specs/SPEC-002-r1.md", f"""# SPEC-002-r1
+## Product ask
+Show the tested version.
+{examples}## Acceptance criteria
 - Show A.
 - Keep A after B.
 """)
     assert jobs.handoff(spec, "abc", "T01") == 1
     issue, = github.issues
+    assert ("Tests:" in issue["body"]) == with_examples
     expected = [spec.ask, *spec.tests, "AC-01: Show A.", "AC-02: Keep A after B."]
     positions = [issue["body"].index(line) for line in expected]
     assert positions == sorted(positions)
@@ -94,6 +97,7 @@ Show the tested version.
         jobs.task_context(branch, body, {"README.md"})
     context = jobs.task_context(branch, body + "\n- AC-02: Still saw A.", {"README.md"})
     assert issue["body"] not in context
+    assert ("Tests:" in context) == with_examples
     positions = [context.index(line) for line in expected]
     assert positions == sorted(positions)
 
