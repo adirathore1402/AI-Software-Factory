@@ -33,18 +33,30 @@ def role(actor):
 
 def paragraphs(body):
     """Keep plain lines, not quoted examples, links, headings or code."""
-    parser = MarkdownIt().enable(["table", "strikethrough"])
+    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
     tokens = parser.parse(body)
     for i, token in enumerate(tokens):
         if token.type == "inline" and token.level == 1 and tokens[i - 1].type == "paragraph_open":
-            # Inline HTML can wrap multiple lines without changing Markdown nesting.
-            if any(child.type == "html_inline" for child in token.children):
-                continue
-            text = "".join(child.content if child.type == "text" and child.level == 0 else
-                           "\n" if child.type in ("softbreak", "hardbreak") else "\0"
-                           for child in token.children)
-            literal = set(token.content.split("\n"))
-            yield from (line for line in text.split("\n") if line in literal)
+            # A comment or line break affects its own line, not the entire paragraph.
+            tags = []
+            line = []
+            for child in token.children:
+                if child.type in ("softbreak", "hardbreak"):
+                    if not tags:
+                        yield "".join(line)
+                    line.clear()
+                elif child.type == "text" and child.level == 0 and not tags:
+                    line.append(child.content)
+                else:
+                    line.append("\0")
+                    if child.type == "html_inline":
+                        tag = re.match(r"<(/?)([a-z][a-z0-9-]*)\b", child.content.lower())
+                        if tag and tag[1] and tags and tags[-1] == tag[2]:
+                            tags.pop()
+                        elif tag and not tag[1] and tag[2] not in ("br", "img", "hr", "input", "wbr"):
+                            tags.append(tag[2])
+            if not tags:
+                yield "".join(line)
 
 
 def verify_links(pr, issue, lines):
@@ -55,9 +67,9 @@ def verify_links(pr, issue, lines):
     require(closing == [str(issue)], "Expected one visible closing directive")
     result = subprocess.run(
         ["gh", "pr", "view", str(pr["number"]), "--repo", FACTORY_REPO, "--json",
-         "headRefOid,closingIssuesReferences"], check=True, capture_output=True, encoding="utf-8")
+         "headRefOid,body,closingIssuesReferences"], check=True, capture_output=True, encoding="utf-8")
     links = json.loads(result.stdout)
-    require(links["headRefOid"] == pr["head"]["sha"] and
+    require(links["headRefOid"] == pr["head"]["sha"] and links["body"] == pr["body"] and
             [item["url"] for item in links["closingIssuesReferences"]] == [f"{URL}/issues/{issue}"],
             "GitHub closing records do not match the Issue and head")
 

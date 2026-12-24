@@ -42,8 +42,8 @@ def work(monkeypatch):
 
     def view(args, **options):
         assert args == ["gh", "pr", "view", "21", "--repo", a.FACTORY_REPO, "--json",
-                        "headRefOid,closingIssuesReferences"]
-        return subprocess.CompletedProcess(args, 0, json.dumps(data["closing"]))
+                        "headRefOid,body,closingIssuesReferences"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"body": pr["body"], **data["closing"]}))
 
     monkeypatch.setattr(a, "api_list", pulls)
     monkeypatch.setattr(a.subprocess, "run", view)
@@ -161,6 +161,15 @@ def test_inline_html_and_quoted_examples_are_not_plain_declarations(work):
     assert "Implementation: unknown" in a.preview(TASK, 21)[1]
     pr["body"] = "Closes #20\n\n> Closes #22\n\n```\nCloses #23\n```"
     assert "/issues/20" in a.preview(TASK, 21)[1]
+
+
+def test_plain_lines_beside_a_comment_and_same_head_body_change(work):
+    pr, data = work
+    pr["body"] = "Closes #20\nSummary <!--note-->\nImplementation: Chat-assisted\nFooter <br> here"
+    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+    data["closing"]["body"] = "Closes #20"
+    with pytest.raises(SystemExit, match="GitHub closing"):
+        a.preview(TASK, 21)
 
 
 def test_product_history_is_not_authorization(work):
