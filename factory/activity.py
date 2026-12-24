@@ -50,7 +50,10 @@ def checks(sha):
                    and j["head_sha"] == sha), key=lambda j: j["id"], reverse=True)
     job = build_job(sha, jobs)
     build = outcome(job) if job else "pending"
-    statuses = [s for s in api_list(f"commits/{sha}/statuses?per_page=100") if s["context"] == "Approval bot"]
+    # GitHub returns statuses newest first. A rejection anywhere in that
+    # head's history takes precedence, as it does at merge time.
+    statuses = [s for s in api_list(f"commits/{sha}/statuses?per_page=100")
+                if s["context"] == "Approval bot" and s.get("sha", sha) == sha]
     trusted = [s for s in statuses if (s["creator"] or {}).get("login") == BOT_LOGIN]
     bot = next(iter(trusted), None)
     if rejected(trusted):
@@ -103,22 +106,24 @@ def releases(pr):
     for run in sorted(runs, key=lambda r: r["id"]):
         if (run["head_sha"] == sha and run["head_branch"] == "main"
                 and run["event"] in ("push", "workflow_dispatch")):
-            seen[run["path"]] = run
+            seen.setdefault(run["path"], []).append(run)
     states = set()
     for name in sorted(required | {"release.yml", "release-agents.yml"}):
         require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", name), "Invalid workflow name")
-        run = seen.get(".github/workflows/" + name)
-        if run:
+        matches = seen.get(".github/workflows/" + name, [])
+        for run in matches:
             state = outcome(run)
             lines.append(f"- Release [{name}]({URL}/actions/runs/{run['id']}): {state}")
             states.add(state)
-        elif name in required:
+        if not matches and name in required:
             lines.append(f"- Release {name}: missing evidence")
-            states.add("pending")
+            states.add("missing")
     if policy and not required:
         lines.append("- No release required.")
-    if states - {"passed", "pending"}:
+    if states - {"passed", "pending", "missing"}:
         return lines, "Investigate the linked release."
+    if "missing" in states:
+        return lines, "Investigate missing release evidence."
     if "pending" in states:
         return lines, "Wait for release evidence."
     return lines, "Complete." if policy else "Verify release requirements."
@@ -148,6 +153,7 @@ def preview(branch, number=0):
             pulls = api_list(f"pulls?state=all&head={owner}:{branch}&base=main&per_page=100")
             require(not any(p["head"]["ref"] == branch and (p["head"]["repo"] or {}).get("full_name")
                             == FACTORY_REPO for p in pulls), "Specify the existing PR")
+            require(api(f"issues/{issue}")["state"] == "open", "Task already closed")
     else:
         require(pr, "Missing generated PR")
         request, original = request_record(branch, body, head)

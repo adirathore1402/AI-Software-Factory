@@ -15,7 +15,8 @@ def work(monkeypatch):
     pr = dict(number=21, head=dict(ref=branch, repo=dict(full_name=a.FACTORY_REPO), sha="A"),
               base=dict(ref="main"), user=owner, body="Closes #20\nImplementation: Chat-assisted\nHiddenGoal",
               state="open", merged=False)
-    records = {"pulls/21": pr, "pulls": [], "commits/A/check-runs": [], "commits/A/statuses": [],
+    records = {"pulls/21": pr, "pulls": [], "issues/20": {"state": "open"},
+               "commits/A/check-runs": [], "commits/A/statuses": [],
                "actions/runs": [], "git/matching-refs/tags/factory-policy/M": []}
     monkeypatch.setattr(a, "tracked", lambda *_: ("abc", 20))
     monkeypatch.setattr(a, "api", records.__getitem__)
@@ -28,6 +29,8 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     issue, report = a.preview(branch)
     assert issue == 20 and "SPEC-036-r1" in report and "Waiting for a PR" in report
     data["pulls"].append(pr)
+    with pytest.raises(SystemExit, match="existing PR"):
+        a.preview(branch)
     job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="failure",
                app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1", output="PrivateTrace")
     data["commits/A/check-runs"].append(job)
@@ -43,6 +46,15 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     assert all(s in body for s in ("#20", "#21", "owner", "Chat-assisted (reported)", "/runs/12", "/runs/14",
                                     "approved", "passed", "Await remaining"))
     assert "HiddenGoal" not in body and "PrivateTrace" not in body
+    pr["body"] = "Closes #20"
+    assert "Implementation: unknown" in a.preview(branch, 21)[1]
+    jobs = data["commits/A/check-runs"]
+    jobs.append(dict(job, id=2, conclusion="failure", details_url=a.URL + "/actions/runs/12/job/2"))
+    assert "Make corrections" in a.preview(branch, 21)[1]
+    jobs.pop()
+    data["commits/A/statuses"].insert(0, dict(status, creator={"login": "other"}))
+    assert "Investigate" in a.preview(branch, 21)[1]
+    data["commits/A/statuses"].pop(0)
     data["commits/A/statuses"].append(dict(status, state="failure"))
     assert "Make corrections" in a.preview(branch, 21)[1]
     pr["head"]["sha"] = "B"
@@ -58,6 +70,19 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
         a.preview("unrelated", 21)
 
 
+def test_refuse_fork_missing_task_record_and_closed_waiting_state(work, monkeypatch):
+    branch, pr, data = work
+    pr["head"]["repo"] = {"full_name": "other/repo"}
+    with pytest.raises(SystemExit, match="Wrong PR"):
+        a.preview(branch, 21)
+    data["issues/20"]["state"] = "closed"
+    with pytest.raises(SystemExit, match="closed"):
+        a.preview(branch)
+    monkeypatch.setattr(a, "tracked", lambda *_: a.require(False, "Missing record"))
+    with pytest.raises(SystemExit, match="Missing record"):
+        a.preview(branch)
+
+
 def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, monkeypatch):
     branch, pr, data = work
     bot = dict(type="Bot", login=a.BOT_LOGIN)
@@ -69,6 +94,9 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     body = a.preview(branch, 21)[1]
     assert "by: automation" in body and "requirements unknown" in body and "/runs/44): failed" in body
     assert "/runs/45" not in body and "No release required" not in body
+    data["actions/runs"].append(dict(run, id=46, conclusion="success"))
+    body = a.preview(branch, 21)[1]
+    assert "/runs/44): failed" in body and "/runs/46): passed" in body and "Investigate" in body
     pr.update(user=bot, merged_by=owner)
     data["actions/runs"] = []
     data["contents/factory.toml?ref=M"] = dict(encoding="base64", content=base64.b64encode(
@@ -76,6 +104,7 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
     body = a.preview(branch, 21)[1]
     assert "Opened by: automation" in body and "by: owner" in body and "missing evidence" in body
+    assert "Investigate missing release evidence" in body
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     assert "No release required" in a.preview(branch, 21)[1]
 
