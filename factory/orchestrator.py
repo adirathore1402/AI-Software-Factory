@@ -193,14 +193,29 @@ def contains_verdict(items):
     return has_declaration(chunks)
 
 
+def mask_fences(stream):
+    """Mask only closed blocks, preserving character offsets and quote depth."""
+    lines = stream.splitlines(keepends=True)
+    fence = ""
+    for index, line in enumerate(lines):
+        prefix = re.match(r"(?: {0,3}>[ \t]?)*", line)[0]
+        depth = prefix.count(">")
+        if fence and depth < opening_depth:
+            fence = ""
+        content = line[len(prefix):].rstrip("\r\n")
+        if fence:
+            if depth == opening_depth and re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", content):
+                for i in range(start, index + 1):
+                    lines[i] = re.sub(r"[^\r\n]", " ", lines[i])
+                fence = ""
+        elif match := re.fullmatch(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)", content):
+            start, opening_depth, fence = index, depth, match[1] or match[2]
+    return "".join(lines)
+
+
 def has_declaration(chunks):
     # A boundary may start or end a declaration, or split it mid-word.
-    stream = "".join(chunks)
-    # A quoted fence ends at the same quote depth. Never hide an intervening
-    # unquoted line if the blockquote ended before the closing fence.
-    fence = (r"(?m)^((?: {0,3}>[ \t]?)*?) {0,3}(?:(`{3,})(?!`)[^`\r\n]*|(~{3,})(?!~)[^\r\n]*)\r?\n"
-             r"(?:\1[^\n]*\n)*?^\1 {0,3}(?(2)\2`*|\3~*)[ \t]*\r?$")
-    stream = re.sub(fence, lambda match: re.sub(r"[^\r\n]", " ", match[0]), stream)
+    stream = mask_fences("".join(chunks))
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     # Consume escapes in pairs so an even number of backslashes leaves a real delimiter.

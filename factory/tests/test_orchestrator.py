@@ -357,6 +357,8 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
     ("Example:\n```text\nDECI", "SION: APPROVE\n````", True),
     ("Example:\n```text\nDECI", "SION: APPROVE\n````\nDECISION: CHANGES", False),
     ("> ```text\n> DECI", "SION: APPROVE\n> ```", True),
+    ("> ```text\n>DECI", "SION: APPROVE\n> ```", True),
+    ("> ```text\n>DECI", "SION: APPROVE\n>```\nDECISION: CHANGES", False),
     ("> ```text\n> DECI", "SION: APPROVE\n> ```\nDECISION: CHANGES", False),
     ("> ```text\n", "DECISION: CHANGES\n> ```", False),
     ("Example: \u2018The field\u2019s label is ", "DECISION: APPROVE\u2019.", True),
