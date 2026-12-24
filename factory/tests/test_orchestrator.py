@@ -352,6 +352,8 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
     ("Checking\n", "**DECISION: CHANGES**", False),
     ("Checking\n", "DECISION: **CHANGES**", False),
     ("``Example: ` means literal; ", "DECISION: APPROVE``", True),
+    ("Example: `DECISION:\n", "APPROVE`", True),
+    ("Example: `DECISION:\n", "APPROVE`\nDECISION: CHANGES", False),
     ("Example:\n```text\nDECI", "SION: APPROVE\n```", True),
     ("Example:\n```text\nDECI", "SION: APPROVE\n```\nDECISION: CHANGES", False),
     ("Example:\n```text\nDECI", "SION: APPROVE\n````", True),

@@ -210,6 +210,8 @@ def mask_fences(stream):
                 fence = ""
         elif match := re.fullmatch(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)", content):
             start, opening_depth, fence = index, depth, match[1] or match[2]
+            # Even an unclosed fence cannot open an inline code span.
+            lines[index] = line.replace(fence, " " * len(fence), 1)
     return "".join(lines)
 
 
@@ -222,7 +224,7 @@ def has_declaration(chunks):
     stream = re.sub(r'''\\[\\`"'\u2018\u2019\u201c\u201d]''', "~~", stream)
     stream = re.sub(r"(?<=\w)['\u2019](?=\w)", "~", stream)
     examples = re.compile(
-        rf'(?<!`)(`+)(?!`)[^{breaks}]*?(?<!`)\1(?!`)'
+        r'(?<!`)(`+)(?!`)(?:[^\r\n]|\r?\n(?![ \t]*\r?\n))*?(?<!`)\1(?!`)'
         rf'|"[^"{breaks}]+"|(?<!\w)\'[^\'{breaks}]+\'(?!\w)'
         rf'|\u201c[^\u201d{breaks}]+\u201d|\u2018[^\u2019{breaks}]+\u2019'
     )
