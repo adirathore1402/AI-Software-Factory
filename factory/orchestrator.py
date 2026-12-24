@@ -200,7 +200,8 @@ def contains_verdict(items):
             continue
         # Keep partial Markdown prefixes (including nested lists and quotes)
         # together with the rest of the block marker.
-        if blocks and not re.fullmatch(r"(?:[ \t>+*`~-]|\d+[.)])*", blocks[-1].split("\n")[-1]):
+        if blocks and not (text.startswith(("`", "~", ">", "-", "*", "+", " ", "\t"))
+                           and re.fullmatch(r"(?:[ \t>+*`~-]|\d+[.)])*", blocks[-1].split("\n")[-1])):
             blocks.append("\n")
             offset += 1
         blocks.append(text)
