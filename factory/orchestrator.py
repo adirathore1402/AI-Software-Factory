@@ -194,24 +194,22 @@ def contains_verdict(items):
 
 
 def mask_fences(stream):
-    """Mask only closed blocks, preserving character offsets and quote depth."""
-    lines = stream.splitlines(keepends=True)
-    fence = ""
-    for index, line in enumerate(lines):
-        prefix = re.match(r"(?: {0,3}>[ \t]?)*", line)[0]
-        depth = prefix.count(">")
-        if fence and depth < opening_depth:
-            fence = ""
-        content = line[len(prefix):].rstrip("\r\n")
-        if fence:
-            if depth == opening_depth and re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", content):
-                for i in range(start, index + 1):
-                    lines[i] = re.sub(r"[^\r\n]", " ", lines[i])
-                fence = ""
-        elif match := re.fullmatch(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)", content):
-            start, opening_depth, fence = index, depth, match[1] or match[2]
-            # Even an unclosed fence cannot open an inline code span.
-            lines[index] = line.replace(fence, " " * len(fence), 1)
+    """Use Markdown's block boundaries without changing text-part offsets."""
+    from markdown_it import MarkdownIt
+
+    lines = re.findall(r"[^\r\n]*(?:\r\n?|\n|$)", stream)
+    for token in MarkdownIt().parse(stream):
+        if token.type != "fence":
+            continue
+        start, end = token.map
+        # Markdown also reports unterminated blocks. Only hide their opening
+        # marker, so a later inline span cannot accidentally hide a rejection.
+        body_lines = token.content.count("\n") + int(bool(token.content) and not token.content.endswith("\n"))
+        if end - start != body_lines + 2:
+            lines[start] = lines[start].replace(token.markup, " " * len(token.markup), 1)
+            continue
+        for i in range(start, end):
+            lines[i] = re.sub(r"[^\r\n]", " ", lines[i])
     return "".join(lines)
 
 
