@@ -14,7 +14,7 @@ import specs
 from checks import Problem, check_secrets
 from github_api import api_list
 from merge_pr import REJECTION, changed_paths, rejected
-from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
+from orchestrator import Stopped, ask_for_decision, connect, has_declaration, hide_azure_details
 from product_request import verified_issue
 from spec_issues import task_context
 
@@ -80,7 +80,8 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         if lines[0] == "DECISION: APPROVE":
             report = reply.replace("\r\n", "\n").removesuffix("\n")
             if (len(lines) != 3 or report != "\n".join(lines) or lines[2] != "PROBLEMS: none"
-                    or not re.fullmatch(r"SUMMARY: \S.*", lines[1])):
+                    or not re.fullmatch(r"SUMMARY: \S.*", lines[1])
+                    or has_declaration([lines[1].removeprefix("SUMMARY: ")])):
                 raise Stopped("Invalid tracked approval report")
             return True, "Tracked task review passed."
         assigned = set(re.findall(r"^AC-[0-9]{2}(?=: )", requirement, re.MULTILINE))

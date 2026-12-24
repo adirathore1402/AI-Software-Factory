@@ -350,6 +350,9 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
 @pytest.mark.parametrize("prefix,tail,allowed", [
     ("Checking", "\u00a0DECISION: CHANGES", False),
     ('The format example is "', 'DECISION: APPROVE".', True),
+    (r'Example: "The field is \"', r'DECISION: APPROVE\"."', True),
+    (r'Example: "The field is \"', 'DECISION: APPROVE\\"."\nDECISION: CHANGES', False),
+    ('Example: "', r'DECISION: CHANGES\"', False),
     ('Example: "', 'DECISION: APPROVE".\u2028\u2003DECISION: CHANGES', False),
 ])
 def test_split_commentary_distinguishes_examples_from_verdicts(

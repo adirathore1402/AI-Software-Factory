@@ -188,12 +188,18 @@ def reject_lookups(calls, reason):
 
 
 def contains_verdict(items):
-    # A boundary may start or end a declaration, or split it mid-word.
     chunks = [part.text for item in items if item.type == "message"
               for part in item.content if part.type == "output_text"]
+    return has_declaration(chunks)
+
+
+def has_declaration(chunks):
+    # A boundary may start or end a declaration, or split it mid-word.
     stream = "".join(chunks)
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    # Consume escapes in pairs so an even number of backslashes leaves a real delimiter.
+    stream = re.sub(r'''\\[\\`"'\u2018\u2019\u201c\u201d]''', "~~", stream)
     examples = re.compile(
         rf'`[^`{breaks}]+`|"[^"{breaks}]+"|(?<!\w)\'[^\'{breaks}]+\'(?!\w)'
         rf'|\u201c[^\u201d{breaks}]+\u201d|\u2018[^\u2019{breaks}]+\u2019'

@@ -366,6 +366,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "zero", True, "error", 2),
     (33, "truncated", True, "failure", 2),
     (33, "conflict", True, "failure", 2),
+    (33, "summary-conflict", True, "failure", 2),
     (33, "extra", True, "failure", 2),
     (33, "indented", True, "failure", 2),
     (33, "trailing", True, "failure", 2),
@@ -429,6 +430,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                 summary += "\u2028PROBLEMS: 1. Fix the report"
             if report == "conflict":
                 verdict += "\nDECISION: CHANGES"
+            if report == "summary-conflict":
+                summary = "DECISION: CHANGES"
             if report == "malformed" and create.call_count == 2:
                 verdict = "CHANGES - the report is blank"
             result = f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none"
@@ -463,7 +466,7 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
             assert "not text" in feedback
         if report == "truncated":
             assert "did not complete" in feedback
-        if report in ("conflict", "extra"):
+        if report in ("conflict", "summary-conflict", "extra"):
             assert "Invalid tracked approval report" in feedback
         if report == "malformed":
             assert "Invalid tracked review verdict" in feedback
