@@ -1,0 +1,146 @@
+import base64
+import json
+import subprocess
+import sys
+
+import pytest
+
+import activity as a
+import product_request as product
+import spec_issues
+from checks import Problem
+
+TASK = "task/SPEC-040-r1/T01"
+PIN, HEAD, MERGE = "a" * 40, "b" * 40, "c" * 40
+OWNER = dict(login=a.OWNER.upper(), type="User")
+BOT = dict(login=spec_issues.BOT_LOGIN, type="Bot")
+
+
+@pytest.fixture
+def work(monkeypatch):
+    monkeypatch.setenv("GH_REPO", a.FACTORY_REPO)
+    pr = dict(number=21, head=dict(ref=TASK, sha=HEAD, repo=dict(full_name=a.FACTORY_REPO)),
+              base=dict(ref="main"), body="Closes #20\nImplementation: Chat-assisted\nPrivateTrace",
+              user=OWNER, merged=False)
+    prefix = "tags/factory-task/SPEC-040-r1/T01/"
+    data = {
+        "pulls/21": pr, "pulls": [],
+        "issues/20": dict(id=42, number=20, state="open", user=BOT, body="HiddenGoal"),
+        "git/ref/" + prefix + "claim": dict(object=dict(sha=PIN)),
+        "git/matching-refs/" + prefix: [dict(ref="refs/" + prefix + name, object=dict(sha=PIN))
+                                       for name in ("claim", "issue-20-42")],
+        f"contents/specs/SPEC-040-r1.md?ref={PIN}": dict(encoding="base64", content=base64.b64encode(
+            b"# SPEC-040-r1\n\n## Product ask\nHiddenGoal\n\n## Acceptance criteria\n- Show links.").decode()),
+        "closing": dict(headRefOid=HEAD, closingIssuesReferences=[dict(url=f"{a.URL}/issues/20")]),
+    }
+    for module in (a, spec_issues, product):
+        monkeypatch.setattr(module, "api", data.__getitem__)
+
+    def pulls(path):
+        assert "state=all" in path and TASK in path
+        return data["pulls"]
+
+    def view(args, **options):
+        assert args == ["gh", "pr", "view", "21", "--repo", a.FACTORY_REPO, "--json",
+                        "headRefOid,closingIssuesReferences"]
+        return subprocess.CompletedProcess(args, 0, json.dumps(data["closing"]))
+
+    monkeypatch.setattr(a, "api_list", pulls)
+    monkeypatch.setattr(a.subprocess, "run", view)
+    return pr, data
+
+
+def test_waiting_only_for_open_unstarted_assignment(work):
+    pr, data = work
+    issue, body = a.preview(TASK)
+    assert issue == 20 and "Waiting" in body and f"/blob/{PIN}/specs/SPEC-040-r1.md" in body
+    assert "Implementation" not in body and "by:" not in body and "HiddenGoal" not in body
+    data["pulls"].append(dict(pr, state="closed"))
+    with pytest.raises(SystemExit, match="existing PR"):
+        a.preview(TASK)
+    data["pulls"].clear()
+    data["issues/20"]["state"] = "closed"
+    with pytest.raises(SystemExit, match="closed"):
+        a.preview(TASK)
+    assert "/issues/20" in a.preview(TASK, 21)[1]
+    data["issues/20"]["id"] = 43
+    with pytest.raises(SystemExit, match="identity"):
+        a.preview(TASK, 21)
+
+
+@pytest.mark.parametrize("change", ["fork", "branch", "base", "head", "links", "body", "unavailable"])
+def test_cli_rejects_inconsistent_evidence_without_partial_output(work, monkeypatch, capsys, change):
+    pr, data = work
+    if change == "fork":
+        pr["head"]["repo"]["full_name"] = "other/repo"
+    elif change == "branch":
+        pr["head"]["ref"] = "unrelated"
+    elif change == "base":
+        pr["base"]["ref"] = "other"
+    elif change == "head":
+        data["closing"]["headRefOid"] = PIN
+    elif change == "links":
+        data["closing"]["closingIssuesReferences"].append(dict(url=f"{a.URL}/issues/22"))
+    elif change == "body":
+        pr["body"] = "```\nCloses #20\n```"
+    else:
+        del data["pulls/21"]
+    monkeypatch.setattr(sys, "argv", ["activity.py", TASK, "21"])
+    with pytest.raises(SystemExit) as stopped:
+        a.main()
+    assert stopped.value.code and capsys.readouterr().out == ""
+    assert "PrivateTrace" not in str(stopped.value)
+
+
+def test_role_labels_are_independent_and_do_not_copy_submitted_content(work):
+    pr, _ = work
+    body = a.preview(TASK, 21)[1]
+    assert "/pull/21" in body and f"/commit/{HEAD}" in body and "Merged" not in body
+    assert "Opened by: owner" in body and "Chat-assisted (reported)" in body and "PrivateTrace" not in body
+    actors = [(OWNER, "owner"), (BOT, "automation"), (dict(type="User", login="SampleAuthor"), "contributor"),
+              (None, "unknown"), (dict(type="User", login="ghost"), "unknown"), (dict(type="Bot"), "unknown")]
+    for opener, opened in actors:
+        for merger, merged in actors:
+            pr.update(user=opener, merged=True, merged_by=merger, merge_commit_sha=MERGE)
+            body = a.preview(TASK, 21)[1]
+            assert f"Opened by: {opened}" in body and f"/commit/{MERGE}) by: {merged}" in body
+            assert "SampleAuthor" not in body
+
+
+def test_examples_and_approval_do_not_declare_authorship(work):
+    pr, _ = work
+    line = "Implementation: Chat-assisted"
+    for example in ("Approval bot: approved", f"```\n{line}\n```", f"> {line}", f"[{line}](https://example.org)",
+                    f"# {line}", f"{line}\n{line}"):
+        pr["body"] = f"Closes #20\n\n{example}"
+        assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+
+
+def test_product_history_is_not_authorization(work):
+    pr, data = work
+    branch = "agent/issue-20"
+    pr["head"].update(ref=branch)
+    pr.update(user=BOT, body="Closes #20. Built by the factory from that issue.", merged=True,
+              merged_by=OWNER, merge_commit_sha=MERGE)
+    issue = dict(id=25, number=20, state="closed", title="Private", body="HiddenGoal", user=dict(id=7))
+    data["issues/20"] = issue
+    data["git/ref/tags/factory-request/issue-20"] = dict(object=dict(type="commit", sha=HEAD))
+    data[f"git/commits/{HEAD}"] = dict(message="Factory-request: " + product.fingerprint(issue))
+    with pytest.raises(SystemExit):
+        a.preview(branch)
+    body = a.preview(branch, 21)[1]
+    assert "factory Developer" in body and "later edits" not in body and "HiddenGoal" not in body
+    assert "Opened by: automation" in body and "by: owner" in body
+    with pytest.raises(Problem, match="open product Issue"):
+        product.verified_issue(branch, pr["body"], HEAD)
+    pr["head"]["sha"] = data["closing"]["headRefOid"] = PIN
+    comparison = data[f"compare/{HEAD}...{PIN}"] = dict(status="ahead", merge_base_commit=dict(sha=HEAD))
+    body = a.preview(branch, 21)[1]
+    assert "later edits unknown" in body and f"Original proposal]({a.URL}/commit/{HEAD})" in body
+    comparison["status"] = "diverged"
+    with pytest.raises(Problem, match="descend"):
+        a.preview(branch, 21)
+    comparison["status"] = "ahead"
+    issue["body"] = "Changed"
+    with pytest.raises(Problem, match="requirements changed"):
+        a.preview(branch, 21)

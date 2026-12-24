@@ -158,6 +158,12 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
 
+## Preview linked work
+
+Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report.
+
+Use a plain `Closes #N` line matching GitHub's sole closing reference. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
+
 ## Check agent releases
 
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
