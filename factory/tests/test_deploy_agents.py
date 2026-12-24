@@ -116,7 +116,7 @@ def release(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("scenario", [
     "new", "changed", "wrong", "offline", "preview", "unchanged", "bad_live", "offline_live", "malformed_live",
-    "stale_live", "missing_live", "unrelated_live",
+    "stale_live", "missing_live", "unrelated_live", "decode_live",
 ])
 def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scenario, capsys):
     events, agents, wanted = release
@@ -164,6 +164,8 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
             raise AzureError("private")
         if "only 1" in input and scenario == "malformed_live":
             return SimpleNamespace(status="completed", output=[])
+        if "only 1" in input and scenario == "decode_live":
+            raise ValueError("private provider response")
         result = "CONTRADICTION" if "only 1" in input and scenario != "bad_live" else "APPROVE"
         events.append(("live", result))
         call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",

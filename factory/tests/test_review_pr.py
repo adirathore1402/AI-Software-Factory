@@ -507,6 +507,20 @@ def test_too_big_changes_are_not_approved(run_main, monkeypatch):
     assert output == "state=failure\n"
 
 
+def test_validator_service_failure_never_echoes_spec_or_provider_content(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: "private spec")
+
+    def ask(agent, message):
+        assert agent == "Spec-Validator"
+        raise AzureError("private provider text: " + message)
+
+    with pytest.raises(SystemExit) as stopped:
+        run_main(ask)
+    assert str(stopped.value) == "AZURE ERROR: Specification review did not finish"
+    assert stopped.value.__suppress_context__
+
+
 def test_azure_errors_stop_the_review_without_showing_ids(run_main):
     account = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
 

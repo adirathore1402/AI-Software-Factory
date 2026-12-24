@@ -166,7 +166,7 @@ def check_validator(project, definition=None, *, version=None):
                         raise Problem("Unverified deployed validator version")
                 if specs.decision(response) != expected:
                     raise Problem("Unexpected validator result")
-    except (Problem, OpenAIError, AzureError, OSError):
+    except (Problem, OpenAIError, AzureError, OSError, ValueError):
         if deployed:
             raise SystemExit("Deployed Spec Validator verification failed after version creation.") from None
         raise SystemExit("Validator evaluation failed. No agent versions created.") from None
