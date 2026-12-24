@@ -172,6 +172,17 @@ def test_plain_lines_beside_a_comment_and_same_head_body_change(work):
         a.preview(TASK, 21)
 
 
+def test_html_quote_across_paragraphs_cannot_claim_authorship_or_duplicate_closure(work):
+    pr, _ = work
+    pr["body"] = "Closes #20\n\n<blockquote>\n\nImplementation: Chat-assisted\n\n</blockquote>"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    pr["body"] = "<blockquote>\n\nCloses #20\n\n</blockquote>\n\nCloses #20\nImplementation: Chat-assisted"
+    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+    pr["body"] = "<blockquote>\n\nCloses #20\n\n</blockquote>"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"

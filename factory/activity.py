@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+from html.parser import HTMLParser
 
 from markdown_it import MarkdownIt
 
@@ -31,32 +32,40 @@ def role(actor):
     return "owner" if login.casefold() == OWNER.casefold() else "contributor"
 
 
+class PlainLines(HTMLParser):
+    """Keep only text directly inside top-level paragraphs, across Markdown and raw HTML."""
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.stack == ["p"]:
+            self.parts.append("\n" if tag == "br" else "\0")
+        if tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+                       "meta", "param", "source", "track", "wbr"):
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.stack and self.stack[-1] == tag:
+            self.stack.pop()
+            self.parts.append("\0" if self.stack == ["p"] else "\n")
+
+    def handle_data(self, data):
+        if self.stack == ["p"]:
+            self.parts.append(data)
+
+    def handle_comment(self, data):
+        self.handle_data("\0")
+
+
 def paragraphs(body):
-    """Keep plain lines, not quoted examples, links, headings or code."""
     parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
-    tokens = parser.parse(body)
-    for i, token in enumerate(tokens):
-        if token.type == "inline" and token.level == 1 and tokens[i - 1].type == "paragraph_open":
-            # A comment or line break affects its own line, not the entire paragraph.
-            tags = []
-            line = []
-            for child in token.children:
-                if child.type in ("softbreak", "hardbreak"):
-                    if not tags:
-                        yield "".join(line)
-                    line.clear()
-                elif child.type == "text" and child.level == 0 and not tags:
-                    line.append(child.content)
-                else:
-                    line.append("\0")
-                    if child.type == "html_inline":
-                        tag = re.match(r"<(/?)([a-z][a-z0-9-]*)\b", child.content.lower())
-                        if tag and tag[1] and tags and tags[-1] == tag[2]:
-                            tags.pop()
-                        elif tag and not tag[1] and tag[2] not in ("br", "img", "hr", "input", "wbr"):
-                            tags.append(tag[2])
-            if not tags:
-                yield "".join(line)
+    plain = PlainLines()
+    plain.feed(parser.render(body))
+    plain.close()
+    return "".join(plain.parts).split("\n")
 
 
 def verify_links(pr, issue, lines):
@@ -90,7 +99,7 @@ def preview(branch, number=None):
         require(pr["number"] == number and pr["base"]["ref"] == "main" and head["ref"] == branch
                 and (head["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
         sha = revision(head["sha"])
-        lines = list(paragraphs(pr["body"] or ""))
+        lines = paragraphs(pr["body"] or "")
     if task:
         key, part = task.groups()
         pinned, issue = tracked(key, part)
