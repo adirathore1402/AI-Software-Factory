@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import json
 import os
 import re
 import subprocess
@@ -9,7 +10,7 @@ import subprocess
 from markdown_it import MarkdownIt
 
 from github_api import BOT_LOGIN, api, api_list
-from merge_pr import changed_paths, rejected
+from merge_pr import rejected
 from project import parse_project
 from product_request import closing_issues, request_record
 from spec_issues import load_spec, require, tracked
@@ -59,14 +60,15 @@ def build_job(sha, jobs):
     latest = None
     seen = set()
     conflict = False
+    unavailable = False
     for job in jobs:
         link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
         if link and link[1] in seen:
             continue  # Only the newest attempt of a given run counts.
         run = workflow_run(link[1]) if link else None
         if run is None:
-            if not latest:
-                return None, conflict
+            if latest is None:
+                unavailable = True
             continue
         seen.add(link[1])
         if run["path"] != ".github/workflows/build.yml":
@@ -78,7 +80,7 @@ def build_job(sha, jobs):
             conflict |= outcome(jobs[0]) != outcome(job)
         elif outcome(job) != outcome(latest):
             conflict = True
-    return latest, conflict
+    return latest, conflict, unavailable
 
 
 def checks(sha):
@@ -88,7 +90,7 @@ def checks(sha):
         runs = None
     jobs = sorted((j for j in runs or [] if j["name"] == "test" and (j.get("app") or {}).get("slug") == "github-actions"
                    and j["head_sha"] == sha), key=lambda j: j["id"], reverse=True)
-    job, conflict = build_job(sha, jobs)
+    job, conflict, unavailable = build_job(sha, jobs)
     build = outcome(job) if job else "pending"
     # GitHub returns statuses newest first. A rejection anywhere in that
     # head's history takes precedence, as it does at merge time.
@@ -117,13 +119,13 @@ def checks(sha):
         action = "Make corrections on a new commit."
     elif conflict or build not in ("passed", "pending") or review in ("error", "interrupted"):
         action = "Investigate interrupted or conflicting checks."
-    elif "pending" in (build, review):
+    elif unavailable or "pending" in (build, review):
         action = "Wait for checks."
     else:
         action = "Await remaining merge checks."
     lines = [f"- [Build: factory tests, sealed product tests, Bicep]({job['details_url'] if job else fallback}): {build}",
              f"- [Approval bot / Approver gate]({link}): {review}"]
-    if runs is None or (jobs and not job and not conflict):
+    if runs is None or unavailable or (jobs and not job and not conflict):
         lines.append("- Build evidence unavailable.")
     if history is None:
         lines.append("- Approval evidence unavailable.")
@@ -170,6 +172,26 @@ def release_attempts(run):
     yield f"{URL}/{path}" + (f"/attempts/{latest}" if latest > 1 else ""), outcome(run)
 
 
+def release_paths(pr):
+    count = pr.get("changed_files")
+    if type(count) is not int or not 0 <= count <= 3000:
+        return None
+    try:
+        files = api_list(f"pulls/{pr['number']}/files?per_page=100")
+    except subprocess.CalledProcessError:
+        return None
+    # Verify entries before including both sides of a rename.
+    paths = {item.get("filename") for item in files}
+    if len(files) != count or len(paths) != count or not all(paths):
+        return None
+    for item in files:
+        if item.get("status") == "renamed" and not item.get("previous_filename"):
+            return None
+        if item.get("previous_filename"):
+            paths.add(item["previous_filename"])
+    return paths
+
+
 def releases(pr):
     sha = pr["merge_commit_sha"]
     rules = recorded_rules(sha)
@@ -177,15 +199,11 @@ def releases(pr):
     names = {"release.yml", "release-agents.yml"} | set(rules or {}) | set(release_rules(sha) or {})
     required = set()
     lines = []
-    # GitHub limits the PR files endpoint to 3,000 entries, even with pagination.
-    if rules and pr.get("changed_files", 0) > 3000:
-        rules = None
-        lines.append("- Changed files exceed the reporting limit.")
     if rules:
-        try:
-            paths = changed_paths(pr["number"])
-        except subprocess.CalledProcessError:
+        paths = release_paths(pr)
+        if paths is None:
             rules = None
+            lines.append("- Complete changed-file evidence unavailable.")
         else:
             for name, patterns in rules.items():
                 if any(path.startswith(p) if p.endswith("/") else path == p for path in paths for p in patterns):
@@ -283,6 +301,13 @@ def preview(branch, number=0):
             r"(?:(?:[\w.-]+/[\w.-]+)?#|https?://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b",
             re.sub(r"<!--.*?-->", "", body, flags=re.S), re.I)
         require(len(references) == 1, "Conflicting closing directives")
+        result = subprocess.run(
+            ["gh", "pr", "view", str(number), "--repo", FACTORY_REPO, "--json",
+             "headRefOid,closingIssuesReferences"], check=True, capture_output=True, encoding="utf-8")
+        links = json.loads(result.stdout)
+        require(links["headRefOid"] == head and
+                [item["url"] for item in links["closingIssuesReferences"]] == [f"{URL}/issues/{issue}"],
+                "GitHub closing records do not match the linked Issue and head")
     lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]
     if not pr:
         return issue, "\n".join([*lines, "**Next:** Waiting for a PR."])

@@ -1,4 +1,5 @@
 import base64
+import json
 import subprocess
 
 import pytest
@@ -30,6 +31,15 @@ def work(monkeypatch):
         b"# SPEC-036-r1\n\n## Product ask\n\nHiddenGoal\n\n## Acceptance criteria\n\n- Show the report.").decode())
     monkeypatch.setattr(spec_issues, "api", records.__getitem__)
     monkeypatch.setattr(a, "api", records.__getitem__)
+    records["closing"] = [dict(url=f"{a.URL}/issues/20")]
+
+    def gh(args, **kwargs):
+        assert args == ["gh", "pr", "view", "21", "--repo", a.FACTORY_REPO, "--json",
+                        "headRefOid,closingIssuesReferences"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({
+            "headRefOid": pr["head"]["sha"], "closingIssuesReferences": records["closing"]}))
+
+    monkeypatch.setattr(a.subprocess, "run", gh)
     def read_list(path, key=None):
         assert key in (None, "check_runs", "workflow_runs")
         return records[path.partition("?")[0]]
@@ -117,6 +127,15 @@ def test_only_visible_directives_count_regardless_of_position(work):
         a.preview(branch, 21)
 
 
+def test_visible_link_must_agree_with_github_closing_records(work):
+    branch, _, data = work
+    for links in ([], [dict(url="https://github.com/other/repo/issues/20")],
+                  [dict(url=f"{a.URL}/issues/20"), dict(url=f"{a.URL}/issues/22")]):
+        data["closing"] = links
+        with pytest.raises(SystemExit, match="GitHub closing"):
+            a.preview(branch, 21)
+
+
 def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
     branch, _, data = work
     data["commits/A/check-runs"] = [
@@ -135,6 +154,25 @@ def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
     report = a.preview(branch, 21)[1]
     assert report.count("/commit/A/checks") == 2 and "approved" in report
     assert "Wait for checks" in report and "Build evidence unavailable" in report and "passed" not in report
+
+
+def test_unavailable_newer_job_does_not_hide_confirmed_failure(work, monkeypatch):
+    branch, _, data = work
+    job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="failure",
+               app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1")
+    data["commits/A/check-runs"] = [job, dict(job, id=2, conclusion="success",
+                                            details_url=a.URL + "/actions/runs/13/job/2")]
+    data["actions/runs/12"] = dict(head_sha="A", path=".github/workflows/build.yml")
+
+    def lookup(path):
+        if path == "actions/runs/13":
+            raise subprocess.CalledProcessError(1, "gh")
+        return data[path]
+
+    monkeypatch.setattr(a, "api", lookup)
+    report = a.preview(branch, 21)[1]
+    assert "/runs/12/job/1): failed" in report and "Make corrections" in report
+    assert "/runs/13/" not in report and "unavailable" in report
 
 
 def test_manual_approval_uses_the_reviewed_status_not_the_dispatch_checkout(work):
@@ -295,7 +333,8 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     assert "Unclassified" in body and "/runs/50): failed" in body and "old.yml" not in body
     pr.update(user=bot, merged_by=owner)
     data["actions/runs"] = []
-    monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
+    pr["changed_files"] = 1
+    data["pulls/21/files"] = [dict(filename="README.md", status="renamed", previous_filename="product/foo.py")]
     assert "requirements unknown" in a.preview(branch, 21)[1]
     policy = "b" * 40
     data["git/matching-refs/tags/factory-policy/M"] = [
@@ -316,12 +355,12 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
         body = a.preview(branch, 21)[1]
         assert "by: owner" in body and "Release evidence unavailable" in body
         assert "release.yml: required" in body and "missing evidence" not in body
-    monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
+    data["pulls/21/files"] = [dict(filename="README.md", status="modified")]
     assert "No release required" in a.preview(branch, 21)[1]
-    pr["changed_files"] = 3001
-    report = a.preview(branch, 21)[1]
-    assert "requirements unknown" in report and "No release required" not in report
-    del pr["changed_files"]
+    for pr["changed_files"] in (2, 3001, None):
+        report = a.preview(branch, 21)[1]
+        assert "requirements unknown" in report and "No release required" not in report
+    pr["changed_files"] = 1
     pr.update(user=None, merged_by=dict(type="User", login="SampleAuthor"))
     body = a.preview(branch, 21)[1]
     assert "Opened by: unknown" in body and "by: contributor" in body and "SampleAuthor" not in body
@@ -341,10 +380,12 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     config.update(data["contents/factory.toml?ref=M"])
     data["actions/runs"].append(dict(run, id=49, path=".github/workflows/publish.yml"))
 
-    def unavailable(number):
-        raise subprocess.CalledProcessError(1, "gh")
+    def unavailable(path, *args):
+        if path.startswith("pulls/21/files"):
+            raise subprocess.CalledProcessError(1, "gh")
+        return read(path, *args)
 
-    monkeypatch.setattr(a, "changed_paths", unavailable)
+    monkeypatch.setattr(a, "api_list", unavailable)
     body = a.preview(branch, 21)[1]
     assert "requirements unknown" in body and "/runs/49): failed" in body
     assert "Wait for checks" not in body
