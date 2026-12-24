@@ -406,6 +406,26 @@ def test_unfinished_call_never_receives_context(foundry, capsys, status):
 
 
 @pytest.mark.parametrize("first_turn", [True, False])
+@pytest.mark.parametrize("after", ["", "\nDECISION: CHANGES"])
+def test_fence_at_start_of_separate_message(foundry, first_turn, after):
+    first = lookup()
+    last = response(("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))
+    notes = response(("commentary", "Checking the evidence."),
+                     ("commentary", "```text\nDECISION: APPROVE\n```" + after))
+    turn = first if first_turn else last
+    turn.output[1:1] = notes.output[1:]
+    create = foundry.client.responses.create
+    create.side_effect = [first, last]
+    with orchestrator.connect(task_requirements="Pinned") as ask:
+        if after:
+            with pytest.raises(orchestrator.Stopped):
+                ask("Approver", "Check report")
+            assert create.call_count == (1 if first_turn else 2)
+        else:
+            assert ask("Approver", "Check report").startswith("DECISION: APPROVE")
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
 def test_refusal_blocks_tracked_review(foundry, first_turn):
     first = lookup()
     first.output.extend(response(("commentary", "Checking")).output[1:])

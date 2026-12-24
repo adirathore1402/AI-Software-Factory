@@ -188,13 +188,25 @@ def reject_lookups(calls, reason):
 
 
 def contains_verdict(items):
-    chunks = [part.text for item in items if item.type == "message"
-              for part in item.content if part.type == "output_text"]
+    chunks = []
+    for item in items:
+        if item.type != "message":
+            continue
+        parts = [part.text for part in item.content if part.type == "output_text"]
+        # Each message can start a Markdown block, but a word or inline
+        # quotation can also continue across messages.
+        message = mask_fences("".join(parts))
+        offset = 0
+        for part in parts:
+            chunks.append(message[offset:offset + len(part)])
+            offset += len(part)
     return has_declaration(chunks)
 
 
 def mask_fences(stream):
     """Use Markdown's block boundaries without changing text-part offsets."""
+    if "```" not in stream and "~~~" not in stream:
+        return stream
     from markdown_it import MarkdownIt
 
     lines = re.findall(r"[^\r\n]*(?:\r\n?|\n|$)", stream)
@@ -202,11 +214,9 @@ def mask_fences(stream):
         if token.type != "fence":
             continue
         start, end = token.map
-        # Markdown also reports unterminated blocks. Only hide their opening
-        # marker, so a later inline span cannot accidentally hide a rejection.
+        # A fence can continue in another message. Leave open blocks intact.
         body_lines = token.content.count("\n") + int(bool(token.content) and not token.content.endswith("\n"))
         if end - start != body_lines + 2:
-            lines[start] = lines[start].replace(token.markup, " " * len(token.markup), 1)
             continue
         for i in range(start, end):
             lines[i] = re.sub(r"[^\r\n]", " ", lines[i])
@@ -216,6 +226,9 @@ def mask_fences(stream):
 def has_declaration(chunks):
     # A boundary may start or end a declaration, or split it mid-word.
     stream = mask_fences("".join(chunks))
+    # Remaining block openers cannot open inline spans across blocks.
+    stream = re.sub(r"(?m)^(?: {0,3}>[ \t]?)* {0,3}`{3,}(?=[^`\r\n]*$)",
+                    lambda match: " " * len(match[0]), stream)
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     # Consume escapes in pairs so an even number of backslashes leaves a real delimiter.
