@@ -230,6 +230,20 @@ def test_github_rendering_must_confirm_visible_lines_on_the_same_head(work):
     assert issue == 20 and "Chat-assisted (reported)" in report
 
 
+def test_rendered_lookalikes_cannot_borrow_literal_lines_from_display_math(work):
+    pr, data = work
+    declaration = "Implementation: Chat-assisted"
+    closing = f'<a class="issue-link" href="{a.URL}/issues/20">#20</a>'
+    example = f"\n\n$$\nCloses #20\n{declaration}\n$$"
+    math = f"<p><math-renderer>$$\nCloses {closing}\n{declaration}\n$$</math-renderer></p>"
+    data["closing"]["bodyHTML"] = f"<p>Closes {closing}</p><p>{declaration}</p>{math}"
+    pr["body"] = f"Closes \\#20\n\n{declaration}{example}"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+    pr["body"] = "Closes #20\n\nImplementation: Chat&#45;assisted" + example
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+
+
 def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(work):
     pr, _ = work
     pr["body"] = ("Closes #20\n\nImplementation: Chat-assisted\n\n"

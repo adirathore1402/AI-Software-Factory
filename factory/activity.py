@@ -60,6 +60,9 @@ def paragraphs(body):
             html.feed(token.content)
         if token.type != "inline" or token.level != 1 or tokens[i - 1].type != "paragraph_open":
             continue
+        # GitHub renders a $$-delimited paragraph as math, not literal evidence.
+        if token.content.startswith("$$") and token.content.endswith("$$"):
+            continue
         # Only Markdown breaks can separate lines. HTML tags cannot create a directive.
         line = []
         for child in token.children:
@@ -140,10 +143,10 @@ def verify_links(pr, issue, lines):
     rendered.feed(links["bodyHTML"])
     rendered.close()
     visible = "".join(rendered.parts).splitlines()
-    # GitHub decides visibility (including display math); source confirms literal spelling.
     closing = plain_closings(visible)
     match = re.fullmatch(pattern, closing[0], re.I) if len(closing) == 1 else None
-    require(match and match[1] == str(issue) and closing[0] in lines, "Expected one visible closing directive")
+    require(match and match[1] == str(issue) and plain_closings(lines) == closing,
+            "Expected one visible closing directive")
     return visible
 
 
@@ -180,9 +183,11 @@ def preview(branch, number=None):
         issue = int(branch.split("-")[-1])
     visible = verify_links(pr, issue, lines)
     if task:
-        declarations = [line for line in visible if "\0" not in line and line.startswith("Implementation:")]
-        label = "Implementation: Chat-assisted"
-        writer = "Chat-assisted (reported)" if declarations == [label] and label in lines else "unknown"
+        reported = all(
+            [line for line in group if "\0" not in line and line.startswith("Implementation:")]
+            == ["Implementation: Chat-assisted"] for group in (lines, visible)
+        )
+        writer = "Chat-assisted (reported)" if reported else "unknown"
     else:
         _, original = request_record(branch, "\n".join(plain_closings(visible)), sha)
         source = f"[Original proposal]({URL}/commit/{original})"
