@@ -140,6 +140,16 @@ def test_examples_and_approval_do_not_declare_authorship(work):
         assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
+def test_markdown_hard_breaks_end_plain_directives_but_literal_backslashes_do_not(work):
+    pr, _ = work
+    pr["body"] = "Closes #20\\\nImplementation: Chat-assisted\\\nSummary"
+    issue, report = a.preview(TASK, 21)
+    assert issue == 20 and "Chat-assisted (reported)" in report
+    pr["body"] = "Closes #20\\\\\nSummary"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+
+
 def test_table_cells_are_not_directives_and_multiline_code_does_not_shift_plain_lines(work):
     pr, _ = work
     fields = "Closes #20\nImplementation: Chat-assisted"

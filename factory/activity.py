@@ -50,7 +50,8 @@ class HtmlContext(HTMLParser):
 
 
 def paragraphs(body):
-    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    # Recognize hard breaks but keep escaped punctuation separate from plain text.
+    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "text_join"])
     html = HtmlContext()
     lines = []
     tokens = parser.parse(body)
