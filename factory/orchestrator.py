@@ -200,6 +200,7 @@ def has_declaration(chunks):
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     # Consume escapes in pairs so an even number of backslashes leaves a real delimiter.
     stream = re.sub(r'''\\[\\`"'\u2018\u2019\u201c\u201d]''', "~~", stream)
+    stream = re.sub(r"(?<=\w)['\u2019](?=\w)", "~", stream)
     examples = re.compile(
         rf'`[^`{breaks}]+`|"[^"{breaks}]+"|(?<!\w)\'[^\'{breaks}]+\'(?!\w)'
         rf'|\u201c[^\u201d{breaks}]+\u201d|\u2018[^\u2019{breaks}]+\u2019'
@@ -213,9 +214,7 @@ def has_declaration(chunks):
     declaration = re.compile(r"DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)", re.I)
     for match in declaration.finditer(stream):
         start, end = match.span()
-        while start not in boundaries and stream[start - 1].isspace() and stream[start - 1] not in breaks:
-            start -= 1
-        if start not in boundaries and stream[start - 1] not in breaks:
+        if start not in boundaries and (stream[start - 1].isalnum() or stream[start - 1] == "_"):
             continue
         if end in boundaries or not (stream[end].isalnum() or stream[end] == "_"):
             return True

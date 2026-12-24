@@ -349,6 +349,8 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
 @pytest.mark.parametrize("same_message", [True, False])
 @pytest.mark.parametrize("prefix,tail,allowed", [
     ("Checking", "\u00a0DECISION: CHANGES", False),
+    ("Checking\n", "**DECISION: CHANGES**", False),
+    ("Example: \u2018The field\u2019s label is ", "DECISION: APPROVE\u2019.", True),
     ('The format example is "', 'DECISION: APPROVE".', True),
     (r'Example: "The field is \"', r'DECISION: APPROVE\"."', True),
     (r'Example: "The field is \"', 'DECISION: APPROVE\\"."\nDECISION: CHANGES', False),
