@@ -136,6 +136,7 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
     issue = dict(id=123, number=20, user=dict(id=1), title="Example", body="", state="closed")
     records = {
         "issues/20": issue,
+        "git/matching-refs/tags/factory-origin/20/123-1": [],
         f"compare/{original}...A": dict(status="ahead", merge_base_commit=dict(sha=original)),
         f"git/commits/{original}": dict(message="Factory-request: " + product.fingerprint(issue)),
     }
@@ -155,6 +156,18 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "factory Developer (original proposal); later edits unknown" in text
         assert "Opened by: automation" in text and "by: owner" in text
+    origin = "tags/factory-origin/20/123-1"
+    records[f"git/matching-refs/{origin}"] = [dict(ref="refs/" + origin, object=dict(type="commit", sha=original))]
+    issue.update(title="Edited after merge", state="open")
+    with pytest.raises(product.Problem, match="requirements changed"):
+        product.verified_issue(pr["head"]["ref"], pr["body"], "A")
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/example.py"})
+    data["actions/workflows/release.yml/runs"] = [dict(head_sha="M", head_branch="main", event="push",
+        id=3, status="completed", conclusion="success")]
+    pr["merged_at"] = "2026-01-02T00:00:00Z"
+    a.refresh(pr["head"]["ref"], 21)
+    a.refresh(pr["head"]["ref"], 21)
+    assert all("/runs/3): passed" in data[f"issues/{n}/comments"][0]["body"] for n in (20, 21))
 
 
 def test_handoff_replay_and_reused_branch(work, monkeypatch):
@@ -206,6 +219,9 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     for target in a.branches(None, {"workflow_run": run}):
         a.refresh(*target)
+    assert [path for path, _ in data["writes"]] == [
+        "issues/20/comments", "issues/21/comments", "issues/comments/20", "issues/comments/21",
+        "issues/comments/20", "issues/comments/21", "issues/comments/20", "issues/comments/21"]
     for n in (20, 21):
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "Before merge: [Build passed]" in text and "Approval bot approved" in text
@@ -277,7 +293,7 @@ def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
     assert "reviewed" in jobs["merge"]["needs"] and "needs.reviewed" not in jobs["merge"]["if"]
     assert "activity.py" in jobs["reviewed"]["steps"][-1]["run"]
-    assert "checked" in jobs["merge"]["needs"] and "observe-build" in jobs["checked"]["needs"]
+    assert "observe-build" in jobs["merge"]["needs"] and "needs.observe-build" not in jobs["merge"]["if"]
     assert "merge" in jobs["merged"]["needs"] and "merged" not in jobs["merge"]["needs"]
     branch, pr, data = work
     data["pulls"].append(pr)

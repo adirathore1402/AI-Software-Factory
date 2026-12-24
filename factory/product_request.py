@@ -54,7 +54,7 @@ def verified_issue(branch, description, head):
     return None
 
 
-def request_record(branch, description, head):
+def request_record(branch, description, head, *, merged=False):
     """Historical identity for reporting, not authorization to work on a closed Issue."""
     if not branch.startswith("agent/issue-"):
         return None
@@ -77,5 +77,10 @@ def request_record(branch, description, head):
     require(len(markers) == 1 and markers[0] == lines[-1], "Expected one final request record")
     issue = api(f"issues/{number}")
     require(issue["number"] == int(number), "Expected the open product Issue")
+    if merged and "pull_request" not in issue:
+        origin = f"tags/factory-origin/{number}/{issue['id']}-{issue['user']['id']}"
+        if any(ref["ref"] == f"refs/{origin}" and ref["object"] == tag
+               for ref in api(f"git/matching-refs/{origin}")):
+            return issue, original
     require(markers[0] == f"Factory-request: {fingerprint(issue)}", "Product requirements changed")
     return issue, original

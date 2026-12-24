@@ -5,6 +5,7 @@ python factory/open_pr.py result.json
 This job can write to the repo, so it checks the files again and never runs them.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -55,7 +56,10 @@ def main():
     run("git", "add", "--", *files)
     run("git", "commit", "-m", title, "-m", f"Built by the factory for #{number}", "-m", f"Factory-request: {digest}")
     tag = f"refs/tags/factory-request/issue-{number}"
-    run("git", "push", "--atomic", f"--force-with-lease={tag}:", "origin", branch, f"HEAD:{tag}")
+    issue = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["issue"]
+    identity = f"refs/tags/factory-origin/{number}/{issue['id']}-{issue['user']['id']}"
+    run("git", "push", "--atomic", f"--force-with-lease={tag}:", f"--force-with-lease={identity}:",
+        "origin", branch, f"HEAD:{tag}", f"HEAD:{identity}")
 
     # Without --base, gh uses the repo's default branch.
     run("gh", "pr", "create", "--head", branch, "--title", title, "--body", description(number, files))

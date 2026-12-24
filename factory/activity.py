@@ -217,32 +217,50 @@ def progress(pr, writer):
     elif pr["state"] == "closed":
         action = "Closed without merge."
     transitions = []
-    if pr["state"] == "open" and not pr["merged"] and (tests != "pending" or review != "pending"):
-        for state in ["Build pending; review pending", *milestones[:-1]]:
+    if tests != "pending" or review != "pending":
+        for state in ["Build pending; review pending", *(milestones if pr["merged"] else milestones[:-1])]:
             transitions.append("\n".join([*lines[:3], f"- Check history: {state}",
                                           f"- [Check evidence]({URL}/commit/{sha}/checks)"]))
     return "\n".join([*lines, "", "**Next:** " + action]), transitions
 
 
-def publish(number, body, *, existing_only=False, transitions=()):
+def existing(number):
     comments = api_list(f"issues/{number}/comments?per_page=100")
     own = [c for c in comments if c["user"]["login"] == BOT_LOGIN and c["body"].startswith(MARK + "\n")]
     require(len(own) <= 1, "Duplicate activity reports")
-    if not own and existing_only:
-        return
+    return own[0] if own else None
+
+
+def write(number, comment, body):
+    if not comment:
+        return api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
+    if comment["body"] != body:
+        api(f"issues/comments/{comment['id']}", "-X", "PATCH", "-f", "body=" + body)
+        comment["body"] = body
+    return comment
+
+
+def publish(number, body, *, existing_only=False):
+    comment = existing(number)
+    if comment or not existing_only:
+        write(number, comment, body)
+
+
+def paired(pages, transitions, report):
+    comments = {page: existing(page) for page in pages}
     if transitions:
         revision = transitions[0].split("\n- Opened by:", 1)[0]
-        if own and own[0]["body"].startswith(revision):
-            transitions = transitions[1:] if own[0]["body"].count("): pending") == 2 else []
-        for snapshot in transitions:
-            if not own:
-                own = [api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + snapshot)]
-            else:
-                api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + snapshot)
-    if not own:
-        api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
-    elif own[0]["body"] != body:
-        api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + body)
+        for index, snapshot in enumerate(transitions):
+            for page, comment in comments.items():
+                if comment and comment["body"].startswith(revision):
+                    old = comment["body"]
+                    if old in transitions and transitions.index(old) >= index:
+                        continue
+                    if old not in transitions and (not index or old.count("): pending") != 2):
+                        continue
+                comments[page] = write(page, comment, snapshot)
+    for page, comment in comments.items():
+        write(page, comment, report)
 
 
 def refresh(branch, requested=0):
@@ -260,7 +278,7 @@ def refresh(branch, requested=0):
         bound = []
         for item in pulls:
             try:
-                request_record(branch, f"Closes #{number}", item["head"]["sha"])
+                request_record(branch, f"Closes #{number}", item["head"]["sha"], merged=bool(item.get("merged_at")))
             except (Problem, subprocess.CalledProcessError):
                 print("::warning::Excluded unverified product candidate")
             else:
@@ -303,7 +321,7 @@ def refresh(branch, requested=0):
             writer = "Chat-assisted (reported)" if declared == ["Chat-assisted"] else "unknown"
     else:
         require(pr, "Missing generated PR")
-        issue, original = request_record(branch, body, pr["head"]["sha"])
+        issue, original = request_record(branch, body, pr["head"]["sha"], merged=pr["merged"])
         number = issue["number"]
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"
@@ -313,12 +331,12 @@ def refresh(branch, requested=0):
     header = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n"
     report = header + result
     transitions = [header + item for item in first]
-    if target == latest:
-        publish(number, report, transitions=transitions)
-    else:
+    pages = [number] if target == latest else []
+    if target != latest:
         refresh(branch)
     if pr:
-        publish(pr["number"], report, transitions=transitions)
+        pages.append(pr["number"])
+    paired(pages, transitions, report)
 
 
 def main():

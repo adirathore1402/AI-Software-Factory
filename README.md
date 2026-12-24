@@ -160,6 +160,8 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 **Factory activity** keeps a linked comment on each task Issue and implementation PR in this repository. Use `Implementation: Chat-assisted` on its own line to report assistance; the opener alone does not establish authorship. Product attribution covers the tagged original proposal, not arbitrary later edits. Check the linked Build for individual steps: failure can stop later tests from running. To restore missing reports run `gh workflow run activity.yml --ref main -f pr=NUMBER` with the implementation PR number. Reports never authorize merges.
 
+Keep the `factory-origin/` and `factory-policy/` tags. They bind generated proposals to the original Issue identity and automated merges to the checkout used for release decisions. They let reports survive later edits, not authorize changes to an edited request. When historical policy is unavailable the report marks it unknown and shows any verified release runs for the merge.
+
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
 ## Read agent traces

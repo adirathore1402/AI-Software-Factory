@@ -145,6 +145,31 @@ def test_read_only_gate_waits_beyond_ten_minutes_without_merging(github, monkeyp
     assert not github.statuses and not github.merges and not github.started
 
 
+def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, monkeypatch):
+    monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(merge_pr, "task_context", lambda *_: "verified")
+    github.head["ref"] = "task/SPEC-032-r1/T01"
+    github.statuses = [[status()] for _ in range(4)]
+    versions = iter([check(), check("in_progress", None, 2), check(number=2), check(number=2)])
+    reads, reports = merge_pr.api_list, []
+
+    def results(path, *args):
+        if "/check-runs" in path:
+            return [next(versions)]
+        return reads(path, *args)
+
+    def refresh(branch, number):
+        assert not github.merges
+        reports.append(len(github.statuses))
+
+    monkeypatch.setattr(merge_pr, "api_list", results)
+    monkeypatch.setattr(merge_pr, "publish_ready", refresh)
+    monkeypatch.setattr(merge_pr.subprocess, "check_output", lambda *args, **kwargs: "main")
+    merge_pr.main()
+    assert reports == [3, 1] and len(github.merges) == 1
+
+
 @pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
 def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
     head = "a" * 40

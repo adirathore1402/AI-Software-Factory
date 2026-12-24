@@ -188,31 +188,18 @@ jobs:
           EXPECTED_HEAD: ${{ needs.review.outputs.sha }}
         run: python3 factory/merge_pr.py --wait-only
 
-  checked:
+  merge:
     needs: [review, reviewed, observe-build]
     if: >-
-      !cancelled() && needs.observe-build.result != 'skipped'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    concurrency:
-      group: activity-${{ needs.review.outputs.branch }}
-      queue: max
-    permissions: *activity-permissions
-    steps: *publish-activity
-
-  merge:
-    needs: [review, reviewed, observe-build, checked]
-    if: >-
       !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
-      (needs.observe-build.result == 'success' || needs.observe-build.result == 'skipped') &&
       github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
-    timeout-minutes: 20
+    timeout-minutes: 24
     # Never cancelled, so a merge is always followed by its releases.
     concurrency:
-      group: merge-${{ github.event.pull_request.number || inputs.pr }}
-      cancel-in-progress: false
+      group: activity-${{ needs.review.outputs.branch }}
+      queue: max
     permissions:
       actions: write
       checks: read
