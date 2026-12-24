@@ -215,6 +215,50 @@ def test_tagged_task_must_exist_in_the_pinned_spec(work):
         a.preview(other, 21)
 
 
+def test_missing_or_deleted_identities_do_not_invent_roles(work):
+    branch, pr, data = work
+    pr.update(user=dict(type="User", login="ghost"), merged=True, merged_by=dict(type="Bot"), merge_commit_sha="M")
+    body = a.preview(branch, 21)[1]
+    assert "Opened by: unknown" in body and "/commit/M) by: unknown" in body
+    pr.update(user=dict(type="User", login=a.FACTORY_REPO.split("/")[0].upper()))
+    assert "Opened by: owner" in a.preview(branch, 21)[1]
+
+
+def test_rerun_keeps_the_failed_exact_merge_attempt(work):
+    branch, pr, data = work
+    pr.update(merged=True, merged_by=pr["user"], merge_commit_sha="M")
+    run = dict(head_sha="M", head_branch="main", status="completed", conclusion="success",
+               run_attempt=2, id=44, event="workflow_dispatch", path=".github/workflows/release.yml")
+    data["actions/runs"] = [run]
+    previous = dict(run, run_attempt=1, conclusion="failure")
+    data["actions/runs/44/attempts/1"] = previous
+    body = a.preview(branch, 21)[1]
+    assert "/runs/44/attempts/1): failed" in body and "/runs/44/attempts/2): passed" in body
+    assert "Investigate" in body
+    previous["head_sha"] = "N"
+    body = a.preview(branch, 21)[1]
+    assert "/attempts/1" not in body and "attempt evidence unavailable" in body
+
+
+def test_old_build_and_status_not_reused_for_another_head(work):
+    branch, pr, data = work
+    job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="success",
+               app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1")
+    data["commits/A/check-runs"] = [job]
+    data["actions/runs/12"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN),
+                                       sha="A", state="success")]
+    assert "Await remaining" in a.preview(branch, 21)[1]
+    pr["head"]["sha"] = "B"
+    data["commits/B/check-runs"] = [job]
+    data["commits/B/statuses"] = data["commits/A/statuses"]
+    body = a.preview(branch, 21)[1]
+    assert body.count("/commit/B/checks): pending") == 2 and "Wait for checks" in body
+    job.update(head_sha="B")
+    body = a.preview(branch, 21)[1]
+    assert "Investigate" in body and "/runs/12" not in body and "unavailable" not in body
+
+
 def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, monkeypatch):
     branch, pr, data = work
     bot = dict(type="Bot", login=a.BOT_LOGIN)

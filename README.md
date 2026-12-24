@@ -162,6 +162,8 @@ With authenticated `gh` and `GH_REPO` set to this repository, run `python factor
 
 Put the closing link and optional `Implementation: Chat-assisted` line in ordinary PR text, not in quotes or code. The preview uses an exact `factory-policy/<merge SHA>` tag to identify dispatch requirements. Without that record, it still shows confirmed release runs but does not infer requirements from the merger or today's configuration.
 
+Rerunning a release does not erase earlier failed attempts. The preview links each verified attempt separately and flags unavailable history for investigation.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

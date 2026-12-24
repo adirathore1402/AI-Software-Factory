@@ -21,13 +21,14 @@ PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
 
 
 def role(user):
-    if not user:
+    login = (user or {}).get("login")
+    if not isinstance(login, str) or not login.strip() or login.casefold() == "ghost":
         return "unknown"
     if user.get("type") == "Bot":
         return "automation"
-    if user.get("type") != "User" or not user.get("login"):
+    if user.get("type") != "User":
         return "unknown"
-    return "owner" if user["login"] == FACTORY_REPO.split("/")[0] else "contributor"
+    return "owner" if login.casefold() == FACTORY_REPO.split("/")[0].casefold() else "contributor"
 
 
 def outcome(run):
@@ -144,6 +145,20 @@ def recorded_rules(sha):
     return None
 
 
+def release_attempts(run):
+    # The list endpoint replaces the outcome on rerun, keeping the same run ID.
+    path = f"actions/runs/{run['id']}"
+    latest = run.get("run_attempt", 1)
+    for attempt in range(1, latest):
+        previous = workflow_run(f"{run['id']}/attempts/{attempt}")
+        if (previous and previous.get("run_attempt") == attempt and all(
+                previous.get(key) == run[key] for key in ("id", "head_sha", "head_branch", "path", "event"))):
+            yield f"{URL}/{path}/attempts/{attempt}", outcome(previous)
+        else:
+            yield None, "attempt evidence unavailable"
+    yield f"{URL}/{path}" + (f"/attempts/{latest}" if latest > 1 else ""), outcome(run)
+
+
 def releases(pr):
     sha = pr["merge_commit_sha"]
     rules = recorded_rules(sha)
@@ -179,9 +194,10 @@ def releases(pr):
     for name in sorted(names):
         matches = seen.pop(".github/workflows/" + name, [])
         for run in matches:
-            state = outcome(run)
-            lines.append(f"- Release [{name}]({URL}/actions/runs/{run['id']}): {state}")
-            states.add(state)
+            for link, state in release_attempts(run):
+                label = f"[{name}]({link})" if link else name
+                lines.append(f"- Release {label}: {state}")
+                states.add(state)
         if not matches and name in required:
             lines.append(f"- Release {name}: missing evidence")
             states.add("missing")
