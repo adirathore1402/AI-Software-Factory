@@ -156,6 +156,10 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and the list of failed criterion IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no failed criteria can pass review. The normal test and merge checks still apply.
 
+### Preview activity
+
+With authenticated `gh` and `GH_REPO` set to this repository, run `python factory/activity.py task/SPEC-031-r1/T01 169` to read a linked PR, or omit the PR number for an unstarted task. For a generated proposal use its `agent/issue-N` branch and PR number. This preview writes nothing. It distinguishes reported authorship from verified Developer proposals. Missing historical release policy is not evidence that no release was required.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

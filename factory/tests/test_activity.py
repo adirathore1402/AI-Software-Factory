@@ -1,0 +1,104 @@
+import base64
+
+import pytest
+
+import activity as a
+import product_request as product
+from checks import Problem
+
+
+@pytest.fixture
+def work(monkeypatch):
+    monkeypatch.setenv("GH_REPO", a.FACTORY_REPO)
+    branch = "task/SPEC-036-r1/T01"
+    owner = dict(login=a.FACTORY_REPO.split("/")[0], type="User")
+    pr = dict(number=21, head=dict(ref=branch, repo=dict(full_name=a.FACTORY_REPO), sha="A"),
+              base=dict(ref="main"), user=owner, body="Closes #20\nImplementation: Chat-assisted\nHiddenGoal",
+              state="open", merged=False)
+    records = {"pulls/21": pr, "pulls": [], "commits/A/check-runs": [], "commits/A/statuses": [],
+               "actions/runs": [], "git/matching-refs/tags/factory-policy/M": []}
+    monkeypatch.setattr(a, "tracked", lambda *_: ("abc", 20))
+    monkeypatch.setattr(a, "api", records.__getitem__)
+    monkeypatch.setattr(a, "api_list", lambda path, *args: records[path.partition("?")[0]])
+    return branch, pr, records
+
+
+def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
+    branch, pr, data = work
+    issue, report = a.preview(branch)
+    assert issue == 20 and "SPEC-036-r1" in report and "Waiting for a PR" in report
+    data["pulls"].append(pr)
+    job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="failure",
+               app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1", output="PrivateTrace")
+    data["commits/A/check-runs"].append(job)
+    data["actions/runs/12"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    assert "Make corrections" in a.preview(branch, 21)[1]
+    job.update(conclusion="cancelled")
+    assert "Investigate" in a.preview(branch, 21)[1]
+    job.update(conclusion="success")
+    status = dict(context="Approval bot", state="success", creator=dict(login=a.BOT_LOGIN),
+                  target_url=a.URL + "/actions/runs/14")
+    data["commits/A/statuses"].append(status)
+    body = a.preview(branch, 21)[1]
+    assert all(s in body for s in ("#20", "#21", "owner", "Chat-assisted (reported)", "/runs/12", "/runs/14",
+                                    "approved", "passed", "Await remaining"))
+    assert "HiddenGoal" not in body and "PrivateTrace" not in body
+    data["commits/A/statuses"].append(dict(status, state="failure"))
+    assert "Make corrections" in a.preview(branch, 21)[1]
+    pr["head"]["sha"] = "B"
+    pr.update(body="Closes #20\nApproved", user=dict(type="User", login="SampleAuthor"))
+    data["commits/B/check-runs"], data["commits/B/statuses"] = [], []
+    body = a.preview(branch, 21)[1]
+    assert "contributor" in body and "SampleAuthor" not in body and "Implementation: unknown" in body
+    assert body.count("pending") == 2 and "Wait for checks" in body and "/runs/" not in body
+    pr["body"] = "Closes #22"
+    with pytest.raises(SystemExit):
+        a.preview(branch, 21)
+    with pytest.raises(SystemExit):
+        a.preview("unrelated", 21)
+
+
+def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, monkeypatch):
+    branch, pr, data = work
+    bot = dict(type="Bot", login=a.BOT_LOGIN)
+    owner = pr["user"]
+    pr.update(merged=True, merged_by=bot, merge_commit_sha="M")
+    run = dict(head_sha="M", head_branch="main", status="completed", conclusion="failure",
+               id=44, event="workflow_dispatch", path=".github/workflows/release.yml")
+    data["actions/runs"] = [run, dict(run, id=45, head_sha="N", conclusion="success")]
+    body = a.preview(branch, 21)[1]
+    assert "by: automation" in body and "requirements unknown" in body and "/runs/44): failed" in body
+    assert "/runs/45" not in body and "No release required" not in body
+    pr.update(user=bot, merged_by=owner)
+    data["actions/runs"] = []
+    data["contents/factory.toml?ref=M"] = dict(encoding="base64", content=base64.b64encode(
+        b'[releases]\n"release.yml" = ["product/"]'))
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
+    body = a.preview(branch, 21)[1]
+    assert "Opened by: automation" in body and "by: owner" in body and "missing evidence" in body
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
+    assert "No release required" in a.preview(branch, 21)[1]
+
+
+def test_verified_closed_product_is_reportable_but_never_authorized(work, monkeypatch):
+    _, pr, data = work
+    original = "a" * 40
+    branch = "agent/issue-20"
+    pr["head"].update(ref=branch, sha=original)
+    pr.update(user=dict(type="Bot", login=a.BOT_LOGIN), body="Closes #20")
+    issue = dict(id=25, number=20, state="closed", title="Private", body="HiddenGoal", user=dict(id=7))
+    data["issues/20"] = issue
+    data["git/ref/tags/factory-request/issue-20"] = dict(object=dict(type="commit", sha=original))
+    data[f"git/commits/{original}"] = dict(message="Factory-request: " + product.fingerprint(issue))
+    data[f"compare/{original}...A"] = dict(status="ahead", merge_base_commit=dict(sha=original))
+    data[f"commits/{original}/check-runs"], data[f"commits/{original}/statuses"] = [], []
+    monkeypatch.setattr(product, "api", data.__getitem__)
+    body = a.preview(branch, 21)[1]
+    assert "factory Developer" in body and "later edits" not in body and "HiddenGoal" not in body
+    with pytest.raises(Problem):
+        product.verified_issue(branch, pr["body"], original)
+    pr["head"]["sha"] = "A"
+    assert "later edits unknown" in a.preview(branch, 21)[1]
+    issue["body"] = "Changed"
+    with pytest.raises(Problem):
+        a.preview(branch, 21)

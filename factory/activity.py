@@ -1,0 +1,182 @@
+"""Read-only activity preview. Never render submitted prose or agent replies."""
+
+import argparse
+import base64
+import os
+import re
+import tomllib
+
+from github_api import BOT_LOGIN, api, api_list
+from merge_pr import changed_paths, rejected
+from product_request import closing_issues, request_record
+from spec_issues import require, tracked
+from specs import FACTORY_REPO
+
+URL = f"https://github.com/{FACTORY_REPO}"
+TASK = re.compile(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})")
+PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
+
+
+def role(user):
+    if not user:
+        return "unknown"
+    if user["type"] == "Bot":
+        return "automation"
+    if user["type"] != "User":
+        return "unknown"
+    return "owner" if user["login"] == FACTORY_REPO.split("/")[0] else "contributor"
+
+
+def outcome(run):
+    if run["status"] != "completed":
+        return "pending"
+    return {"success": "passed", "failure": "failed", "cancelled": "cancelled", "skipped": "skipped",
+            "timed_out": "timed out"}.get(run["conclusion"], "inconclusive")
+
+
+def build_job(sha, jobs):
+    for job in jobs:
+        link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
+        if link:
+            run = api(f"actions/runs/{link[1]}")
+            if run["head_sha"] == sha and run["path"] == ".github/workflows/build.yml":
+                return job
+    return None
+
+
+def checks(sha):
+    runs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
+    jobs = sorted((j for j in runs if j["name"] == "test" and j["app"]["slug"] == "github-actions"
+                   and j["head_sha"] == sha), key=lambda j: j["id"], reverse=True)
+    job = build_job(sha, jobs)
+    build = outcome(job) if job else "pending"
+    statuses = [s for s in api_list(f"commits/{sha}/statuses?per_page=100") if s["context"] == "Approval bot"]
+    trusted = [s for s in statuses if (s["creator"] or {}).get("login") == BOT_LOGIN]
+    bot = next(iter(trusted), None)
+    if rejected(trusted):
+        bot = next(s for s in trusted if s["state"] == "failure")
+    review = {"success": "approved", "failure": "changes requested", "error": "error"}.get(
+        bot["state"] if bot else None, "pending")
+    conflict = (statuses and statuses[0] not in trusted) or (jobs and jobs[0] != job)
+    if build == "failed" or review == "changes requested":
+        action = "Make corrections on a new commit."
+    elif conflict or build not in ("passed", "pending") or review == "error":
+        action = "Investigate interrupted or conflicting checks."
+    elif "pending" in (build, review):
+        action = "Wait for checks."
+    else:
+        action = "Await remaining merge checks."
+    fallback = f"{URL}/commit/{sha}/checks"
+    link = (bot or {}).get("target_url") or ""
+    if not re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link):
+        link = fallback
+    lines = [f"- [Build: factory tests, sealed product tests, Bicep]({job['details_url'] if job else fallback}): {build}",
+             f"- [Approval bot / Approver gate]({link}): {review}"]
+    if conflict:
+        lines.append("- Conflicting latest check; do not infer merge readiness.")
+    return lines, action
+
+
+def releases(pr):
+    sha = pr["merge_commit_sha"]
+    # Automated merges can use a checkout older than the merge parent. Without
+    # a record of that checkout never infer release requirements from today's main.
+    policy = sha
+    if (pr["merged_by"] or {}).get("login") == BOT_LOGIN:
+        prefix = f"tags/factory-policy/{sha}"
+        policy = next((r["object"]["sha"] for r in api(f"git/matching-refs/{prefix}")
+                       if r["ref"] == f"refs/{prefix}" and r["object"]["type"] == "commit"), None)
+    required = set()
+    lines = []
+    if policy:
+        blob = api(f"contents/factory.toml?ref={policy}")
+        require(blob["encoding"] == "base64", "Missing release configuration")
+        rules = tomllib.loads(base64.b64decode(blob["content"]).decode()).get("releases", {})
+        paths = changed_paths(pr["number"])
+        for name, patterns in rules.items():
+            if any(path.startswith(p) if p.endswith("/") else path == p for path in paths for p in patterns):
+                required.add(name)
+    else:
+        lines.append("- Release requirements unknown: no recorded policy.")
+    runs = api_list(f"actions/runs?head_sha={sha}&branch=main&per_page=100", "workflow_runs")
+    seen = {}
+    for run in sorted(runs, key=lambda r: r["id"]):
+        if (run["head_sha"] == sha and run["head_branch"] == "main"
+                and run["event"] in ("push", "workflow_dispatch")):
+            seen[run["path"]] = run
+    states = set()
+    for name in sorted(required | {"release.yml", "release-agents.yml"}):
+        require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", name), "Invalid workflow name")
+        run = seen.get(".github/workflows/" + name)
+        if run:
+            state = outcome(run)
+            lines.append(f"- Release [{name}]({URL}/actions/runs/{run['id']}): {state}")
+            states.add(state)
+        elif name in required:
+            lines.append(f"- Release {name}: missing evidence")
+            states.add("pending")
+    if policy and not required:
+        lines.append("- No release required.")
+    if states - {"passed", "pending"}:
+        return lines, "Investigate the linked release."
+    if "pending" in states:
+        return lines, "Wait for release evidence."
+    return lines, "Complete." if policy else "Verify release requirements."
+
+
+def preview(branch, number=0):
+    require(os.environ["GH_REPO"] == FACTORY_REPO, "Wrong repository")
+    task = TASK.fullmatch(branch)
+    require(task or PRODUCT.fullmatch(branch), "Unsupported activity branch")
+    pr = api(f"pulls/{int(number)}") if number else None
+    if pr:
+        require(pr["number"] == number and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
+                and (pr["head"]["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
+        body = pr["body"] or ""
+        head = pr["head"]["sha"]
+    if task:
+        key, part = task.groups()
+        sha, issue = tracked(key, part)
+        source = f"[{key}]({URL}/blob/{sha}/specs/{key}.md) / {part}"
+        if pr:
+            require(closing_issues(body) == [str(issue)], "Wrong task link")
+            visible = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+            declared = re.findall(r"^Implementation: (.*)$", visible.replace("\r", ""), re.M)
+            writer = "Chat-assisted (reported)" if declared == ["Chat-assisted"] else "unknown"
+        else:
+            owner = FACTORY_REPO.split("/")[0]
+            pulls = api_list(f"pulls?state=all&head={owner}:{branch}&base=main&per_page=100")
+            require(not any(p["head"]["ref"] == branch and (p["head"]["repo"] or {}).get("full_name")
+                            == FACTORY_REPO for p in pulls), "Specify the existing PR")
+    else:
+        require(pr, "Missing generated PR")
+        request, original = request_record(branch, body, head)
+        issue = request["number"]
+        source = f"[Original proposal]({URL}/commit/{original})"
+        writer = "factory Developer (original proposal)" + ("; later edits unknown" if head != original else "")
+    lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]
+    if not pr:
+        return issue, "\n".join([*lines, "**Next:** Waiting for a PR."])
+    lines.extend([f"PR [#{number}]({URL}/pull/{number}) at `{head[:8]}`",
+                  f"- Opened by: {role(pr['user'])}", f"- Implementation: {writer}"])
+    evidence, action = checks(head)
+    lines.extend(evidence)
+    if pr["merged"]:
+        lines.append(f"- [Merged]({URL}/commit/{pr['merge_commit_sha']}) by: {role(pr['merged_by'])}")
+        delivery, next_step = releases(pr)
+        lines.extend(delivery)
+        if action == "Await remaining merge checks.":
+            action = next_step
+        elif next_step != "Complete.":
+            action += " " + next_step
+    elif pr["state"] == "closed":
+        action = "Closed without merge."
+    return issue, "\n".join([*lines, "", "**Next:** " + action])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("branch")
+    parser.add_argument("pr", type=int, nargs="?", default=0)
+    args = parser.parse_args()
+    print(preview(args.branch, args.pr)[1])
