@@ -42,27 +42,44 @@ def workflow_matches(run_id, sha, workflow):
         run = api(f"actions/runs/{run_id}")
     except subprocess.CalledProcessError:
         return None
-    return run["head_sha"] == sha and run["path"] == f".github/workflows/{workflow}"
+    if run["path"] != f".github/workflows/{workflow}":
+        return False
+    # factory.yml dispatches approval on main. Its trusted status, not the
+    # workflow checkout, identifies the reviewed commit.
+    if workflow == "approve.yml" and run.get("event") == "workflow_dispatch":
+        return run.get("head_branch") == "main"
+    return run["head_sha"] == sha
 
 
 def build_job(sha, jobs):
+    conflict = False
     for job in jobs:
         link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
-        if link and workflow_matches(link[1], sha, "build.yml"):
-            return job
-    return None
+        verified = workflow_matches(link[1], sha, "build.yml") if link else None
+        if verified:
+            return job, conflict
+        if verified is None:
+            return None, conflict
+        conflict = True
+    return None, conflict
 
 
 def checks(sha):
-    runs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
-    jobs = sorted((j for j in runs if j["name"] == "test" and (j.get("app") or {}).get("slug") == "github-actions"
+    try:
+        runs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
+    except subprocess.CalledProcessError:
+        runs = None
+    jobs = sorted((j for j in runs or [] if j["name"] == "test" and (j.get("app") or {}).get("slug") == "github-actions"
                    and j["head_sha"] == sha), key=lambda j: j["id"], reverse=True)
-    job = build_job(sha, jobs)
+    job, conflict = build_job(sha, jobs)
     build = outcome(job) if job else "pending"
     # GitHub returns statuses newest first. A rejection anywhere in that
     # head's history takes precedence, as it does at merge time.
-    statuses = [s for s in api_list(f"commits/{sha}/statuses?per_page=100")
-                if s["context"] == "Approval bot" and s.get("sha", sha) == sha]
+    try:
+        history = api_list(f"commits/{sha}/statuses?per_page=100")
+    except subprocess.CalledProcessError:
+        history = None
+    statuses = [s for s in history or [] if s["context"] == "Approval bot" and s.get("sha", sha) == sha]
     trusted = [s for s in statuses if (s["creator"] or {}).get("login") == BOT_LOGIN]
     bot = next(iter(trusted), None)
     if rejected(trusted):
@@ -75,7 +92,7 @@ def checks(sha):
     verified = workflow_matches(match[1], sha, "approve.yml") if match else None
     if not verified:
         link = fallback
-    conflict = verified is False or (statuses and statuses[0] not in trusted) or (jobs and jobs[0] != job)
+    conflict = conflict or verified is False or (statuses and statuses[0] not in trusted)
     if build == "failed" or review == "changes requested":
         action = "Make corrections on a new commit."
     elif conflict or build not in ("passed", "pending") or review == "error":
@@ -86,6 +103,10 @@ def checks(sha):
         action = "Await remaining merge checks."
     lines = [f"- [Build: factory tests, sealed product tests, Bicep]({job['details_url'] if job else fallback}): {build}",
              f"- [Approval bot / Approver gate]({link}): {review}"]
+    if runs is None or (jobs and not job and not conflict):
+        lines.append("- Build evidence unavailable.")
+    if history is None:
+        lines.append("- Approval evidence unavailable.")
     if conflict:
         lines.append("- Conflicting latest check; do not infer merge readiness.")
     return lines, action
@@ -174,7 +195,7 @@ def visible_text(body):
     lines = []
     for token in MarkdownIt().parse(body):
         if token.type == "inline" and token.level == 1:
-            lines.append("".join(child.content if child.type == "text" else
+            lines.append("".join(child.content if child.type == "text" and child.level == 0 else
                                  "\n" if child.type in ("softbreak", "hardbreak") else "\0"
                                  for child in token.children))
     return "\n".join(lines)

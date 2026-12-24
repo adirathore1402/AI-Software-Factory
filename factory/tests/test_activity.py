@@ -88,6 +88,9 @@ def test_only_visible_directives_count_regardless_of_position(work):
     pr["body"] = "> Closes #20"
     with pytest.raises(SystemExit, match="visible"):
         a.preview(branch, 21)
+    pr["body"] = "[Closes #20](https://example.org/issues/22)"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(branch, 21)
 
 
 def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
@@ -107,7 +110,41 @@ def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
     monkeypatch.setattr(a, "api", lookup)
     report = a.preview(branch, 21)[1]
     assert report.count("/commit/A/checks") == 2 and "approved" in report
-    assert "Investigate" in report and "passed" not in report
+    assert "Wait for checks" in report and "Build evidence unavailable" in report and "passed" not in report
+
+
+def test_manual_approval_uses_the_reviewed_status_not_the_dispatch_checkout(work):
+    branch, _, data = work
+    data["commits/A/check-runs"] = [dict(id=1, name="test", app=dict(slug="github-actions"), head_sha="A",
+        status="completed", conclusion="success", details_url=a.URL + "/actions/runs/11/job/1")]
+    data["actions/runs/11"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN),
+                                      sha="A", state="success", target_url=a.URL + "/actions/runs/12")]
+    data["actions/runs/12"] = dict(head_sha="main-tip", head_branch="main", event="workflow_dispatch",
+                                  path=".github/workflows/approve.yml")
+    report = a.preview(branch, 21)[1]
+    assert "/runs/12): approved" in report and "Await remaining" in report
+    data["actions/runs/12"]["path"] = ".github/workflows/unrelated.yml"
+    report = a.preview(branch, 21)[1]
+    assert "/runs/12" not in report and "Investigate" in report
+
+
+def test_unavailable_check_lists_do_not_hide_merge_or_release(work, monkeypatch):
+    branch, pr, data = work
+    pr.update(merged=True, merged_by=pr["user"], merge_commit_sha="M")
+    data["actions/runs"] = [dict(head_sha="M", head_branch="main", status="completed", conclusion="failure",
+                                id=44, event="workflow_dispatch", path=".github/workflows/release.yml")]
+    read = a.api_list
+
+    def lookup(path, *args):
+        if path.startswith("commits/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        return read(path, *args)
+
+    monkeypatch.setattr(a, "api_list", lookup)
+    report = a.preview(branch, 21)[1]
+    assert "Build evidence unavailable" in report and "Approval evidence unavailable" in report
+    assert "by: owner" in report and "/runs/44): failed" in report and "Investigate" in report
 
 
 def test_refuse_fork_missing_task_record_and_closed_waiting_state(work, monkeypatch):
