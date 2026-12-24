@@ -45,7 +45,7 @@ def product_decision(reply):
     return False, ""
 
 
-def review(ask, title, description, diff, commits, previous="", *, product=False):
+def review(ask, title, description, diff, commits, previous="", *, product=False, assignment=""):
     """Return (approved, explanation or private product category).
 
     `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
@@ -56,7 +56,8 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
     # The title and description become the squash commit message.
-    parts = {"The title": title, "The description": description, "A commit": commits}
+    parts = {"The title": title, "The description": description, "A commit": commits,
+             "The assignment": assignment}
     for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
         parts = {name: re.sub(public, "", text) for name, text in parts.items()}
     try:
@@ -65,6 +66,8 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         return False, f"{problem} If it is in a commit, take it out of the branch's history too, and replace it if it is real."
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
+    if assignment:
+        return ask("Approver", message)
     if previous:
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
     if product:
@@ -115,12 +118,28 @@ def last_review(comments):
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 
+def with_prior_findings(assignment, previous):
+    """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    match = re.fullmatch(
+        re.escape(f"### {CHANGES_HEADING}\n\n") +
+        r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
+        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
+    if not match:
+        return assignment
+    failed = match[1].split(", ")
+    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
+    if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
+        return assignment
+    return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
+
+
 def main():
     from azure.core.exceptions import AzureError
     from openai import OpenAIError
 
     sha = os.environ["SHA"]
     repair = None
+    requirement = ""
     try:
         if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
             raise Problem(REJECTION)
@@ -141,8 +160,6 @@ def main():
                     requirement = task_context(pr["headRefName"], pr["body"], changed_paths(int(number)))
                 except SystemExit as reason:
                     raise Problem(str(reason)) from None
-                if requirement:
-                    pr["body"] += "\n\nApproved requirements and evidence to check:\n" + requirement
         issue = verified_issue(pr["headRefName"], pr["body"], sha)
         if issue:
             request = json.dumps({"title": issue["title"], "body": issue["body"] or ""}, ensure_ascii=False)
@@ -151,12 +168,15 @@ def main():
                 "Request changes if the implementation contradicts these requirements. "
                 "Do not quote the Issue text:\n" + request
             )
-        with connect(verbatim=bool(issue)) as ask:
+        previous = last_review(pr["comments"])
+        if requirement:
+            requirement = with_prior_findings(requirement, previous)
+        with connect(verbatim=bool(issue), assignment=requirement) as ask:
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(
-                ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
-                product=bool(issue),
+                ask, pr["title"], pr["body"], diff, commits, previous,
+                product=bool(issue), assignment=requirement,
             )
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
@@ -169,6 +189,8 @@ def main():
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
+        if requirement:
+            raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None
         raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
 
     Path(os.environ["COMMENT_FILE"]).write_text(as_comment(approved, explanation, sha), encoding="utf-8")

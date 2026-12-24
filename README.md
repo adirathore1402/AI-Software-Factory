@@ -154,6 +154,8 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
+On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and the list of failed criterion IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no failed criteria can pass review. The normal test and merge checks still apply.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.
