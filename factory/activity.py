@@ -76,19 +76,68 @@ def paragraphs(body):
     return lines
 
 
+class RenderedLines(HtmlContext):
+    """Read top-level GitHub paragraphs, allowing its automatic Issue markup only."""
+
+    def __init__(self, issue_url):
+        super().__init__()
+        self.issue_url = issue_url
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.stack == ["p"]:
+            attributes = dict(attrs)
+            classes = attributes.get("class", "").split()
+            if ((tag == "span" and "issue-keyword" in classes) or
+                    (tag == "a" and "issue-link" in classes and attributes.get("href") == self.issue_url)):
+                self.stack.append("issue:" + tag)
+                return
+            self.parts.append("\n" if tag == "br" else "\0")
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.stack == ["p", "issue:" + tag]:
+            self.stack.pop()
+            return
+        if tag == "p" and self.stack == ["p"]:
+            self.parts.append("\n")
+        super().handle_endtag(tag)
+
+    def handle_data(self, data):
+        if self.stack in (["p"], ["p", "issue:span"], ["p", "issue:a"]):
+            self.parts.append(data)
+
+
 def verify_links(pr, issue, lines):
     pattern = r"Closes #([0-9]+)\.?"
     if PRODUCT.fullmatch(pr["head"]["ref"]):
         pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
     closing = [match[1] for line in lines if (match := re.fullmatch(pattern, line, re.I))]
     require(closing == [str(issue)], "Expected one visible closing directive")
+    query = """query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        headRefOid body bodyHTML closingIssuesReferences(first: 2) { totalCount nodes { url } }
+      } }
+    }"""
+    owner, name = FACTORY_REPO.split("/")
     result = subprocess.run(
-        ["gh", "pr", "view", str(pr["number"]), "--repo", FACTORY_REPO, "--json",
-         "headRefOid,body,closingIssuesReferences"], check=True, capture_output=True, encoding="utf-8")
-    links = json.loads(result.stdout)
+        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
+         "-F", f"number={pr['number']}"], check=True, capture_output=True, encoding="utf-8")
+    response = json.loads(result.stdout)
+    require(not response.get("errors"), "Incomplete GitHub evidence")
+    links = response["data"]["repository"]["pullRequest"]
+    refs = links["closingIssuesReferences"]
+    url = f"{URL}/issues/{issue}"
     require(links["headRefOid"] == pr["head"]["sha"] and links["body"] == pr["body"] and
-            [item["url"] for item in links["closingIssuesReferences"]] == [f"{URL}/issues/{issue}"],
+            refs["totalCount"] == 1 and [item["url"] for item in refs["nodes"]] == [url],
             "GitHub closing records do not match the Issue and head")
+    rendered = RenderedLines(url)
+    rendered.feed(links["bodyHTML"])
+    rendered.close()
+    visible = "".join(rendered.parts).splitlines()
+    require([m[1] for line in visible if (m := re.fullmatch(pattern, line, re.I))] == closing,
+            "Expected one visible closing directive in GitHub's rendering")
+    return visible
 
 
 def revision(sha):
@@ -119,8 +168,6 @@ def preview(branch, number=None):
             require(not any(p["head"]["ref"] == branch and (p["head"]["repo"] or {}).get("full_name")
                             == FACTORY_REPO for p in pulls), "Specify the existing PR")
             return issue, f"Issue [#{issue}]({URL}/issues/{issue}) | {source}\n\n**Next:** Waiting for a PR."
-        declarations = [line for line in lines if line.startswith("Implementation:")]
-        writer = "Chat-assisted (reported)" if declarations == ["Implementation: Chat-assisted"] else "unknown"
     else:
         require(number is not None, "Missing generated PR")
         request, original = request_record(branch, "\n".join(lines), sha)
@@ -129,7 +176,11 @@ def preview(branch, number=None):
         writer = "factory Developer (original proposal)"
         if sha != original:
             writer += "; later edits unknown"
-    verify_links(pr, issue, lines)
+    visible = verify_links(pr, issue, lines)
+    if task:
+        reported = all([line for line in group if line.startswith("Implementation:")] ==
+                       ["Implementation: Chat-assisted"] for group in (lines, visible))
+        writer = "Chat-assisted (reported)" if reported else "unknown"
     report = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", "",
               f"PR [#{number}]({URL}/pull/{number}) at [{sha[:8]}]({URL}/commit/{sha})",
               f"- Opened by: {role(pr.get('user'))}", f"- Implementation: {writer}"]

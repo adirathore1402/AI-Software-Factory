@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import pytest
+from markdown_it import MarkdownIt
 
 import activity as a
 import product_request as product
@@ -41,9 +42,13 @@ def work(monkeypatch):
         return data["pulls"]
 
     def view(args, **options):
-        assert args == ["gh", "pr", "view", "21", "--repo", a.FACTORY_REPO, "--json",
-                        "headRefOid,body,closingIssuesReferences"]
-        return subprocess.CompletedProcess(args, 0, json.dumps({"body": pr["body"], **data["closing"]}))
+        assert args[:4] == ["gh", "api", "graphql", "-f"] and args[4].startswith("query=query(")
+        assert args[5:] == ["-f", f"owner={a.OWNER}", "-f", f"name={a.FACTORY_REPO.split('/')[1]}", "-F", "number=21"]
+        rendered = MarkdownIt().enable(["table", "strikethrough"]).render(pr["body"])
+        reply = {"body": pr["body"], "bodyHTML": rendered, **data["closing"]}
+        refs = reply["closingIssuesReferences"]
+        reply["closingIssuesReferences"] = {"totalCount": len(refs), "nodes": refs}
+        return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": reply}}}))
 
     monkeypatch.setattr(a, "api_list", pulls)
     monkeypatch.setattr(a.subprocess, "run", view)
@@ -201,6 +206,23 @@ def test_html_cannot_manufacture_a_plain_paragraph_or_line_break(work):
             a.preview(TASK, 21)
     pr["body"] = "Closes #20\n\n<p>Implementation: Chat-assisted</p>"
     assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+
+
+def test_github_rendering_must_confirm_visible_lines_on_the_same_head(work):
+    pr, data = work
+    closing = ('<span class="issue-keyword tooltipped">Closes</span> '
+               f'<a class="issue-link js-issue-link" href="{a.URL}/issues/20">#20</a>')
+    declaration = "Implementation: Chat-assisted"
+    pr["body"] = f"$$\nCloses #20\n{declaration}\n$$"
+    data["closing"]["bodyHTML"] = f"<p><math-renderer>$$\n{closing}\n{declaration}\n$$</math-renderer></p>"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+    pr["body"] = f"Closes #20\n\n$$\n{declaration}\n$$"
+    data["closing"]["bodyHTML"] = f"<p>{closing}</p><p><math-renderer>$$\n{declaration}\n$$</math-renderer></p>"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    pr["body"] = f"Closes #20\n{declaration}"
+    data["closing"]["bodyHTML"] = f'<p dir="auto">{closing}<br>\n{declaration}</p>'
+    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
 
 
 def test_product_history_is_not_authorization(work):
