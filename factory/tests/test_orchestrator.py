@@ -292,6 +292,7 @@ def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
     [("final_answer", "DECISION: CHANGES")],
     [("commentary", "DECISION: APPROVE")],
     [("final_answer", "DECI"), ("final_answer", "SION: APPROVE")],
+    [("commentary", "DECI"), ("commentary", "SION: CHANGES")],
 ])
 def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, items):
     first = lookup()
@@ -306,10 +307,13 @@ def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, items):
     assert "GoalMarker" not in logs
 
 
-def test_continuation_cannot_override_a_commentary_rejection(foundry):
+@pytest.mark.parametrize("notes", [
+    [("commentary", "DECISION: CHANGES")],
+    [("commentary", "Checking"), ("commentary", "DECISION: CHA"), ("commentary", "NGES")],
+])
+def test_continuation_cannot_override_a_commentary_rejection(foundry, notes):
     create = foundry.client.responses.create
-    create.side_effect = [lookup(), response(("commentary", "DECISION: CHANGES"),
-                                              ("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
+    create.side_effect = [lookup(), response(*notes, ("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))]
     with orchestrator.connect(task_requirements="Pinned") as ask, pytest.raises(orchestrator.Stopped):
         ask("Approver", "Check report")
     assert create.call_count == 2

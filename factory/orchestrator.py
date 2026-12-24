@@ -188,13 +188,17 @@ def reject_lookups(calls, reason):
 
 
 def contains_verdict(items):
-    for item in items:
-        if item.type == "message":
-            text = "".join(part.text for part in item.content if part.type == "output_text")
-            if any(re.match(r"\s*DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", line, re.I)
-                   for line in text.splitlines()):
-                return True
-    return False
+    # A message boundary can either start a new line or split a declaration mid-word.
+    chunks = ["".join(part.text for part in item.content if part.type == "output_text")
+              for item in items if item.type == "message"]
+    stream = "".join(chunks)
+    declaration = re.compile(r"\s*DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", re.I)
+    offset = 0
+    for chunk in chunks:
+        if declaration.match(stream, offset) or any(declaration.match(line) for line in chunk.splitlines()):
+            return True
+        offset += len(chunk)
+    return any(declaration.match(line) for line in stream.splitlines())
 
 
 def tracked_review(request, message, requirements):
