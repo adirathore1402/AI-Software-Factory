@@ -69,22 +69,29 @@ def outcome(run):
 
 
 def check_history(sha, runs, trusted):
-    # Replay first completions, not the latest reruns. Equal timestamps are a single snapshot.
     verdicts = {"success": "approved", "failure": "changes requested", "error": "error"}
-    reviews = [s for s in reversed(trusted) if s.get("created_at") and s["state"] in verdicts]
-    jobs = sorted((r for r in runs if r.get("completed_at")), key=lambda r: r["completed_at"])
-    first = next((r for r in jobs if build_job(sha, [r])), None)
-    if not reviews or not first:
-        return []
-    finished, reviewed = first["completed_at"], reviews[0]["created_at"]
-    result, decision = outcome(first), verdicts[reviews[0]["state"]]
+    events = {}
+    for status in reversed(trusted):
+        if status.get("created_at"):
+            events.setdefault(status["created_at"], {})["review"] = verdicts.get(status["state"], "pending")
+    for job in sorted(runs, key=lambda item: item["id"]):
+        if not build_job(sha, [job]):
+            continue
+        if job.get("created_at"):
+            events.setdefault(job["created_at"], {})["build"] = (job["id"], "pending")
+        if job.get("completed_at"):
+            events.setdefault(job["completed_at"], {})["build"] = (job["id"], outcome(job))
     history = []
-    if finished < reviewed:
-        history.append(f"Build {result}; review pending")
-    elif reviewed < finished:
-        history.append(f"Build pending; review {decision}")
-    history.append(f"Build {result}; review {decision}")
-    return history
+    current, result, decision = 0, "pending", "pending"
+    for _, changes in sorted(events.items()):
+        if "build" in changes and changes["build"][0] >= current:
+            current, result = changes["build"]
+        if decision != "changes requested":
+            decision = changes.get("review", decision)
+        snapshot = f"Build {result}; review {decision}"
+        if (history or (result, decision) != ("pending", "pending")) and (not history or history[-1] != snapshot):
+            history.append(snapshot)
+    return history[-8:]
 
 
 def checks(sha):
@@ -167,7 +174,7 @@ def progress(pr, writer):
              f"- [Build: factory tests, sealed product tests, Bicep]({build}): {tests}",
              f"- [Approval bot / Approver gate]({approval}): {review}"]
     if milestones:
-        lines.append("- First results: " + " → ".join(milestones))
+        lines.append("- Check history: " + " → ".join(milestones))
     if pr["merged"]:
         merge = pr["merge_commit_sha"]
         if pr.get("merged_at"):
@@ -178,6 +185,8 @@ def progress(pr, writer):
             jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
             # Without a queue timestamp a newer attempt might already have been waiting.
             prior = build_job(sha, [j for j in jobs if not j.get("created_at") or j["created_at"] <= before])
+            if any(j.get("created_at", "") > before for j in jobs if j["name"] == "test"):
+                lines.append("- Latest checks include a post-merge rerun; see earlier evidence below.")
             if (verdict and verdict["state"] == "success" and (verdict["creator"] or {}).get("login") == BOT_LOGIN
                     and prior and prior.get("completed_at") and prior["completed_at"] <= before
                     and prior["conclusion"] == "success"):
@@ -185,6 +194,11 @@ def progress(pr, writer):
                 if not re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link):
                     link = f"{URL}/commit/{sha}/checks"
                 lines.append(f"- Before merge: [Build passed]({prior['details_url']}); [Approval bot approved]({link}).")
+            elif prior and not prior.get("created_at") and not prior.get("completed_at"):
+                earlier = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
+                if earlier:
+                    lines.append(f"- [Earlier completed Build]({earlier['details_url']}): {outcome(earlier)}. "
+                                 "Rerun queue time unknown.")
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
         automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
@@ -201,8 +215,7 @@ def progress(pr, writer):
             link, state = release(name, merge)
             lines.append(f"- Release {link}: {state}")
             states.add(state)
-        if tests == "passed" and review == "approved":
-            action = ""
+        action = ""
         if "failed" in states:
             action += " Release failed. Investigate the linked run."
         elif states - {"passed", "pending", "unknown"}:
@@ -214,6 +227,8 @@ def progress(pr, writer):
         action = action.strip() or "Complete."
         if not states:
             action += " No release required."
+            if tests == "failed" or review.startswith("changes requested"):
+                action = "Investigate failed checks for follow-up corrections. No release required."
     elif pr["state"] == "closed":
         action = "Closed without merge."
     transitions = []

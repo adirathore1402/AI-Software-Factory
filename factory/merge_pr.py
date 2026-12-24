@@ -175,15 +175,12 @@ def publish_ready(branch, number):
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
-    wait_only = "--wait-only" in sys.argv
     on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
     published = None
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
-        if os.getenv("EXPECTED_HEAD") and os.environ["EXPECTED_HEAD"] != sha:
-            raise SystemExit("::error::Revision changed during review")
         statuses = api_list(f"commits/{sha}/statuses?per_page=100")
         checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
         paths = changed_paths(number)
@@ -197,8 +194,6 @@ def main():
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
         action, reason = decide(pr, reviews, threads, statuses, checks)
-        if wait_only and action == "merge":
-            return
         if (action == "merge" and not only_check and on_github and os.environ["GH_REPO"] == FACTORY_REPO
                 and pr["head"]["ref"].startswith(("task/", "agent/issue-"))):
             evidence = (sha, max(c["id"] for c in checks if c["name"] == "test"
@@ -206,9 +201,7 @@ def main():
                         next(s.get("id") for s in statuses if s["context"] == "Approval bot"))
             if evidence != published:
                 published = evidence
-                started = time.monotonic()
                 publish_ready(pr["head"]["ref"], number)
-                deadline += time.monotonic() - started
                 continue
         if action == "merge" and on_github and any(path.startswith(".github/workflows/") for path in paths):
             message = (

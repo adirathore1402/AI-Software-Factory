@@ -61,7 +61,6 @@ jobs:
     outputs:
       state: ${{ steps.review.outputs.state }}
       branch: ${{ steps.pr.outputs.branch }}
-      sha: ${{ steps.pr.outputs.sha }}
     environment: factory
     permissions:
       contents: read
@@ -165,31 +164,8 @@ jobs:
           TARGET_PR: ${{ github.event.pull_request.number || inputs.pr }}
         run: python3 factory/activity.py
 
-  observe-build:
-    needs: review
-    if: >-
-      github.repository == 'adirathore1402/AI-Software-Factory' && needs.review.outputs.state == 'success' &&
-      (startsWith(needs.review.outputs.branch, 'task/') || startsWith(needs.review.outputs.branch, 'agent/issue-'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    permissions:
-      checks: read
-      pull-requests: read
-      contents: read
-      statuses: read
-      issues: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/main
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD: ${{ needs.review.outputs.sha }}
-        run: python3 factory/merge_pr.py --wait-only
-
   merge:
-    needs: [review, reviewed, observe-build]
+    needs: [review, reviewed]
     if: >-
       !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
       github.event.pull_request.draft != true
@@ -224,7 +200,6 @@ jobs:
           sign-in: 'false'
       - name: Merge and start the needed releases
         env:
-          EXPECTED_HEAD: ${{ needs.review.outputs.sha }}
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"

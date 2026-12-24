@@ -232,6 +232,14 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
                      status="in_progress", completed_at=None, conclusion=None, started_at="2026-01-03T00:00:00Z"))
     a.refresh(branch, 21)
     assert "Before merge:" not in data["issues/20/comments"][0]["body"]
+    assert "Earlier completed Build" in data["issues/20/comments"][0]["body"]
+    jobs[-1]["created_at"] = "2026-01-03T00:00:00Z"
+    data["actions/workflows/release.yml/runs"][0]["conclusion"] = "success"
+    monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/example.py"})
+    a.refresh(branch, 21)
+    for n in (20, 21):
+        text = data[f"issues/{n}/comments"][0]["body"]
+        assert "post-merge rerun" in text and "Before merge:" in text and "**Next:** Complete." in text
     jobs.pop()
     data["commits/A/statuses"].insert(0, dict(data["commits/A/statuses"][0], state="failure"))
     a.refresh(branch, 21)
@@ -276,7 +284,7 @@ def test_interrupted_checks_are_not_failures(work, result):
     assert a.release("release.yml", "A")[1] == result
 
 
-def test_first_results_ignore_later_reruns_and_group_ties(work):
+def test_history_uses_concurrent_results_and_groups_ties(work):
     _, _, data = work
     data["actions/runs/1"] = dict(head_sha="A", path=".github/workflows/build.yml")
     job = dict(id=1, app=dict(slug="github-actions"), name="test", head_sha="A", completed_at="02",
@@ -285,6 +293,10 @@ def test_first_results_ignore_later_reruns_and_group_ties(work):
     assert a.check_history("A", [job], reviews)[0] == "Build pending; review approved"
     assert a.check_history("A", [job], [dict(state="failure", created_at="02")]) == [
         "Build passed; review changes requested"]
+    failed = dict(job, conclusion="failure", completed_at="01")
+    retry = dict(job, id=2, details_url=a.URL + "/actions/runs/1/job/2")
+    assert a.check_history("A", [failed, retry], reviews[:1]) == [
+        "Build failed; review pending", "Build passed; review pending", "Build passed; review approved"]
 
 
 def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
@@ -293,7 +305,6 @@ def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
     assert "reviewed" in jobs["merge"]["needs"] and "needs.reviewed" not in jobs["merge"]["if"]
     assert "activity.py" in jobs["reviewed"]["steps"][-1]["run"]
-    assert "observe-build" in jobs["merge"]["needs"] and "needs.observe-build" not in jobs["merge"]["if"]
     assert "merge" in jobs["merged"]["needs"] and "merged" not in jobs["merge"]["needs"]
     branch, pr, data = work
     data["pulls"].append(pr)

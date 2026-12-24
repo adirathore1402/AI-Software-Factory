@@ -136,13 +136,13 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     assert "sha=new" in command
 
 
-def test_read_only_gate_waits_beyond_ten_minutes_without_merging(github, monkeypatch):
-    clock = iter([0, 610])
+def test_late_results_do_not_get_a_second_wait_window(github, monkeypatch):
+    clock = iter([0, 901])
     monkeypatch.setattr(merge_pr.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--wait-only"])
     github.statuses = [[], [status()]]
-    merge_pr.main()
-    assert not github.statuses and not github.merges and not github.started
+    with pytest.raises(SystemExit, match="Waiting"):
+        merge_pr.main()
+    assert github.statuses and not github.merges
 
 
 def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, monkeypatch):
