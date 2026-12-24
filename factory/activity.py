@@ -33,16 +33,15 @@ def role(actor):
 
 def paragraphs(body):
     """Keep plain lines, not quoted examples, links, headings or code."""
-    tokens = MarkdownIt().parse(body)
+    # Preserve literal escapes and entities; only unformatted text qualifies.
+    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    tokens = parser.parse(body)
     for i, token in enumerate(tokens):
         if token.type == "inline" and token.level == 1 and tokens[i - 1].type == "paragraph_open":
             text = "".join(child.content if child.type == "text" and child.level == 0 else
                            "\n" if child.type in ("softbreak", "hardbreak") else "\0"
                            for child in token.children)
-            # Markdown decoding must not turn an escaped example into a declaration.
-            for raw, rendered in zip(token.content.split("\n"), text.split("\n")):
-                if raw == rendered:
-                    yield raw
+            yield from text.split("\n")
 
 
 def verify_links(pr, issue, lines):

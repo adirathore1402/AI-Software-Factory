@@ -140,6 +140,18 @@ def test_examples_and_approval_do_not_declare_authorship(work):
         assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
+def test_table_cells_are_not_directives_and_multiline_code_does_not_shift_plain_lines(work):
+    pr, _ = work
+    fields = "Closes #20\nImplementation: Chat-assisted"
+    pr["body"] = "Field |\n--- |\n" + fields
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+    pr["body"] = "Closes #20\n\nField |\n--- |\nImplementation: Chat-assisted"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    pr["body"] = "`example\ncontinued`\n" + fields
+    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"
