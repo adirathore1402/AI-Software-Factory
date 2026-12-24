@@ -171,23 +171,22 @@ jobs:
       github.repository == 'adirathore1402/AI-Software-Factory' && needs.review.outputs.state == 'success' &&
       (startsWith(needs.review.outputs.branch, 'task/') || startsWith(needs.review.outputs.branch, 'agent/issue-'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     permissions:
       checks: read
       pull-requests: read
+      contents: read
+      statuses: read
+      issues: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.review.outputs.sha }}
-        run: |
-          for attempt in {1..60}; do
-            test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$SHA" || exit 0
-            state=$(gh api --paginate --slurp "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" |
-              jq -r '[.[].check_runs[] | select(.name=="test" and .app.slug=="github-actions")] | max_by(.id).status')
-            if [ "$state" = completed ]; then exit 0; fi
-            sleep 10
-          done
-          echo "::warning::Build still pending; merge gate will recheck"
+          EXPECTED_HEAD: ${{ needs.review.outputs.sha }}
+        run: python3 factory/merge_pr.py --wait-only
 
   checked:
     needs: [review, reviewed, observe-build]
@@ -202,9 +201,10 @@ jobs:
     steps: *publish-activity
 
   merge:
-    needs: [review, reviewed, checked]
+    needs: [review, reviewed, observe-build, checked]
     if: >-
       !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
+      (needs.observe-build.result == 'success' || needs.observe-build.result == 'skipped') &&
       github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
@@ -237,6 +237,7 @@ jobs:
           sign-in: 'false'
       - name: Merge and start the needed releases
         env:
+          EXPECTED_HEAD: ${{ needs.review.outputs.sha }}
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"

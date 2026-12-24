@@ -166,11 +166,14 @@ def clean_up_branch(pr):
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
+    wait_only = "--wait-only" in sys.argv
     on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
+        if os.getenv("EXPECTED_HEAD") and os.environ["EXPECTED_HEAD"] != sha:
+            raise SystemExit("::error::Revision changed during review")
         statuses = api_list(f"commits/{sha}/statuses?per_page=100")
         checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
         paths = changed_paths(number)
@@ -184,6 +187,8 @@ def main():
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
         action, reason = decide(pr, reviews, threads, statuses, checks)
+        if wait_only and action == "merge":
+            return
         if action == "merge" and on_github and any(path.startswith(".github/workflows/") for path in paths):
             message = (
                 f"PR #{number} not merged: the checks passed, but workflow changes require a local merge. "

@@ -241,10 +241,34 @@ def test_delayed_automatic_refresh_preserves_order_on_both_pages(work, finished,
         a.refresh(*target)
     for n in (20, 21):
         writes = [text for path, text in data["writes"] if str(n) in path]
-        assert len(writes) == 2 and first in writes[0] and "Await merge" in writes[1]
+        assert len(writes) == 3 and "Build pending; review pending" in writes[0]
+        assert first in writes[1] and "Await merge" in writes[2]
         assert first + " → Build passed; review approved" in data[f"issues/{n}/comments"][0]["body"]
     a.refresh(branch, 21)
-    assert len(data["writes"]) == 4
+    assert len(data["writes"]) == 6
+
+
+@pytest.mark.parametrize("result", ["cancelled", "skipped"])
+def test_interrupted_checks_are_not_failures(work, result):
+    _, pr, data = work
+    data["actions/runs/1"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    job = dict(id=1, app=dict(slug="github-actions"), name="test", head_sha="A",
+               details_url=a.URL + "/actions/runs/1/job/1", status="completed", conclusion=result)
+    data["commits/A/check-runs"].append(job)
+    assert a.checks("A")[0:3] == (result, "pending", "Investigate and rerun Build.")
+    data["actions/workflows/release.yml/runs"] = [dict(job, head_branch="main", event="push")]
+    assert a.release("release.yml", "A")[1] == result
+
+
+def test_first_results_ignore_later_reruns_and_group_ties(work):
+    _, _, data = work
+    data["actions/runs/1"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    job = dict(id=1, app=dict(slug="github-actions"), name="test", head_sha="A", completed_at="02",
+               details_url=a.URL + "/actions/runs/1/job/1", status="completed", conclusion="success")
+    reviews = [dict(state="success", created_at="03"), dict(state="success", created_at="01")]
+    assert a.check_history("A", [job], reviews)[0] == "Build pending; review approved"
+    assert a.check_history("A", [job], [dict(state="failure", created_at="02")]) == [
+        "Build passed; review changes requested"]
 
 
 def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):

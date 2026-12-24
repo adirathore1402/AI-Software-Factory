@@ -136,6 +136,15 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     assert "sha=new" in command
 
 
+def test_read_only_gate_waits_beyond_ten_minutes_without_merging(github, monkeypatch):
+    clock = iter([0, 610])
+    monkeypatch.setattr(merge_pr.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", "--wait-only"])
+    github.statuses = [[], [status()]]
+    merge_pr.main()
+    assert not github.statuses and not github.merges and not github.started
+
+
 @pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
 def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
     head = "a" * 40

@@ -61,14 +61,38 @@ def build_job(sha, runs):
     return None
 
 
+def outcome(run):
+    if run["status"] != "completed":
+        return "pending"
+    return {"success": "passed", "failure": "failed", "cancelled": "cancelled",
+            "skipped": "skipped", "timed_out": "timed out"}.get(run["conclusion"], "inconclusive")
+
+
+def check_history(sha, runs, trusted):
+    # Replay first completions, not the latest reruns. Equal timestamps are a single snapshot.
+    verdicts = {"success": "approved", "failure": "changes requested", "error": "error"}
+    reviews = [s for s in reversed(trusted) if s.get("created_at") and s["state"] in verdicts]
+    jobs = sorted((r for r in runs if r.get("completed_at")), key=lambda r: r["completed_at"])
+    first = next((r for r in jobs if build_job(sha, [r])), None)
+    if not reviews or not first:
+        return []
+    finished, reviewed = first["completed_at"], reviews[0]["created_at"]
+    result, decision = outcome(first), verdicts[reviews[0]["state"]]
+    history = []
+    if finished < reviewed:
+        history.append(f"Build {result}; review pending")
+    elif reviewed < finished:
+        history.append(f"Build pending; review {decision}")
+    history.append(f"Build {result}; review {decision}")
+    return history
+
+
 def checks(sha):
-    runs = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+    runs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
     job = build_job(sha, runs)
     gate = max((r for r in runs if r["name"] == "test" and r["app"]["slug"] == "github-actions"),
                key=lambda r: r["id"], default=None)
-    tests = "pending"
-    if job and job["status"] == "completed":
-        tests = "passed" if job["conclusion"] == "success" else "failed"
+    tests = outcome(job) if job else "pending"
     statuses = api_list(f"commits/{sha}/statuses?per_page=100")
     trusted = [s for s in statuses if s["context"] == "Approval bot"
                and (s["creator"] or {}).get("login") == BOT_LOGIN]
@@ -85,6 +109,8 @@ def checks(sha):
         review += " (gate blocked: untrusted latest status)"
     if tests == "failed" or review.startswith("changes requested"):
         action = "Make corrections on a new commit."
+    elif tests not in ("passed", "pending"):
+        action = "Investigate and rerun Build."
     elif blocked:
         action = "Investigate the conflicting approval status."
     elif review == "error":
@@ -100,14 +126,7 @@ def checks(sha):
     build = job["details_url"] if job else fallback
     link = bot and bot.get("target_url")
     approval = link if link and re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link) else fallback
-    milestones = []
-    if job and bot and job.get("completed_at") and bot.get("created_at") and review == "approved":
-        finished, approved = job["completed_at"], bot["created_at"]
-        if finished < approved:
-            milestones.append(f"Build {tests}; review pending")
-        elif approved < finished:
-            milestones.append("Build pending; review approved")
-        milestones.append(f"Build {tests}; review approved")
+    milestones = check_history(sha, runs, trusted)
     return tests, review, action, build, approval, milestones
 
 
@@ -118,9 +137,7 @@ def release(name, sha):
     if not run:
         return name, "pending"
     label = f"[{name}]({URL}/actions/runs/{run['id']})"
-    if run["status"] != "completed":
-        return label, "pending"
-    return label, "passed" if run["conclusion"] == "success" else "failed"
+    return label, outcome(run)
 
 
 def historical_releases(merge, paths, automated=False):
@@ -150,7 +167,7 @@ def progress(pr, writer):
              f"- [Build: factory tests, sealed product tests, Bicep]({build}): {tests}",
              f"- [Approval bot / Approver gate]({approval}): {review}"]
     if milestones:
-        lines.append("- Check history: " + " → ".join(milestones))
+        lines.append("- First results: " + " → ".join(milestones))
     if pr["merged"]:
         merge = pr["merge_commit_sha"]
         if pr.get("merged_at"):
@@ -188,6 +205,8 @@ def progress(pr, writer):
             action = ""
         if "failed" in states:
             action += " Release failed. Investigate the linked run."
+        elif states - {"passed", "pending", "unknown"}:
+            action += " Release incomplete. Check the run before retrying."
         elif "pending" in states:
             action += " Wait for release evidence for this merge."
         elif "unknown" in states:
@@ -197,26 +216,29 @@ def progress(pr, writer):
             action += " No release required."
     elif pr["state"] == "closed":
         action = "Closed without merge."
-    transition = None
-    if len(milestones) == 2 and pr["state"] == "open" and not pr["merged"]:
-        transition = "\n".join([*lines[:3], f"- First check completed: {milestones[0]}",
-                                f"- [Check evidence]({URL}/commit/{sha}/checks)"])
-    return "\n".join([*lines, "", "**Next:** " + action]), transition
+    transitions = []
+    if pr["state"] == "open" and not pr["merged"] and (tests != "pending" or review != "pending"):
+        for state in ["Build pending; review pending", *milestones[:-1]]:
+            transitions.append("\n".join([*lines[:3], f"- Check history: {state}",
+                                          f"- [Check evidence]({URL}/commit/{sha}/checks)"]))
+    return "\n".join([*lines, "", "**Next:** " + action]), transitions
 
 
-def publish(number, body, *, existing_only=False, transition=None):
+def publish(number, body, *, existing_only=False, transitions=()):
     comments = api_list(f"issues/{number}/comments?per_page=100")
     own = [c for c in comments if c["user"]["login"] == BOT_LOGIN and c["body"].startswith(MARK + "\n")]
     require(len(own) <= 1, "Duplicate activity reports")
     if not own and existing_only:
         return
-    if transition:
-        revision = transition.split("\n- Opened by:", 1)[0]
-        if not own or not own[0]["body"].startswith(revision) or own[0]["body"].count("): pending") == 2:
+    if transitions:
+        revision = transitions[0].split("\n- Opened by:", 1)[0]
+        if own and own[0]["body"].startswith(revision):
+            transitions = transitions[1:] if own[0]["body"].count("): pending") == 2 else []
+        for snapshot in transitions:
             if not own:
-                own = [api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + transition)]
+                own = [api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + snapshot)]
             else:
-                api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + transition)
+                api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + snapshot)
     if not own:
         api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
     elif own[0]["body"] != body:
@@ -287,16 +309,16 @@ def refresh(branch, requested=0):
         writer = "factory Developer (original proposal)"
         if original != pr["head"]["sha"]:
             writer += "; later edits unknown"
-    result, first = progress(pr, writer) if pr else ("**Next:** Waiting for a PR.", None)
+    result, first = progress(pr, writer) if pr else ("**Next:** Waiting for a PR.", [])
     header = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n"
     report = header + result
-    transition = header + first if first else None
+    transitions = [header + item for item in first]
     if target == latest:
-        publish(number, report, transition=transition)
+        publish(number, report, transitions=transitions)
     else:
         refresh(branch)
     if pr:
-        publish(pr["number"], report, transition=transition)
+        publish(pr["number"], report, transitions=transitions)
 
 
 def main():
