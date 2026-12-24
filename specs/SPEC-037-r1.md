@@ -11,6 +11,7 @@ Let people write and submit factory specs without providing examples.
 - Submit the clear price request with criteria covering both values and no Tests section. Expect the Spec Validator and Approver to accept it. After approval the Issue and task review should have both numbered criteria and no invented examples. Omit one outcome or all criteria and expect the incomplete submission to be blocked.
 - Include a Tests section with a missing-price example. Expect it to reach the Issue and task review unchanged. Change it to contradict the criteria and expect rejection. An empty or malformed Tests section must still fail.
 - Read a historical task with its original assignment. Expect no change to its criteria or examples. Try submitting the old task-list format as a new spec or an implementation without verification evidence. Both must still fail.
+- With complete evidence and passing tests, withhold independent approval. The implementation must not merge. Separately, with complete evidence and approval, fail a test. It must still not merge.
 
 ## Acceptance criteria
 
