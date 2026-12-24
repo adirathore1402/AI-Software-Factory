@@ -225,6 +225,17 @@ def test_github_rendering_must_confirm_visible_lines_on_the_same_head(work):
     assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
 
 
+def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(work):
+    pr, _ = work
+    pr["body"] = ("Closes #20\n\nImplementation: Chat-assisted\n\n"
+                  "Implementation: [Notes](https://example.org)")
+    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+    for duplicate in ("Fixes #20", "Resolves: #20", f"Closed {a.URL}/issues/20"):
+        pr["body"] = f"Closes #20\n\n{duplicate}"
+        with pytest.raises(SystemExit, match="visible"):
+            a.preview(TASK, 21)
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"

@@ -108,12 +108,20 @@ class RenderedLines(HtmlContext):
             self.parts.append(data)
 
 
+def plain_closings(lines):
+    # GitHub counts linked Issues, not directives: two lines can close the same Issue.
+    return [line for line in lines if "\0" not in line and re.match(
+        r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+"
+        r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b", line, re.I)]
+
+
 def verify_links(pr, issue, lines):
     pattern = r"Closes #([0-9]+)\.?"
     if PRODUCT.fullmatch(pr["head"]["ref"]):
         pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
-    closing = [match[1] for line in lines if (match := re.fullmatch(pattern, line, re.I))]
-    require(closing == [str(issue)], "Expected one visible closing directive")
+    closing = plain_closings(lines)
+    match = re.fullmatch(pattern, closing[0], re.I) if len(closing) == 1 else None
+    require(match and match[1] == str(issue), "Expected one visible closing directive")
     query = """query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) {
         headRefOid body bodyHTML closingIssuesReferences(first: 2) { totalCount nodes { url } }
@@ -135,7 +143,7 @@ def verify_links(pr, issue, lines):
     rendered.feed(links["bodyHTML"])
     rendered.close()
     visible = "".join(rendered.parts).splitlines()
-    require([m[1] for line in visible if (m := re.fullmatch(pattern, line, re.I))] == closing,
+    require(plain_closings(visible) == closing,
             "Expected one visible closing directive in GitHub's rendering")
     return visible
 
@@ -178,7 +186,7 @@ def preview(branch, number=None):
             writer += "; later edits unknown"
     visible = verify_links(pr, issue, lines)
     if task:
-        reported = all([line for line in group if line.startswith("Implementation:")] ==
+        reported = all([line for line in group if "\0" not in line and line.startswith("Implementation:")] ==
                        ["Implementation: Chat-assisted"] for group in (lines, visible))
         writer = "Chat-assisted (reported)" if reported else "unknown"
     report = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", "",
