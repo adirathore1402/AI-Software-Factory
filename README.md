@@ -134,6 +134,8 @@ The factory creates one Issue and numbers the criteria for you. To change a requ
 
 The trusted approval workflow reads the proposed Git blob, not executable PR code. The Spec Validator must pass before the Approver can approve the same head. An invalid or ambiguous response blocks the approval. This check does not change the owner-only product Issue flow.
 
+The Spec Validator submits one structured result via `submit_spec_review`. Text verdicts, mixed replies and repeated calls stop review. Only `APPROVE` advances to independent review. Question mode remains read-only and separate.
+
 ### After a rejected review
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
@@ -161,6 +163,10 @@ On tracked factory tasks the Approver must first call `get_task_context` without
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
 
 Each probe has a 45-second deadline and no retries. If readiness fails, verify the configured deployments and the release identity's inference access. No substitute model is selected. This check does not roll back a later error during version creation.
+
+When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
+
+After creating a validator version, the release repeats the complete and contradictory cases against the deployed agent endpoint without overriding its instructions or tools. A failed live check fails the release after creation; it does not roll back the version.
 
 ## Read agent traces
 

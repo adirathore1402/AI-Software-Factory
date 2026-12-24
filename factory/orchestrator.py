@@ -180,7 +180,7 @@ def agent_model(agent):
 
 
 @contextmanager
-def connect(*, on_usage=None, verbatim=False, question=False, assignment=""):
+def connect(*, on_usage=None, verbatim=False, question=False, assignment="", validation=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -202,6 +202,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment=""):
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
                         options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
+                        if validation and agent == "Spec-Validator":
+                            client = client.with_options(timeout=60, max_retries=0)
                         response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
@@ -218,6 +220,11 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment=""):
                 return response
 
         def ask(agent, message):
+            if validation:
+                if question or verbatim or assignment or agent not in ("Spec-Validator", "Approver"):
+                    raise Stopped("Invalid specification review mode")
+                if agent == "Spec-Validator":
+                    return request(agent, message)
             if assignment:
                 if agent != "Approver" or question or verbatim:
                     raise Stopped("Invalid tracked task mode")
