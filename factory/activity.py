@@ -159,7 +159,8 @@ def progress(pr, writer):
             history = [s for s in evidence if s["context"] == "Approval bot" and s["created_at"] <= before]
             verdict = history[0] if history and not rejected(history) else None
             jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
-            prior = build_job(sha, [j for j in jobs if (j.get("created_at") or j.get("started_at") or "") <= before])
+            # Without a queue timestamp a newer attempt might already have been waiting.
+            prior = build_job(sha, [j for j in jobs if not j.get("created_at") or j["created_at"] <= before])
             if (verdict and verdict["state"] == "success" and (verdict["creator"] or {}).get("login") == BOT_LOGIN
                     and prior and prior.get("completed_at") and prior["completed_at"] <= before
                     and prior["conclusion"] == "success"):
@@ -196,15 +197,26 @@ def progress(pr, writer):
             action += " No release required."
     elif pr["state"] == "closed":
         action = "Closed without merge."
-    return "\n".join([*lines, "", "**Next:** " + action])
+    transition = None
+    if len(milestones) == 2 and pr["state"] == "open" and not pr["merged"]:
+        transition = "\n".join([*lines[:3], f"- First check completed: {milestones[0]}",
+                                f"- [Check evidence]({URL}/commit/{sha}/checks)"])
+    return "\n".join([*lines, "", "**Next:** " + action]), transition
 
 
-def publish(number, body, *, existing_only=False):
+def publish(number, body, *, existing_only=False, transition=None):
     comments = api_list(f"issues/{number}/comments?per_page=100")
     own = [c for c in comments if c["user"]["login"] == BOT_LOGIN and c["body"].startswith(MARK + "\n")]
     require(len(own) <= 1, "Duplicate activity reports")
     if not own and existing_only:
         return
+    if transition:
+        revision = transition.split("\n- Opened by:", 1)[0]
+        if not own or not own[0]["body"].startswith(revision) or own[0]["body"].count("): pending") == 2:
+            if not own:
+                own = [api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + transition)]
+            else:
+                api(f"issues/comments/{own[0]['id']}", "-X", "PATCH", "-f", "body=" + transition)
     if not own:
         api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
     elif own[0]["body"] != body:
@@ -275,14 +287,16 @@ def refresh(branch, requested=0):
         writer = "factory Developer (original proposal)"
         if original != pr["head"]["sha"]:
             writer += "; later edits unknown"
-    result = progress(pr, writer) if pr else "**Next:** Waiting for a PR."
-    report = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n{result}"
+    result, first = progress(pr, writer) if pr else ("**Next:** Waiting for a PR.", None)
+    header = f"{MARK}\n### Factory activity\n\nIssue [#{number}]({URL}/issues/{number}) | {source}\n\n"
+    report = header + result
+    transition = header + first if first else None
     if target == latest:
-        publish(number, report)
+        publish(number, report, transition=transition)
     else:
         refresh(branch)
     if pr:
-        publish(pr["number"], report)
+        publish(pr["number"], report, transition=transition)
 
 
 def main():

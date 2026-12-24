@@ -15,7 +15,7 @@ def work(monkeypatch):
               base=dict(ref="main"), user=dict(type="User", login=a.FACTORY_REPO.split("/")[0]),
               body="Closes #20\nImplementation: Chat-assisted\nHiddenGoal", state="open", merged=False)
     data = {"pulls": [], "commits/A/check-runs": [], "commits/A/statuses": [],
-            "issues/20/comments": [], "issues/21/comments": []}
+            "issues/20/comments": [], "issues/21/comments": [], "writes": []}
     monkeypatch.setattr(a, "tracked", lambda *_: ("abc", 20))
     monkeypatch.setattr(a, "api_list", lambda path, *args: data[path.split("?")[0]])
 
@@ -31,8 +31,10 @@ def work(monkeypatch):
         assert path in ("issues/20/comments", "issues/21/comments", "issues/22/comments",
                         "issues/comments/20", "issues/comments/21", "issues/comments/22")
         body = args[-1].removeprefix("body=")
+        data["writes"].append((path, body))
         if args[1] == "POST":
             data[path].append(dict(id=int(path.split("/")[1]), user=dict(login=a.BOT_LOGIN), body=body))
+            return data[path][-1]
         else:
             number = path.split("/")[-1]
             data[f"issues/{number}/comments"][-1]["body"] = body
@@ -211,7 +213,7 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
     pr.update(merged_by=dict(type="User", login="SampleAuthor"))
     jobs = data["commits/A/check-runs"]
     jobs.append(dict(jobs[0], id=2, details_url=a.URL + "/actions/runs/1/job/2",
-                     status="in_progress", completed_at=None, conclusion=None))
+                     status="in_progress", completed_at=None, conclusion=None, started_at="2026-01-03T00:00:00Z"))
     a.refresh(branch, 21)
     assert "Before merge:" not in data["issues/20/comments"][0]["body"]
     jobs.pop()
@@ -238,7 +240,11 @@ def test_delayed_automatic_refresh_preserves_order_on_both_pages(work, finished,
     for target in a.branches(None, {"workflow_run": run}):
         a.refresh(*target)
     for n in (20, 21):
+        writes = [text for path, text in data["writes"] if str(n) in path]
+        assert len(writes) == 2 and first in writes[0] and "Await merge" in writes[1]
         assert first + " → Build passed; review approved" in data[f"issues/{n}/comments"][0]["body"]
+    a.refresh(branch, 21)
+    assert len(data["writes"]) == 4
 
 
 def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
@@ -247,6 +253,8 @@ def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
     assert "reviewed" in jobs["merge"]["needs"] and "needs.reviewed" not in jobs["merge"]["if"]
     assert "activity.py" in jobs["reviewed"]["steps"][-1]["run"]
+    assert "checked" in jobs["merge"]["needs"] and "observe-build" in jobs["checked"]["needs"]
+    assert "merge" in jobs["merged"]["needs"] and "merged" not in jobs["merge"]["needs"]
     branch, pr, data = work
     data["pulls"].append(pr)
     data["commits/A/check-runs"].append(dict(id=1, app=dict(slug="github-actions"), name="test",

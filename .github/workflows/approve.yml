@@ -61,6 +61,7 @@ jobs:
     outputs:
       state: ${{ steps.review.outputs.state }}
       branch: ${{ steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
     environment: factory
     permissions:
       contents: read
@@ -146,14 +147,14 @@ jobs:
     concurrency:
       group: activity-${{ needs.review.outputs.branch }}
       queue: max
-    permissions:
+    permissions: &activity-permissions
       actions: read
       checks: read
       contents: read
       issues: write
       pull-requests: read
       statuses: read
-    steps:
+    steps: &publish-activity
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
@@ -164,8 +165,44 @@ jobs:
           TARGET_PR: ${{ github.event.pull_request.number || inputs.pr }}
         run: python3 factory/activity.py
 
+  observe-build:
+    needs: review
+    if: >-
+      github.repository == 'adirathore1402/AI-Software-Factory' && needs.review.outputs.state == 'success' &&
+      (startsWith(needs.review.outputs.branch, 'task/') || startsWith(needs.review.outputs.branch, 'agent/issue-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      checks: read
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.review.outputs.sha }}
+        run: |
+          for attempt in {1..60}; do
+            test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$SHA" || exit 0
+            state=$(gh api --paginate --slurp "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" |
+              jq -r '[.[].check_runs[] | select(.name=="test" and .app.slug=="github-actions")] | max_by(.id).status')
+            if [ "$state" = completed ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::warning::Build still pending; merge gate will recheck"
+
+  checked:
+    needs: [review, reviewed, observe-build]
+    if: >-
+      !cancelled() && needs.observe-build.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    concurrency:
+      group: activity-${{ needs.review.outputs.branch }}
+      queue: max
+    permissions: *activity-permissions
+    steps: *publish-activity
+
   merge:
-    needs: [review, reviewed]
+    needs: [review, reviewed, checked]
     if: >-
       !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
       github.event.pull_request.draft != true
@@ -204,8 +241,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python "$FACTORY/merge_pr.py"
 
-      - name: Refresh after merge decision
-        if: always() && github.repository == 'adirathore1402/AI-Software-Factory'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run activity.yml --ref main -f pr="$PR_NUMBER"
+  merged:
+    needs: [review, merge]
+    if: >-
+      always() && github.repository == 'adirathore1402/AI-Software-Factory' && needs.merge.result != 'skipped' &&
+      (startsWith(needs.review.outputs.branch, 'task/') || startsWith(needs.review.outputs.branch, 'agent/issue-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    concurrency:
+      group: activity-${{ needs.review.outputs.branch }}
+      queue: max
+    permissions: *activity-permissions
+    steps: *publish-activity
