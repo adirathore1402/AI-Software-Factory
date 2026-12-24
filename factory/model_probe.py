@@ -4,7 +4,9 @@ import os
 import sys
 
 from azure.ai.projects import AIProjectClient
+from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential
+from openai import OpenAIError
 
 
 def ready(client, model):
@@ -22,8 +24,16 @@ def ready(client, model):
             and message.content[0].type == "output_text" and message.content[0].text == "READY")
 
 
-if __name__ == "__main__":
+def probe(model):
     with AzureCliCredential() as credential, AIProjectClient(
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential
     ) as project, project.get_openai_client() as client:
-        raise SystemExit(0 if ready(client, sys.argv[1]) else 1)
+        return ready(client, model)
+
+
+if __name__ == "__main__":
+    try:
+        passed = probe(sys.argv[1])
+    except (AzureError, OpenAIError, OSError, ValueError):
+        raise SystemExit("Model readiness check failed.") from None
+    raise SystemExit(0 if passed else 1)

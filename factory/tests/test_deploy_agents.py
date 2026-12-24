@@ -161,6 +161,43 @@ def test_release_enforces_deadline_even_if_probe_never_returns(release, monkeypa
     assert "PrivateTrace" not in str(capfd.readouterr())
 
 
+@pytest.mark.parametrize("answer", ["", "PrivateTrace", "incomplete", "denied"])
+def test_invalid_provider_reply_stops_the_real_worker_and_release(release, monkeypatch, tmp_path, capfd, answer):
+    events, _, _ = release
+    # Exercise the actual worker entry point and process exit code with only the SDK replaced.
+    worker = tmp_path / "fake_provider.py"
+    worker.write_text("""
+import os, runpy, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+from azure.core.exceptions import ClientAuthenticationError
+
+with patch("azure.ai.projects.AIProjectClient") as project:
+    client = project.return_value.__enter__.return_value.get_openai_client.return_value.__enter__.return_value
+    create = client.with_options.return_value.responses.create
+    answer = os.environ["TEST_ANSWER"]
+    if answer == "denied":
+        create.side_effect = ClientAuthenticationError("PrivateTrace")
+    else:
+        text = "READY" if answer == "incomplete" else answer
+        message = SimpleNamespace(type="message", status="completed", role="assistant", phase=None,
+                                  content=[SimpleNamespace(type="output_text", text=text)])
+        create.return_value = SimpleNamespace(status="incomplete" if answer == "incomplete" else "completed",
+                                              error=None, incomplete_details=None, output=[message])
+    runpy.run_path(os.environ["TEST_WORKER"], run_name="__main__")
+""", encoding="utf-8")
+    monkeypatch.setenv("TEST_WORKER", str(deploy_agents.PROBE))
+    monkeypatch.setenv("TEST_ANSWER", answer)
+    monkeypatch.setattr(deploy_agents, "PROBE", worker)
+    with pytest.raises(SystemExit, match="readiness") as stopped:
+        deploy_agents.run()
+    assert isinstance(stopped.value.__context__, subprocess.CalledProcessError)
+    assert not any(kind == "create" for kind, _ in events)
+    assert "PrivateTrace" not in str(stopped.value) + str(capfd.readouterr())
+    monkeypatch.setenv("TEST_ANSWER", "READY")
+    deploy_agents.check_model("A")
+
+
 @pytest.mark.parametrize("status,text,valid", [
     ("completed", "READY", True), ("incomplete", "READY", False), ("completed", "", False),
     ("completed", "READY ", False), ("completed", "PrivateTrace", False),
