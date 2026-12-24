@@ -313,7 +313,7 @@ def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(w
         with pytest.raises(SystemExit, match="visible"):
             a.preview(TASK, 21)
     for separate in ("Details are in #20. An example is `fixes #20`.", "It is close\n\n---\n\n#20 has details",
-                     "It is close\n\n#20 has details"):
+                     "It is close\n\n#20 has details", "Closes # is the syntax used in the template."):
         pr["body"] = f"Closes #20\n\n{separate}"
         assert a.preview(TASK, 21)[0] == 20
 
@@ -343,6 +343,10 @@ def test_product_history_is_not_authorization(work):
     with pytest.raises(Problem, match="descend"):
         a.preview(branch, 21)
     comparison["status"] = "ahead"
+    issue["state"] = "unrecognized"
+    with pytest.raises(Problem, match="Wrong product Issue"):
+        a.preview(branch, 21)
+    issue["state"] = "closed"
     issue["body"] = "Changed"
     with pytest.raises(Problem, match="requirements changed"):
         a.preview(branch, 21)

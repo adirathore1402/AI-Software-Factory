@@ -76,6 +76,6 @@ def request_record(branch, description, head):
     markers = [line for line in lines if line.startswith("Factory-request:")]
     require(len(markers) == 1 and markers[0] == lines[-1], "Expected one final request record")
     issue = api(f"issues/{number}")
-    require(issue["number"] == int(number), "Wrong product Issue")
+    require(issue["number"] == int(number) and issue["state"] in ("open", "closed"), "Wrong product Issue")
     require(markers[0] == f"Factory-request: {fingerprint(issue)}", "Product requirements changed")
     return issue, original

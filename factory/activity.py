@@ -18,7 +18,7 @@ URL = f"https://github.com/{FACTORY_REPO}"
 OWNER = FACTORY_REPO.split("/")[0]
 TASK = re.compile(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})")
 PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
-CLOSING = "Closes #"
+CLOSING = "Closes #[0-9]"
 CLOSING_WORD = r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+$"
 DECLARATION = "Implementation:"
 
@@ -143,8 +143,8 @@ def verify_links(pr, issue):
     refs = links["closingIssuesReferences"]
     url = f"{URL}/issues/{issue}"
     require(links["headRefOid"] == pr["head"]["sha"] and links["body"] == pr["body"] and
-            refs["totalCount"] == 1 and [item["url"] for item in refs["nodes"]] == [url],
-            "GitHub closing records do not match the Issue and head")
+            type(refs["totalCount"]) is int and [item["url"] for item in refs["nodes"]] == [url] and
+            refs["totalCount"] == 1, "GitHub closing records do not match the Issue and head")
     count, closing, declaration = plain_directives(pr["body"] or "", url)
     match = re.fullmatch(pattern, closing or "", re.I)
     require(count == 1 and match and match[1] == str(issue), "Expected one visible closing directive")
