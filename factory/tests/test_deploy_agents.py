@@ -26,6 +26,8 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
             "github_read": ["key"], "github_search": ["query"], "learn_read": ["key"], "azure_read": ["key"]}
         if name == "Approver":
             expected.update(get_task_context=[], submit_task_review=["decision", "failed"])
+        if name == "Spec-Validator":
+            expected.update(submit_spec_review=["result"])
         assert {tool.name: tool.parameters["required"] for tool in agent.tools} == expected
         assert all(tool.strict and not tool.parameters["additionalProperties"] for tool in agent.tools)
     assert roles == AGENTS
@@ -92,7 +94,14 @@ def release(monkeypatch, tmp_path):
         return SimpleNamespace(version=2)
 
     agents = SimpleNamespace(get=get, create_version=create)
-    monkeypatch.setattr(deploy_agents, "AIProjectClient", lambda **kw: nullcontext(SimpleNamespace(agents=agents)))
+    def client(*, agent_name=None):
+        if agent_name is None:
+            return nullcontext(agents.client)
+        assert agent_name == "Spec-Validator"
+        return nullcontext(agents.deployed)
+
+    project = SimpleNamespace(agents=agents, get_openai_client=client)
+    monkeypatch.setattr(deploy_agents, "AIProjectClient", lambda **kw: nullcontext(project))
     monkeypatch.setattr(deploy_agents, "AzureCliCredential", nullcontext)
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.invalid")
     monkeypatch.setattr(deploy_agents, "load_dotenv", lambda path: None)
@@ -103,6 +112,101 @@ def release(monkeypatch, tmp_path):
     monkeypatch.setattr(deploy_agents, "read_agent", lambda path: (path.stem, wanted[path.stem]))
     monkeypatch.setattr(sys, "argv", ["deploy_agents.py", "--apply"])
     return events, agents, wanted
+
+
+@pytest.mark.parametrize("scenario", [
+    "new", "changed", "wrong", "offline", "preview", "unchanged", "bad_live", "offline_live", "malformed_live",
+    "stale_live", "missing_live", "unrelated_live", "decode_live",
+])
+def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scenario, capsys):
+    events, agents, wanted = release
+    role = "Spec-Validator"
+    definition = deploy_agents.PromptAgentDefinition(
+        model="B", instructions="proposed", reasoning=deploy_agents.Reasoning(effort="medium"),
+        tools=[deploy_agents.question_tool("github_read", "key", "question only")],
+    )
+    wanted[role] = definition
+    (deploy_agents.FACTORY / "agents" / f"{role}.md").touch()
+    get = agents.get
+
+    def lookup(name):
+        if name == role and scenario == "new":
+            raise ResourceNotFoundError()
+        if name == role and scenario == "unchanged":
+            return SimpleNamespace(versions=SimpleNamespace(latest=SimpleNamespace(version=1, definition=definition)))
+        return get(name)
+
+    def evaluate(**kwargs):
+        assert not any(event == "create" for event, _ in events)
+        assert ("probe", "B") in events
+        assert kwargs["model"] == "B" and kwargs["instructions"] == "proposed" and not kwargs["store"]
+        assert kwargs["tools"] == [tool.as_dict() for tool in definition.tools]
+        text = kwargs["input"]
+        assert "## Tests" not in text
+        outcome = "COVERAGE" if "price" in text else "CONTRADICTION" if "only 1" in text else "APPROVE"
+        events.append(("eval", outcome))
+        if scenario == "offline":
+            raise AzureError("private")
+        if scenario == "wrong" and outcome == "COVERAGE":
+            outcome = "APPROVE"
+        call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
+                               call_id="one", arguments='{"result":"' + outcome + '"}')
+        return SimpleNamespace(status="completed", output=[call])
+
+    agents.get = lookup
+    agents.client = Mock()
+    agents.client.with_options.return_value.responses.create.side_effect = evaluate
+    agents.deployed = Mock()
+
+    def live(*, input, store):
+        assert not store and ("create", role) in events
+        if "only 1" in input and scenario == "offline_live":
+            raise AzureError("private")
+        if "only 1" in input and scenario == "malformed_live":
+            return SimpleNamespace(status="completed", output=[])
+        if "only 1" in input and scenario == "decode_live":
+            raise ValueError("private provider response")
+        result = "CONTRADICTION" if "only 1" in input and scenario != "bad_live" else "APPROVE"
+        events.append(("live", result))
+        call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
+                               call_id="one", arguments='{"result":"' + result + '"}')
+        ref = {"name": role, "version": "2"}
+        if "only 1" in input:
+            if scenario == "stale_live":
+                ref["version"] = "1"
+            elif scenario == "missing_live":
+                ref.clear()
+            elif scenario == "unrelated_live":
+                ref["name"] = "Planner"
+        return SimpleNamespace(status="completed", output=[call], agent_reference=ref)
+
+    agents.deployed.with_options.return_value.responses.create.side_effect = live
+    monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))
+    if scenario == "preview":
+        monkeypatch.setattr(sys, "argv", ["deploy_agents.py"])
+    if scenario.endswith("_live"):
+        with pytest.raises(SystemExit, match="failed after version creation") as stopped:
+            deploy_agents.run()
+        assert agents.deployed.with_options.return_value.responses.create.call_count == 2
+        assert "private" not in str(stopped.value) + str(capsys.readouterr())
+        return
+    if scenario in ("wrong", "offline"):
+        with pytest.raises(SystemExit, match="evaluation failed") as stopped:
+            deploy_agents.run()
+        assert "private" not in str(stopped.value) + str(capsys.readouterr())
+        assert not any(event == "create" for event, _ in events)
+        assert agents.client.with_options.return_value.responses.create.call_count == (3 if scenario == "wrong" else 1)
+        return
+    deploy_agents.run()
+    if scenario in ("preview", "unchanged"):
+        agents.client.with_options.assert_not_called()
+        agents.deployed.with_options.assert_not_called()
+        assert ("create", role) not in events
+    else:
+        assert [value for event, value in events if event == "eval"] == ["APPROVE", "CONTRADICTION", "COVERAGE"]
+        assert [value for event, value in events if event == "live"] == ["APPROVE", "CONTRADICTION"]
+        assert "example-free APPROVE and conflicting CONTRADICTION verified" in capsys.readouterr().out
+        assert ("create", role) in events
 
 
 def test_release_checks_distinct_changed_models_before_any_write(release, monkeypatch):

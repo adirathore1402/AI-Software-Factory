@@ -1,7 +1,42 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 import specs
 from checks import Problem
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "incomplete", "incomplete_call", "repeated", "prose", "refusal", "unexpected", "empty_id",
+    '{"result":"private","result":"APPROVE"}', '{"result":"APPROVE","private":0}', '{}', '[]', 'private',
+])
+def test_invalid_validator_submission_stops_once_without_echoing(fault, capsys):
+    call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
+                           arguments='{"result":"APPROVE"}', status="completed")
+    reply = SimpleNamespace(status="completed", output=[call])
+    if fault == "missing":
+        reply.output.clear()
+    elif fault == "incomplete":
+        reply.status = "incomplete"
+    elif fault == "incomplete_call":
+        call.status = "in_progress"
+    elif fault == "repeated":
+        reply.output.append(call)
+    elif fault in ("prose", "refusal"):
+        reply.output.append(SimpleNamespace(type="message", content=[dict(type=fault, text="private")]))
+    elif fault == "unexpected":
+        call.name = "github_read"
+    elif fault == "empty_id":
+        call.call_id = ""
+    else:
+        call.arguments = fault
+    ask = Mock(return_value=reply)
+    with pytest.raises(Problem, match="invalid decision") as stopped:
+        specs.validate(ask, "spec")
+    ask.assert_called_once_with("Spec-Validator", "spec")
+    assert "private" not in str(stopped.value) + str(capsys.readouterr())
+
 
 PATH = "specs/SPEC-002-r1.md"
 PLAIN = """# SPEC-002-r1

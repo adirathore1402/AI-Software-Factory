@@ -4,6 +4,10 @@ import re
 from dataclasses import dataclass
 
 from checks import Problem, check_secrets
+from task_review import completed_call
+
+SUBMIT = "submit_spec_review"
+RESULTS = ("APPROVE", "SAFETY", "CONTRADICTION", "AMBIGUOUS", "COVERAGE", "FEASIBILITY")
 
 FACTORY_REPO = "adirathore1402/AI-Software-Factory"
 PATH = re.compile(r"specs/(SPEC-[0-9]{3})-r([1-9][0-9]{0,3})\.md")
@@ -106,11 +110,17 @@ def candidate(read, base, head):
     return text
 
 
+def decision(response):
+    try:
+        _, fields = completed_call(response, SUBMIT)
+        if fields.keys() != {"result"} or fields["result"] not in RESULTS:
+            raise ValueError("Unexpected result")
+        return fields["result"]
+    except (ValueError, RecursionError, AttributeError, TypeError):
+        raise Problem("Spec Validator returned an invalid decision.") from None
+
+
 def validate(ask, text):
-    reply = ask("Spec-Validator", text)
-    if reply == "DECISION: APPROVE":
-        return
-    reason = re.fullmatch(r"DECISION: CHANGES (SAFETY|CONTRADICTION|AMBIGUOUS|COVERAGE|FEASIBILITY)", reply)
-    if not reason:
-        raise Problem("Spec Validator returned an invalid decision.")
-    raise Problem(f"Spec Validator requested changes: {reason[1]}.")
+    result = decision(ask("Spec-Validator", text))
+    if result != "APPROVE":
+        raise Problem(f"Spec Validator requested changes: {result}.")

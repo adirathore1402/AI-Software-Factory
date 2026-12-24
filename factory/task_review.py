@@ -41,8 +41,7 @@ def unique_fields(pairs):
     return fields
 
 
-def operation(request, history, name):
-    response = request("Approver", history.copy())
+def completed_call(response, name):
     outputs = [item for item in response.output if item.type != "reasoning"]
     if (response.status != "completed" or getattr(response, "error", None) is not None
             or getattr(response, "incomplete_details", None) is not None or len(outputs) != 1):
@@ -54,8 +53,14 @@ def operation(request, history, name):
     args = json.loads(call.arguments, object_pairs_hook=unique_fields)
     if not isinstance(args, dict):
         raise ValueError("Expected an object")
-    history.extend(response.output)
     return call.call_id, args
+
+
+def operation(request, history, name):
+    response = request("Approver", history.copy())
+    result = completed_call(response, name)
+    history.extend(response.output)
+    return result
 
 
 def decide(request, message, assignment):

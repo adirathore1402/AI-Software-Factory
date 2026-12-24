@@ -180,9 +180,12 @@ def main():
         previous = last_review(pr["comments"])
         if requirement:
             requirement = with_prior_findings(requirement, previous)
-        with connect(verbatim=bool(issue), assignment=requirement) as ask:
+        with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:
-                specs.validate(ask, spec)
+                try:
+                    specs.validate(ask, spec)
+                except (AzureError, OpenAIError, ValueError, OSError):
+                    raise SystemExit("AZURE ERROR: Specification review did not finish") from None
             approved, explanation = review(
                 ask, pr["title"], pr["body"], diff, commits, previous,
                 product=bool(issue), assignment=requirement,
