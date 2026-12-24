@@ -149,7 +149,11 @@ def completed(current, state, result):
             for item in state["answers"]:
                 if item["kind"] == "detail":
                     bullets.append(f"- Owner decision: {plain(item['question'])} Answer: {plain(item['answer'])}")
-        bullets.extend("- " + plain(entry) for entry in entries if entry not in original)
+        for entry in entries:
+            if entry not in original:
+                value = plain(entry)
+                if field == "criteria":
+                    bullets.append("- " + value)
         if bullets:
             lines.extend(["", "## " + heading, "", *bullets])
     text = "\n".join(lines) + "\n"

@@ -101,8 +101,8 @@ def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
     assert final.ask == GOAL and final.tests == (
         "A report has a missing price.",
         "Owner decision: What should users see for a missing price? Answer: Not available",
-        "Missing: Not available.", "Zero: 0.",
     )
+    assert final.criteria == {"AC-01": "Do not show zero for missing prices."}
 
 
 def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monkeypatch):
@@ -142,6 +142,8 @@ def test_goal_only_draft_needs_no_example_and_preserves_confirmed_decisions(draf
     spec = specs.submission(PATH, text)
     assert spec.ask == goal and not spec.tests and len(spec.criteria) == 2
     assert clarify.completed(current, state, {"criteria": result["criteria"]}) == text
+    result["tests"] = ["Open a report with no price and expect Unknown."]
+    assert clarify.completed(current, state, result) == text
     state["answers"] = [{"kind": "detail", "question": "What if missing?", "answer": "Unknown"}]
     updated = specs.submission(PATH, clarify.completed(current, state, result))
     assert updated.tests == ("Owner decision: What if missing? Answer: Unknown",)
