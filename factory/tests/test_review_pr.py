@@ -374,6 +374,8 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
     create = client.__enter__.return_value.responses.create
+    lookup = SimpleNamespace(type="function_call", name="get_task_context", status="completed",
+                             call_id="opaque-id", arguments="{}")
 
     def respond(*, input, store, include):
         assert not store and include == ["reasoning.encrypted_content"]
@@ -381,14 +383,15 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
         assert "Show blank instead" not in prompt and "Earlier findings" not in prompt
         if len(input) == 1:
-            name, args = "get_task_context", {}
+            return SimpleNamespace(status="completed", output=[lookup], usage=None, model="m")
         else:
+            assert len(input) == 3 and input[1] is lookup
+            assert input[2]["type"] == "function_call_output" and input[2]["call_id"] == lookup.call_id
             expected_text = "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero"
             if follow_up:
                 expected_text += "\nEarlier findings to recheck: AC-07"
             assert input[-1]["output"] == expected_text
             assert "LegacyMarker" not in str(input)
-            assert input[-1]["call_id"] == "get_task_context"
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
             args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else ["AC-07"]}
