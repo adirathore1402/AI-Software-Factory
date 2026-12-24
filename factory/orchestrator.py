@@ -188,18 +188,18 @@ def reject_lookups(calls, reason):
 
 
 def contains_verdict(items):
+    # Parse blocks with message breaks, then restore the exact part boundaries
+    # so a decision or an inline example split mid-word stays intact.
+    messages = [[part.text for part in item.content if part.type == "output_text"]
+                for item in items if item.type == "message"]
+    stream = mask_fences("\n".join("".join(parts) for parts in messages))
     chunks = []
-    for item in items:
-        if item.type != "message":
-            continue
-        parts = [part.text for part in item.content if part.type == "output_text"]
-        # Each message can start a Markdown block, but a word or inline
-        # quotation can also continue across messages.
-        message = mask_fences("".join(parts))
-        offset = 0
+    offset = 0
+    for parts in messages:
         for part in parts:
-            chunks.append(message[offset:offset + len(part)])
+            chunks.append(stream[offset:offset + len(part)])
             offset += len(part)
+        offset += 1
     return has_declaration(chunks)
 
 
