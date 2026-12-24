@@ -162,7 +162,7 @@ On tracked factory tasks the Approver must first call `get_task_context` without
 
 Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report.
 
-Use one plain `Closes #N` line matching GitHub's sole closing reference. A second closing directive for the same Issue still counts as a duplicate. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. Markdown hard breaks can separate these lines. Both the source and GitHub's rendered PR must show the lines as plain paragraph text on the same revision. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
+Use one plain `Closes #N` line matching GitHub's sole closing reference. A second closing directive for the same Issue still counts as a duplicate. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. Markdown hard breaks can separate these lines. The preview counts plain lines in GitHub's rendering and checks their literal spelling in the same revision's source. Formatted examples don't count as duplicates. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
 
 ## Check agent releases
 

@@ -223,6 +223,11 @@ def test_github_rendering_must_confirm_visible_lines_on_the_same_head(work):
     pr["body"] = f"Closes #20\n{declaration}"
     data["closing"]["bodyHTML"] = f'<p dir="auto">{closing}<br>\n{declaration}</p>'
     assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+    # A formatted example must neither establish nor displace a genuine plain line.
+    pr["body"] += f"\n\n$$\nCloses #20\n{declaration}\n$$"
+    data["closing"]["bodyHTML"] += f"<p><math-renderer>$$\n{closing}\n{declaration}\n$$</math-renderer></p>"
+    issue, report = a.preview(TASK, 21)
+    assert issue == 20 and "Chat-assisted (reported)" in report
 
 
 def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(work):

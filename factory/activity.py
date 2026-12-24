@@ -119,9 +119,6 @@ def verify_links(pr, issue, lines):
     pattern = r"Closes #([0-9]+)\.?"
     if PRODUCT.fullmatch(pr["head"]["ref"]):
         pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
-    closing = plain_closings(lines)
-    match = re.fullmatch(pattern, closing[0], re.I) if len(closing) == 1 else None
-    require(match and match[1] == str(issue), "Expected one visible closing directive")
     query = """query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) {
         headRefOid body bodyHTML closingIssuesReferences(first: 2) { totalCount nodes { url } }
@@ -143,8 +140,10 @@ def verify_links(pr, issue, lines):
     rendered.feed(links["bodyHTML"])
     rendered.close()
     visible = "".join(rendered.parts).splitlines()
-    require(plain_closings(visible) == closing,
-            "Expected one visible closing directive in GitHub's rendering")
+    # GitHub decides visibility (including display math); source confirms literal spelling.
+    closing = plain_closings(visible)
+    match = re.fullmatch(pattern, closing[0], re.I) if len(closing) == 1 else None
+    require(match and match[1] == str(issue) and closing[0] in lines, "Expected one visible closing directive")
     return visible
 
 
@@ -178,17 +177,18 @@ def preview(branch, number=None):
             return issue, f"Issue [#{issue}]({URL}/issues/{issue}) | {source}\n\n**Next:** Waiting for a PR."
     else:
         require(number is not None, "Missing generated PR")
-        request, original = request_record(branch, "\n".join(lines), sha)
-        issue = request["number"]
+        issue = int(branch.split("-")[-1])
+    visible = verify_links(pr, issue, lines)
+    if task:
+        declarations = [line for line in visible if "\0" not in line and line.startswith("Implementation:")]
+        label = "Implementation: Chat-assisted"
+        writer = "Chat-assisted (reported)" if declarations == [label] and label in lines else "unknown"
+    else:
+        _, original = request_record(branch, "\n".join(plain_closings(visible)), sha)
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"
         if sha != original:
             writer += "; later edits unknown"
-    visible = verify_links(pr, issue, lines)
-    if task:
-        reported = all([line for line in group if "\0" not in line and line.startswith("Implementation:")] ==
-                       ["Implementation: Chat-assisted"] for group in (lines, visible))
-        writer = "Chat-assisted (reported)" if reported else "unknown"
     report = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", "",
               f"PR [#{number}]({URL}/pull/{number}) at [{sha[:8]}]({URL}/commit/{sha})",
               f"- Opened by: {role(pr.get('user'))}", f"- Implementation: {writer}"]
