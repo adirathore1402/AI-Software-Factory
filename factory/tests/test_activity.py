@@ -1,4 +1,5 @@
 import base64
+import subprocess
 
 import pytest
 
@@ -88,6 +89,8 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     bot = dict(type="Bot", login=a.BOT_LOGIN)
     owner = pr["user"]
     pr.update(merged=True, merged_by=bot, merge_commit_sha="M")
+    data["contents/factory.toml?ref=M"] = dict(encoding="base64", content=base64.b64encode(
+        b'[releases]\n"release.yml" = ["product/"]\n"publish.yml" = ["docs/"]'))
     run = dict(head_sha="M", head_branch="main", status="completed", conclusion="failure",
                id=44, event="workflow_dispatch", path=".github/workflows/release.yml")
     data["actions/runs"] = [run, dict(run, id=45, head_sha="N", conclusion="success")]
@@ -95,18 +98,24 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     assert "by: automation" in body and "requirements unknown" in body and "/runs/44): failed" in body
     assert "/runs/45" not in body and "No release required" not in body
     data["actions/runs"].append(dict(run, id=46, conclusion="success"))
+    data["actions/runs"].append(dict(run, id=47, path=".github/workflows/publish.yml"))
     body = a.preview(branch, 21)[1]
     assert "/runs/44): failed" in body and "/runs/46): passed" in body and "Investigate" in body
+    assert "/runs/47): failed" in body
     pr.update(user=bot, merged_by=owner)
     data["actions/runs"] = []
-    data["contents/factory.toml?ref=M"] = dict(encoding="base64", content=base64.b64encode(
-        b'[releases]\n"release.yml" = ["product/"]'))
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
     body = a.preview(branch, 21)[1]
     assert "Opened by: automation" in body and "by: owner" in body and "missing evidence" in body
     assert "Investigate missing release evidence" in body
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     assert "No release required" in a.preview(branch, 21)[1]
+    pr.update(user=None, merged_by=dict(type="User", login="SampleAuthor"))
+    body = a.preview(branch, 21)[1]
+    assert "Opened by: unknown" in body and "by: contributor" in body and "SampleAuthor" not in body
+    pr.update(user=dict(type="User", login="SampleAuthor"), merged_by=None)
+    body = a.preview(branch, 21)[1]
+    assert "Opened by: contributor" in body and "by: unknown" in body and "SampleAuthor" not in body
 
 
 def test_verified_closed_product_is_reportable_but_never_authorized(work, monkeypatch):
@@ -131,3 +140,34 @@ def test_verified_closed_product_is_reportable_but_never_authorized(work, monkey
     issue["body"] = "Changed"
     with pytest.raises(Problem):
         a.preview(branch, 21)
+    pr["body"] = "Closes #22"
+    with pytest.raises(Problem, match="Closes #20"):
+        a.preview(branch, 21)
+    pr["body"] = "Closes #20"
+
+    def missing(path):
+        assert path == "git/ref/tags/factory-request/issue-20"
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(product, "api", missing)
+    with pytest.raises(subprocess.CalledProcessError):
+        a.preview(branch, 21)
+
+
+def test_check_origin_and_precedence(work):
+    branch, _, data = work
+    job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="success",
+               app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1")
+    data["commits/A/check-runs"].append(job)
+    data["actions/runs/12"] = dict(head_sha="A", path=".github/workflows/unrelated.yml")
+    data["commits/A/statuses"].append(dict(context="Approval bot", state="success", creator=dict(login="other")))
+    body = a.preview(branch, 21)[1]
+    assert "Investigate" in body and "passed" not in body and "approved" not in body
+    data["actions/runs/12"]["path"] = ".github/workflows/build.yml"
+    job.update(conclusion="failure")
+    assert "Make corrections" in a.preview(branch, 21)[1]
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")]
+    assert "Make corrections" in a.preview(branch, 21)[1]
+    job.update(conclusion="success")
+    data["commits/A/statuses"][0]["state"] = "error"
+    assert "Investigate" in a.preview(branch, 21)[1]

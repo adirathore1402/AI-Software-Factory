@@ -20,9 +20,9 @@ PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
 def role(user):
     if not user:
         return "unknown"
-    if user["type"] == "Bot":
+    if user.get("type") == "Bot":
         return "automation"
-    if user["type"] != "User":
+    if user.get("type") != "User" or not user.get("login"):
         return "unknown"
     return "owner" if user["login"] == FACTORY_REPO.split("/")[0] else "contributor"
 
@@ -91,10 +91,12 @@ def releases(pr):
                        if r["ref"] == f"refs/{prefix}" and r["object"]["type"] == "commit"), None)
     required = set()
     lines = []
+    # Even if the dispatch checkout is unknown, the merged configuration
+    # identifies release workflows whose actual runs can still be shown.
+    blob = api(f"contents/factory.toml?ref={policy or sha}")
+    require(blob["encoding"] == "base64", "Missing release configuration")
+    rules = tomllib.loads(base64.b64decode(blob["content"]).decode()).get("releases", {})
     if policy:
-        blob = api(f"contents/factory.toml?ref={policy}")
-        require(blob["encoding"] == "base64", "Missing release configuration")
-        rules = tomllib.loads(base64.b64decode(blob["content"]).decode()).get("releases", {})
         paths = changed_paths(pr["number"])
         for name, patterns in rules.items():
             if any(path.startswith(p) if p.endswith("/") else path == p for path in paths for p in patterns):
@@ -108,7 +110,7 @@ def releases(pr):
                 and run["event"] in ("push", "workflow_dispatch")):
             seen.setdefault(run["path"], []).append(run)
     states = set()
-    for name in sorted(required | {"release.yml", "release-agents.yml"}):
+    for name in sorted(set(rules) | {"release.yml", "release-agents.yml"}):
         require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", name), "Invalid workflow name")
         matches = seen.get(".github/workflows/" + name, [])
         for run in matches:
