@@ -6,6 +6,8 @@ python factory/deploy_agents.py --apply  create new versions of changed agents
 
 import argparse
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -21,6 +23,8 @@ from task_review import READ, SUBMIT
 FACTORY = Path(__file__).resolve().parent
 REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
 SETTINGS = {"name", "model", "reasoning", "tools"}
+PROBE_DEADLINE = 45
+PROBE = FACTORY / "model_probe.py"
 
 
 def read_instructions(path):
@@ -98,6 +102,19 @@ def changed_fields(live, wanted):
     )
 
 
+def check_model(model):
+    # SDK request timeouts alone cannot bound credential lookup or a stalled provider.
+    if not isinstance(model, str) or not model.strip():
+        raise SystemExit("Model readiness check failed. No agent versions created.")
+    try:
+        subprocess.run(
+            [sys.executable, str(PROBE), model],
+            check=True, timeout=PROBE_DEADLINE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.SubprocessError, OSError, ValueError):
+        raise SystemExit("Model readiness check failed. No agent versions created.") from None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="update Foundry")
@@ -113,6 +130,7 @@ def main():
     with AzureCliCredential() as credential, AIProjectClient(
         endpoint=endpoint, credential=credential
     ) as project:
+        changes = []
         for name, definition in agents:
             try:
                 latest = project.agents.get(name).versions.latest
@@ -125,9 +143,16 @@ def main():
                     continue
                 status = f"changed: {', '.join(fields)} (now version {latest.version})"
 
-            if not apply:
+            changes.append((name, definition, status))
+
+        if not apply:
+            for name, _, status in changes:
                 print(f"{name}: {status}. Add --apply to update Foundry.")
-                continue
+            return
+
+        for model in dict.fromkeys(definition.model for _, definition, _ in changes):
+            check_model(model)
+        for name, definition, status in changes:
             created = project.agents.create_version(name, definition=definition)
             print(f"{name}: {status} -> created version {created.version}")
 
