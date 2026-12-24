@@ -259,6 +259,15 @@ def test_only_question_mode_receives_function_calls(foundry):
         assert ask("Planner", "FACTORY QUESTION") is result
 
 
+@pytest.mark.parametrize("agent,options", [
+    ("Reviewer", {}), ("Approver", {"question": True}), ("Approver", {"verbatim": True}),
+])
+def test_assignment_cannot_be_used_in_another_mode(foundry, agent, options):
+    with orchestrator.connect(assignment="Pinned", **options) as ask, pytest.raises(orchestrator.Stopped):
+        ask(agent, "REVIEW MODE: TRACKED TASK")
+    foundry.client.responses.create.assert_not_called()
+
+
 def test_strict_review_preserves_whitespace_in_final_answer(foundry):
     text = " DECISION: APPROVE\n\n"
     foundry.client.responses.create.return_value = response(("commentary", "Checking"), ("final_answer", text))

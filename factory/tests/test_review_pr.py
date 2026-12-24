@@ -1,6 +1,8 @@
 import json
 import subprocess
 from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from azure.core.exceptions import AzureError
@@ -137,11 +139,12 @@ def run_main(monkeypatch, tmp_path):
 
     def run(ask):
         @contextmanager
-        def connect(*, verbatim=False):
+        def connect(*, verbatim=False, assignment=""):
             run.verbatim = verbatim
             yield ask
 
-        monkeypatch.setattr(review_pr, "connect", connect)
+        if ask is not None:
+            monkeypatch.setattr(review_pr, "connect", connect)
         review_pr.main()
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
@@ -346,19 +349,53 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     assert "Expected Closes #67" in comment and state == "state=failure\n"
 
 
-def test_tracked_requirements_reach_the_approver(run_main, monkeypatch):
+@pytest.mark.parametrize("display,expected", [("zero", "success"), ("blank", "failure")])
+def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected):
+    import spec_issues
+
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
     monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
     monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
-    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-07: Pinned requirement")
-    messages = []
+    spec = review_pr.specs.Spec("SPEC-001-r1", "GoalMarker", {"AC-07": "RuleMarker show zero", "AC-01": "Other"},
+                                {"T01": ["AC-01"], "T02": ["AC-07"]}, ("ExampleMarker",))
+    monkeypatch.setattr(spec_issues, "tracked", lambda key, task: ("abc", 67))
+    monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
+    monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
+    monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
+    run_main.body = f"Closes #67\n- AC-07: Empty report displayed {display}."
+    run_main.comments = [{"viewerDidAuthor": True, "body": "### " + review_pr.CHANGES_HEADING + "\nGoalMarker"}]
+    project = MagicMock()
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
+    monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
+    monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
+    client = project.return_value.__enter__.return_value.get_openai_client.return_value
+    create = client.__enter__.return_value.responses.create
 
-    def ask(agent, message):
-        messages.append(message)
-        return "DECISION: APPROVE"
+    def respond(*, input, store, include):
+        assert not store and include == ["reasoning.encrypted_content"]
+        prompt = input[0]["content"]
+        assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
+        assert "Show blank instead" not in prompt
+        if len(input) == 1:
+            name, args = "get_task_context", {}
+        else:
+            assert input[-1]["output"] == (
+                "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero")
+            assert input[-1]["call_id"] == "get_task_context"
+            name = "submit_task_review"
+            ok = "displayed zero" in prompt and "show zero" in input[-1]["output"]
+            args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else ["AC-07"]}
+        call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
+                               arguments=json.dumps(args))
+        return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
 
-    run_main(ask)
-    assert "AC-07: Pinned requirement" in messages[0]
+    create.side_effect = respond
+    comment, state = run_main(None)
+    assert create.call_count == 2 and state == f"state={expected}\n"
+    assert ("CHANGES (AC-07)" in comment) == (display == "blank")
+    logs = capsys.readouterr().out
+    assert "get_task_context: success" in logs and "submit_task_review:" in logs
+    assert "Marker" not in logs + comment
 
 
 @pytest.mark.parametrize("verdict, expected", [

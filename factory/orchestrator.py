@@ -180,7 +180,7 @@ def agent_model(agent):
 
 
 @contextmanager
-def connect(*, on_usage=None, verbatim=False, question=False):
+def connect(*, on_usage=None, verbatim=False, question=False, assignment=""):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
     from azure.identity import AzureCliCredential
@@ -195,13 +195,14 @@ def connect(*, on_usage=None, verbatim=False, question=False):
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
 
-        def ask(agent, message):
+        def request(agent, message):
             with call(agent) as span:
                 span.set_attribute("factory.retry", RETRY.get())
                 try:
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
-                        response = client.responses.create(input=message, store=False)
+                        options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
+                        response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
                         raise
@@ -214,11 +215,21 @@ def connect(*, on_usage=None, verbatim=False, question=False):
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
-                if question:
-                    return response
-                if any(item.type == "function_call" for item in response.output):
-                    raise Stopped("Unexpected tool request outside question mode")
-                return final_answer(response, verbatim=verbatim)
+                return response
+
+        def ask(agent, message):
+            if assignment:
+                if agent != "Approver" or question or verbatim:
+                    raise Stopped("Invalid tracked task mode")
+                from task_review import decide
+
+                return decide(request, message, assignment)
+            response = request(agent, message)
+            if question:
+                return response
+            if any(item.type == "function_call" for item in response.output):
+                raise Stopped("Unexpected tool request outside question mode")
+            return final_answer(response, verbatim=verbatim)
 
         yield ask
 
