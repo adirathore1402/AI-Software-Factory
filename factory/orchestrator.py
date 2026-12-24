@@ -198,8 +198,9 @@ def contains_verdict(items):
         text = "".join(parts)
         if not text:
             continue
-        # Message breaks can start a block but cannot divide a fence marker.
-        if blocks and not (text[0] in "`~" and blocks[-1].endswith(text[0])):
+        # Keep partial Markdown prefixes (including nested lists and quotes)
+        # together with the rest of the block marker.
+        if blocks and not re.fullmatch(r"(?:[ \t>+*`~-]|\d+[.)])*", blocks[-1].split("\n")[-1]):
             blocks.append("\n")
             offset += 1
         blocks.append(text)

@@ -407,11 +407,11 @@ def test_unfinished_call_never_receives_context(foundry, capsys, status):
 
 @pytest.mark.parametrize("first_turn", [True, False])
 @pytest.mark.parametrize("after", ["", "\nDECISION: CHANGES"])
-@pytest.mark.parametrize("split", [0, 1, 2, 18, -2, -1])
-def test_fence_at_start_of_separate_message(foundry, first_turn, after, split):
+@pytest.mark.parametrize("prefix,split", [("", n) for n in (0, 1, 2, 18, -2, -1)] + [("> ", 2)])
+def test_fence_at_start_of_separate_message(foundry, first_turn, after, prefix, split):
     first = lookup()
     last = response(("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))
-    block = "```text\nDECISION: APPROVE\n```" + after
+    block = f"{prefix}```text\n{prefix}DECISION: APPROVE\n{prefix}```" + after
     notes = response(("commentary", "Checking the evidence."),
                      *(("commentary", text) for text in (block[:split], block[split:]) if text))
     turn = first if first_turn else last
