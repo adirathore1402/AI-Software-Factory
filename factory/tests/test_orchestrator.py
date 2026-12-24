@@ -293,6 +293,7 @@ def test_context_denied_outside_tracked_review(foundry, agent, options, capsys):
     [("commentary", "DECISION: APPROVE")],
     [("final_answer", "DECI"), ("final_answer", "SION: APPROVE")],
     [("commentary", "DECI"), ("commentary", "SION: CHANGES")],
+    [("commentary", "DECI"), ("commentary", "SION: CHANGES"), ("commentary", "Checking the evidence.")],
 ])
 def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, items):
     first = lookup()
@@ -310,6 +311,7 @@ def test_verdict_before_lookup_blocks_the_continuation(foundry, capsys, items):
 @pytest.mark.parametrize("notes", [
     [("commentary", "DECISION: CHANGES")],
     [("commentary", "Checking"), ("commentary", "DECISION: CHA"), ("commentary", "NGES")],
+    [("commentary", "DECI"), ("commentary", "SION: CHANGES"), ("commentary", "Checking the evidence.")],
 ])
 def test_continuation_cannot_override_a_commentary_rejection(foundry, notes):
     create = foundry.client.responses.create

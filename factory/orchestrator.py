@@ -188,17 +188,25 @@ def reject_lookups(calls, reason):
 
 
 def contains_verdict(items):
-    # A message boundary can either start a new line or split a declaration mid-word.
+    # A boundary may start or end a declaration, or split it mid-word.
     chunks = ["".join(part.text for part in item.content if part.type == "output_text")
               for item in items if item.type == "message"]
     stream = "".join(chunks)
-    declaration = re.compile(r"\s*DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)\b", re.I)
-    offset = 0
+    boundaries = {0}
+    end = 0
     for chunk in chunks:
-        if declaration.match(stream, offset) or any(declaration.match(line) for line in chunk.splitlines()):
+        end += len(chunk)
+        boundaries.add(end)
+    declaration = re.compile(r"DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)", re.I)
+    for match in declaration.finditer(stream):
+        start, end = match.span()
+        while start not in boundaries and stream[start - 1] in " \t":
+            start -= 1
+        if start not in boundaries and stream[start - 1] not in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+            continue
+        if end in boundaries or not (stream[end].isalnum() or stream[end] == "_"):
             return True
-        offset += len(chunk)
-    return any(declaration.match(line) for line in stream.splitlines())
+    return False
 
 
 def tracked_review(request, message, requirements):
