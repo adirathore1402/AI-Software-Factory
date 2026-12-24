@@ -166,6 +166,8 @@ Each probe has a 45-second deadline and no retries. If readiness fails, verify t
 
 When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
 
+After creating a validator version, the release repeats the complete and contradictory cases against the deployed agent endpoint without overriding its instructions or tools. A failed live check fails the release after creation; it does not roll back the version.
+
 ## Read agent traces
 
 In **Run the agents** or **Ask the Approver**, look for JSON lines with the same `trace_id`. Each Foundry session has its own `factory.run` span. Each agent call reports its duration in milliseconds and input/output token counts when available. Missing counts mean unknown, not zero. `OK` means the call returned normally, not that the agent approved the change.

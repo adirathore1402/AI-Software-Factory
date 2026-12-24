@@ -94,7 +94,13 @@ def release(monkeypatch, tmp_path):
         return SimpleNamespace(version=2)
 
     agents = SimpleNamespace(get=get, create_version=create)
-    project = SimpleNamespace(agents=agents, get_openai_client=lambda: nullcontext(agents.client))
+    def client(*, agent_name=None):
+        if agent_name is None:
+            return nullcontext(agents.client)
+        assert agent_name == "Spec-Validator"
+        return nullcontext(agents.deployed)
+
+    project = SimpleNamespace(agents=agents, get_openai_client=client)
     monkeypatch.setattr(deploy_agents, "AIProjectClient", lambda **kw: nullcontext(project))
     monkeypatch.setattr(deploy_agents, "AzureCliCredential", nullcontext)
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.invalid")
@@ -108,7 +114,7 @@ def release(monkeypatch, tmp_path):
     return events, agents, wanted
 
 
-@pytest.mark.parametrize("scenario", ["new", "changed", "wrong", "offline", "preview", "unchanged"])
+@pytest.mark.parametrize("scenario", ["new", "changed", "wrong", "offline", "preview", "unchanged", "bad_live"])
 def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scenario, capsys):
     events, agents, wanted = release
     role = "Spec-Validator"
@@ -147,9 +153,25 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
     agents.get = lookup
     agents.client = Mock()
     agents.client.with_options.return_value.responses.create.side_effect = evaluate
+    agents.deployed = Mock()
+
+    def live(*, input, store):
+        assert not store and ("create", role) in events
+        result = "CONTRADICTION" if "only 1" in input and scenario != "bad_live" else "APPROVE"
+        events.append(("live", result))
+        call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
+                               call_id="one", arguments='{"result":"' + result + '"}')
+        return SimpleNamespace(status="completed", output=[call])
+
+    agents.deployed.with_options.return_value.responses.create.side_effect = live
     monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))
     if scenario == "preview":
         monkeypatch.setattr(sys, "argv", ["deploy_agents.py"])
+    if scenario == "bad_live":
+        with pytest.raises(SystemExit, match="failed after version creation"):
+            deploy_agents.run()
+        assert [value for event, value in events if event == "live"] == ["APPROVE", "APPROVE"]
+        return
     if scenario in ("wrong", "offline"):
         with pytest.raises(SystemExit, match="evaluation failed") as stopped:
             deploy_agents.run()
@@ -160,9 +182,11 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
     deploy_agents.run()
     if scenario in ("preview", "unchanged"):
         agents.client.with_options.assert_not_called()
+        agents.deployed.with_options.assert_not_called()
         assert ("create", role) not in events
     else:
         assert [value for event, value in events if event == "eval"] == ["APPROVE", "CONTRADICTION", "COVERAGE"]
+        assert [value for event, value in events if event == "live"] == ["APPROVE", "CONTRADICTION"]
         assert ("create", role) in events
 
 

@@ -146,21 +146,29 @@ VALIDATOR_CASES = (
 )
 
 
-def check_validator(project, definition):
+def check_validator(project, definition=None):
+    deployed = definition is None
+    target = {"agent_name": "Spec-Validator"} if deployed else {}
+    options = {} if deployed else {
+        "model": definition.model, "instructions": definition.instructions,
+        "reasoning": definition.reasoning.as_dict(), "tools": [tool.as_dict() for tool in definition.tools],
+    }
     try:
-        with project.get_openai_client() as client:
+        with project.get_openai_client(**target) as client:
             responses = client.with_options(timeout=60, max_retries=0).responses
-            for ask, criteria, expected in VALIDATOR_CASES:
+            for ask, criteria, expected in (VALIDATOR_CASES[:2] if deployed else VALIDATOR_CASES):
                 text = f"# SPEC-001-r1\n\n## Product ask\n{ask}\n\n## Acceptance criteria\n- {criteria}\n"
-                response = responses.create(
-                    model=definition.model, instructions=definition.instructions, input=text, store=False,
-                    reasoning=definition.reasoning.as_dict(), tools=[tool.as_dict() for tool in definition.tools],
-                )
+                response = responses.create(input=text, store=False, **options)
                 if specs.decision(response) != expected:
                     raise Problem("Unexpected validator result")
     except (Problem, OpenAIError, AzureError, OSError):
+        if deployed:
+            raise SystemExit("Deployed Spec Validator verification failed after version creation.") from None
         raise SystemExit("Validator evaluation failed. No agent versions created.") from None
-    print("Spec Validator: all three evaluations passed.")
+    if deployed:
+        print("Deployed Spec Validator: example-free APPROVE and conflicting CONTRADICTION verified.")
+    else:
+        print("Spec Validator: all three evaluations passed.")
 
 
 def main():
@@ -176,7 +184,7 @@ def main():
     agents = [read_agent(path) for path in sorted((FACTORY / "agents").glob("*.md"))]
 
     with AzureCliCredential() as credential, AIProjectClient(
-        endpoint=endpoint, credential=credential
+        endpoint=endpoint, credential=credential, allow_preview=True
     ) as project:
         changes = []
         for name, definition in agents:
@@ -206,6 +214,8 @@ def main():
         for name, definition, status in changes:
             created = project.agents.create_version(name, definition=definition)
             print(f"{name}: {status} -> created version {created.version}")
+            if name == "Spec-Validator":
+                check_validator(project)
 
 
 def run():
