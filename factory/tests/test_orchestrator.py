@@ -322,6 +322,30 @@ def test_continuation_cannot_override_a_commentary_rejection(foundry, notes):
 
 
 @pytest.mark.parametrize("first_turn", [True, False])
+@pytest.mark.parametrize("quoted", [True, False])
+def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn, quoted):
+    first = lookup()
+    last = response(("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))
+    if quoted:
+        notes = response(("commentary", "Example: `"), ("commentary", "DECISION: APPROVE` if correct."))
+    else:
+        notes = response(("commentary", "DECI"))
+        notes.output[-1].content.extend(response(("commentary", "SION: CHANGES")).output[-1].content)
+        notes.output[-1].content.extend(response(("commentary", "Checking the evidence.")).output[-1].content)
+    turn = first if first_turn else last
+    turn.output[1:1] = notes.output[1:]
+    create = foundry.client.responses.create
+    create.side_effect = [first, last]
+    with orchestrator.connect(task_requirements="Pinned") as ask:
+        if quoted:
+            assert ask("Approver", "Check report").startswith("DECISION: APPROVE")
+        else:
+            with pytest.raises(orchestrator.Stopped):
+                ask("Approver", "Check report")
+            assert create.call_count == (1 if first_turn else 2)
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
 def test_multiple_lookups_are_individually_refused(foundry, capsys, first_turn):
     batch = lookup()
     batch.output.append(SimpleNamespace(type="function_call", name="get_task_context",

@@ -189,9 +189,11 @@ def reject_lookups(calls, reason):
 
 def contains_verdict(items):
     # A boundary may start or end a declaration, or split it mid-word.
-    chunks = ["".join(part.text for part in item.content if part.type == "output_text")
-              for item in items if item.type == "message"]
+    chunks = [part.text for item in items if item.type == "message"
+              for part in item.content if part.type == "output_text"]
     stream = "".join(chunks)
+    # Mask inline examples without moving the offsets of later declarations.
+    stream = re.sub(r"`[^`\r\n]+`", lambda match: " " * len(match[0]), stream)
     boundaries = {0}
     end = 0
     for chunk in chunks:
