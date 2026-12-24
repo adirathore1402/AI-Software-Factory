@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import subprocess
 import sys
 
@@ -15,6 +16,13 @@ TASK = "task/SPEC-040-r1/T01"
 PIN, HEAD, MERGE = "a" * 40, "b" * 40, "c" * 40
 OWNER = dict(login=a.OWNER.upper(), type="User")
 BOT = dict(login=spec_issues.BOT_LOGIN, type="Bot")
+
+
+def github_html(text):
+    """Imitate the GitHub markup this preview relies on: Issue links and math containers."""
+    html = MarkdownIt().enable(["table", "strikethrough"]).render(text)
+    html = re.sub(r"<p>(\$\$.*?\$\$)</p>", r"<p><math-renderer>\1</math-renderer></p>", html, flags=re.S)
+    return re.sub(r"(?<=[ >])#([0-9]+)", rf'<a class="issue-link js-issue-link" href="{a.URL}/issues/\1">#\1</a>', html)
 
 
 @pytest.fixture
@@ -42,10 +50,13 @@ def work(monkeypatch):
         return data["pulls"]
 
     def view(args, **options):
+        if args == ["gh", "api", "markdown", "--input", "-"]:
+            request = json.loads(options["input"])
+            assert (request["mode"], request["context"]) == ("gfm", a.FACTORY_REPO)
+            return subprocess.CompletedProcess(args, 0, github_html(request["text"]))
         assert args[:4] == ["gh", "api", "graphql", "-f"] and args[4].startswith("query=query(")
         assert args[5:] == ["-f", f"owner={a.OWNER}", "-f", f"name={a.FACTORY_REPO.split('/')[1]}", "-F", "number=21"]
-        rendered = MarkdownIt().enable(["table", "strikethrough"]).render(pr["body"])
-        reply = {"body": pr["body"], "bodyHTML": rendered, **data["closing"]}
+        reply = {"body": pr["body"], **data["closing"]}
         refs = reply["closingIssuesReferences"]
         reply["closingIssuesReferences"] = {"totalCount": len(refs), "nodes": refs}
         return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": reply}}}))
@@ -208,40 +219,36 @@ def test_html_cannot_manufacture_a_plain_paragraph_or_line_break(work):
     assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
-def test_github_rendering_must_confirm_visible_lines_on_the_same_head(work):
-    pr, data = work
-    closing = ('<span class="issue-keyword tooltipped">Closes</span> '
-               f'<a class="issue-link js-issue-link" href="{a.URL}/issues/20">#20</a>')
+def test_display_math_neither_establishes_nor_displaces_plain_lines(work):
+    pr, _ = work
     declaration = "Implementation: Chat-assisted"
     pr["body"] = f"$$\nCloses #20\n{declaration}\n$$"
-    data["closing"]["bodyHTML"] = f"<p><math-renderer>$$\n{closing}\n{declaration}\n$$</math-renderer></p>"
     with pytest.raises(SystemExit, match="visible"):
         a.preview(TASK, 21)
     pr["body"] = f"Closes #20\n\n$$\n{declaration}\n$$"
-    data["closing"]["bodyHTML"] = f"<p>{closing}</p><p><math-renderer>$$\n{declaration}\n$$</math-renderer></p>"
     assert "Implementation: unknown" in a.preview(TASK, 21)[1]
-    pr["body"] = f"Closes #20\n{declaration}"
-    data["closing"]["bodyHTML"] = f'<p dir="auto">{closing}<br>\n{declaration}</p>'
-    assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
-    # A formatted example must neither establish nor displace a genuine plain line.
-    pr["body"] += f"\n\n$$\nCloses #20\n{declaration}\n$$"
-    data["closing"]["bodyHTML"] += f"<p><math-renderer>$$\n{closing}\n{declaration}\n$$</math-renderer></p>"
+    pr["body"] = f"Closes #20\n{declaration}\n\n$$\nCloses #20\n{declaration}\n$$"
     issue, report = a.preview(TASK, 21)
     assert issue == 20 and "Chat-assisted (reported)" in report
 
 
-def test_rendered_lookalikes_cannot_borrow_literal_lines_from_display_math(work):
-    pr, data = work
+@pytest.mark.parametrize("example", [
+    "$$\n{}\n$$", "```\n{}\n```", "> {}", "Field |\n--- |\n{}", "<details>\n\n{}\n\n</details>",
+])
+def test_lookalikes_cannot_borrow_a_literal_line_from_any_example(work, example):
+    pr, _ = work
     declaration = "Implementation: Chat-assisted"
-    closing = f'<a class="issue-link" href="{a.URL}/issues/20">#20</a>'
-    example = f"\n\n$$\nCloses #20\n{declaration}\n$$"
-    math = f"<p><math-renderer>$$\nCloses {closing}\n{declaration}\n$$</math-renderer></p>"
-    data["closing"]["bodyHTML"] = f"<p>Closes {closing}</p><p>{declaration}</p>{math}"
-    pr["body"] = f"Closes \\#20\n\n{declaration}{example}"
-    with pytest.raises(SystemExit, match="visible"):
-        a.preview(TASK, 21)
-    pr["body"] = "Closes #20\n\nImplementation: Chat&#45;assisted" + example
-    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    for lookalike in ("Closes \\#20", "Closes &#35;20", "<p>Closes #20</p>"):
+        pr["body"] = f"{lookalike}\n\n{declaration}\n\n" + example.format("Closes #20")
+        with pytest.raises(SystemExit, match="visible"):
+            a.preview(TASK, 21)
+    for lookalike in ("Implementation: Chat&#45;assisted", "Implementation&#58; Chat-assisted",
+                      f"<p>{declaration}</p>"):
+        pr["body"] = f"Closes #20\n\n{lookalike}\n\n" + example.format(declaration)
+        assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+        # A lookalike beside a genuine line is contradictory evidence.
+        pr["body"] = f"Closes #20\n\n{declaration}\n\n{lookalike}"
+        assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
 def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(work):

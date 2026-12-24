@@ -3,11 +3,10 @@
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 from html.parser import HTMLParser
-
-from markdown_it import MarkdownIt
 
 from checks import Problem
 from github_api import api, api_list
@@ -19,6 +18,9 @@ URL = f"https://github.com/{FACTORY_REPO}"
 OWNER = FACTORY_REPO.split("/")[0]
 TASK = re.compile(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})")
 PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
+CLOSING = (r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+"
+           r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b")
+DECLARATION = "Implementation:"
 
 
 def role(actor):
@@ -32,99 +34,87 @@ def role(actor):
     return "owner" if login.casefold() == OWNER.casefold() else "contributor"
 
 
-class HtmlContext(HTMLParser):
-    """Track raw HTML containers that can span multiple Markdown paragraphs."""
+class RenderedLines(HTMLParser):
+    """Read top-level GitHub paragraphs, marking any formatting except the assigned Issue link."""
 
-    def __init__(self):
-        super().__init__()
-        self.stack = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link",
-                       "meta", "param", "source", "track", "wbr"):
-            self.stack.append(tag)
-
-    def handle_endtag(self, tag):
-        if self.stack and self.stack[-1] == tag:
-            self.stack.pop()
-
-
-def paragraphs(body):
-    # Recognize hard breaks but keep escaped punctuation separate from plain text.
-    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "text_join"])
-    html = HtmlContext()
-    lines = []
-    tokens = parser.parse(body)
-    for i, token in enumerate(tokens):
-        if token.type == "html_block" and token.level == 0:
-            html.feed(token.content)
-        if token.type != "inline" or token.level != 1 or tokens[i - 1].type != "paragraph_open":
-            continue
-        # GitHub renders a $$-delimited paragraph as math, not literal evidence.
-        if token.content.startswith("$$") and token.content.endswith("$$"):
-            continue
-        # Only Markdown breaks can separate lines. HTML tags cannot create a directive.
-        line = []
-        for child in token.children:
-            if child.type in ("softbreak", "hardbreak"):
-                lines.append("".join(line))
-                line.clear()
-            elif child.type == "text" and child.level == 0 and not html.stack:
-                line.append(child.content)
-            else:
-                if child.type == "html_inline":
-                    html.feed(child.content)
-                line.append("\0")
-        lines.append("".join(line))
-    return lines
-
-
-class RenderedLines(HtmlContext):
-    """Read top-level GitHub paragraphs, allowing its automatic Issue markup only."""
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr"}
 
     def __init__(self, issue_url):
         super().__init__()
         self.issue_url = issue_url
+        self.stack = []
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if (self.stack == ["p"] and tag == "a" and attributes.get("href") == self.issue_url
+                and "issue-link" in (attributes.get("class") or "").split()):
+            self.stack.append("issue-link")
+            return
         if self.stack == ["p"]:
-            attributes = dict(attrs)
-            classes = attributes.get("class", "").split()
-            if ((tag == "span" and "issue-keyword" in classes) or
-                    (tag == "a" and "issue-link" in classes and attributes.get("href") == self.issue_url)):
-                self.stack.append("issue:" + tag)
-                return
             self.parts.append("\n" if tag == "br" else "\0")
-        super().handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.stack.append(tag)
 
     def handle_endtag(self, tag):
-        if self.stack == ["p", "issue:" + tag]:
+        if self.stack == ["p", "issue-link"] and tag == "a":
             self.stack.pop()
-            return
-        if tag == "p" and self.stack == ["p"]:
-            self.parts.append("\n")
-        super().handle_endtag(tag)
+        elif self.stack and self.stack[-1] == tag:
+            if self.stack == ["p"]:
+                self.parts.append("\n")
+            self.stack.pop()
 
     def handle_data(self, data):
-        if self.stack in (["p"], ["p", "issue:span"], ["p", "issue:a"]):
+        if self.stack in (["p"], ["p", "issue-link"]):
             self.parts.append(data)
 
 
-def plain_closings(lines):
-    # GitHub counts linked Issues, not directives: two lines can close the same Issue.
-    return [line for line in lines if "\0" not in line and re.match(
-        r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+"
-        r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b", line, re.I)]
+def plain_directives(body, issue_url):
+    """Return (closings, declarations) that GitHub shows as plain top-level lines.
+
+    Each candidate source line is tagged before GitHub renders it. The tag proves which source
+    line produced a visible line, so an example cannot vouch for an escaped or encoded lookalike.
+    Each result is (text, literal), where literal means the source line has exactly that text.
+    """
+    tag = "x" + secrets.token_hex(8)
+    source = []
+
+    def mark(match):
+        source.append(match[2].rstrip())
+        return f"{match[1]}{tag}n{len(source) - 1} {match[2]}"
+
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    tagged = re.sub(rf"^( {{0,3}})((?:{CLOSING}|{DECLARATION}).*)$", mark, text, flags=re.I | re.M)
+    # This endpoint only converts text. It stores nothing on GitHub.
+    result = subprocess.run(
+        ["gh", "api", "markdown", "--input", "-"], check=True, capture_output=True, encoding="utf-8",
+        input=json.dumps({"text": tagged, "mode": "gfm", "context": FACTORY_REPO}))
+    rendered = RenderedLines(issue_url)
+    rendered.feed(result.stdout)
+    rendered.close()
+    closings, declarations = [], []
+    for line in "".join(rendered.parts).split("\n"):
+        match = re.fullmatch(rf"(?:{tag}n([0-9]+) )?(.*)", line.strip())
+        if not match or "\0" in line:
+            continue
+        number, shown = match.groups()
+        # A trailing backslash is a Markdown line break, not text.
+        literal = number is not None and source[int(number)] in (shown, shown + "\\")
+        if re.match(CLOSING, shown, re.I):
+            closings.append((shown, literal))
+        elif re.match(DECLARATION, shown, re.I):
+            declarations.append((shown, literal))
+    return closings, declarations
 
 
-def verify_links(pr, issue, lines):
+def verify_links(pr, issue):
     pattern = r"Closes #([0-9]+)\.?"
     if PRODUCT.fullmatch(pr["head"]["ref"]):
         pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
     query = """query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-        headRefOid body bodyHTML closingIssuesReferences(first: 2) { totalCount nodes { url } }
+        headRefOid body closingIssuesReferences(first: 2) { totalCount nodes { url } }
       } }
     }"""
     owner, name = FACTORY_REPO.split("/")
@@ -139,15 +129,13 @@ def verify_links(pr, issue, lines):
     require(links["headRefOid"] == pr["head"]["sha"] and links["body"] == pr["body"] and
             refs["totalCount"] == 1 and [item["url"] for item in refs["nodes"]] == [url],
             "GitHub closing records do not match the Issue and head")
-    rendered = RenderedLines(url)
-    rendered.feed(links["bodyHTML"])
-    rendered.close()
-    visible = "".join(rendered.parts).splitlines()
-    closing = plain_closings(visible)
-    match = re.fullmatch(pattern, closing[0], re.I) if len(closing) == 1 else None
-    require(match and match[1] == str(issue) and plain_closings(lines) == closing,
-            "Expected one visible closing directive")
-    return visible
+    # GitHub counts linked Issues, not directives: two lines can close the same Issue.
+    closings, declarations = plain_directives(pr["body"] or "", url)
+    require(len(closings) == 1 and closings[0][1], "Expected one visible closing directive")
+    closing = closings[0][0]
+    match = re.fullmatch(pattern, closing, re.I)
+    require(match and match[1] == str(issue), "Expected one visible closing directive")
+    return closing, declarations
 
 
 def revision(sha):
@@ -166,7 +154,6 @@ def preview(branch, number=None):
         require(pr["number"] == number and pr["base"]["ref"] == "main" and head["ref"] == branch
                 and (head["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
         sha = revision(head["sha"])
-        lines = paragraphs(pr["body"] or "")
     if task:
         key, part = task.groups()
         pinned, issue = tracked(key, part)
@@ -181,15 +168,12 @@ def preview(branch, number=None):
     else:
         require(number is not None, "Missing generated PR")
         issue = int(branch.split("-")[-1])
-    visible = verify_links(pr, issue, lines)
+    closing, declarations = verify_links(pr, issue)
     if task:
-        reported = all(
-            [line for line in group if "\0" not in line and line.startswith("Implementation:")]
-            == ["Implementation: Chat-assisted"] for group in (lines, visible)
-        )
+        reported = declarations == [("Implementation: Chat-assisted", True)]
         writer = "Chat-assisted (reported)" if reported else "unknown"
     else:
-        _, original = request_record(branch, "\n".join(plain_closings(visible)), sha)
+        _, original = request_record(branch, closing, sha)
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"
         if sha != original:
