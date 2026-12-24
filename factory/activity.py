@@ -1,10 +1,10 @@
 """Read-only preview of verified factory task and proposal identities."""
 
-import argparse
 import json
 import os
 import re
 import subprocess
+import sys
 
 from markdown_it import MarkdownIt
 
@@ -39,11 +39,17 @@ def paragraphs(body):
             text = "".join(child.content if child.type == "text" and child.level == 0 else
                            "\n" if child.type in ("softbreak", "hardbreak") else "\0"
                            for child in token.children)
-            yield from text.split("\n")
+            # Markdown decoding must not turn an escaped example into a declaration.
+            for raw, rendered in zip(token.content.split("\n"), text.split("\n")):
+                if raw == rendered:
+                    yield raw
 
 
 def verify_links(pr, issue, lines):
-    closing = [match[1] for line in lines if (match := re.match(r"Closes #([0-9]+)(?=\.?(?:\s|$))", line, re.I))]
+    pattern = r"Closes #([0-9]+)\.?"
+    if PRODUCT.fullmatch(pr["head"]["ref"]):
+        pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
+    closing = [match[1] for line in lines if (match := re.fullmatch(pattern, line, re.I))]
     require(closing == closing_issues(pr["body"]) == [str(issue)], "Expected one visible closing directive")
     result = subprocess.run(
         ["gh", "pr", "view", str(pr["number"]), "--repo", FACTORY_REPO, "--json",
@@ -103,12 +109,11 @@ def preview(branch, number=None):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("branch")
-    parser.add_argument("pr", type=int, nargs="?")
-    args = parser.parse_args()
+    args = sys.argv[1:]
+    if len(args) not in (1, 2) or (len(args) == 2 and not re.fullmatch("[1-9][0-9]*", args[1])):
+        raise SystemExit("Usage: python factory/activity.py BRANCH [PR_NUMBER]")
     try:
-        _, report = preview(args.branch, args.pr)
+        _, report = preview(args[0], int(args[1]) if len(args) == 2 else None)
     except (Problem, SystemExit, subprocess.CalledProcessError, OSError, KeyError, TypeError, ValueError):
         raise SystemExit("Cannot verify factory activity. Check the branch, PR and identity records.") from None
     print(report)

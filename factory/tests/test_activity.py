@@ -92,6 +92,29 @@ def test_cli_rejects_inconsistent_evidence_without_partial_output(work, monkeypa
     assert "PrivateTrace" not in str(stopped.value)
 
 
+@pytest.mark.parametrize("args", [
+    [], ["unrelated"], [TASK, "0"], [TASK, "PrivateTrace"], [TASK, "21", "PrivateTrace"], ["agent/issue-20"],
+])
+def test_invalid_invocations_are_private(work, monkeypatch, capsys, args):
+    monkeypatch.setattr(sys, "argv", ["activity.py", *args])
+    with pytest.raises(SystemExit) as stopped:
+        a.main()
+    output = capsys.readouterr()
+    assert stopped.value.code and not output.out and "PrivateTrace" not in output.err + str(stopped.value)
+
+
+def test_cli_requires_plain_closing_line_even_when_github_agrees(work, monkeypatch, capsys):
+    pr, _ = work
+    monkeypatch.setattr(sys, "argv", ["activity.py", TASK, "21"])
+    a.main()
+    assert "/issues/20" in capsys.readouterr().out
+    for body in ("Closes #20 trailing words", "Closes #20 and #22", "Closes #22", "> Closes #20"):
+        pr["body"] = body
+        with pytest.raises(SystemExit):
+            a.main()
+        assert not capsys.readouterr().out
+
+
 def test_role_labels_are_independent_and_do_not_copy_submitted_content(work):
     pr, _ = work
     body = a.preview(TASK, 21)[1]
@@ -111,7 +134,8 @@ def test_examples_and_approval_do_not_declare_authorship(work):
     pr, _ = work
     line = "Implementation: Chat-assisted"
     for example in ("Approval bot: approved", f"```\n{line}\n```", f"> {line}", f"[{line}](https://example.org)",
-                    f"# {line}", f"{line}\n{line}"):
+                    f"# {line}", f"{line}\n{line}", "Implementation: Chat&#45;assisted",
+                    r"Implementation: Chat\-assisted"):
         pr["body"] = f"Closes #20\n\n{example}"
         assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
@@ -120,7 +144,7 @@ def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"
     pr["head"].update(ref=branch)
-    pr.update(user=BOT, body="Closes #20. Built by the factory from that issue.", merged=True,
+    pr.update(user=BOT, body="Closes #20. Built by the factory from that issue, which says what is needed and why.", merged=True,
               merged_by=OWNER, merge_commit_sha=MERGE)
     issue = dict(id=25, number=20, state="closed", title="Private", body="HiddenGoal", user=dict(id=7))
     data["issues/20"] = issue
