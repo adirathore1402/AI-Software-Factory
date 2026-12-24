@@ -183,6 +183,16 @@ def test_html_quote_across_paragraphs_cannot_claim_authorship_or_duplicate_closu
         a.preview(TASK, 21)
 
 
+def test_html_cannot_manufacture_a_plain_paragraph_or_line_break(work):
+    pr, _ = work
+    for body in ("<p>Closes #20</p>", "Closes #20<br>Implementation: Chat-assisted"):
+        pr["body"] = body
+        with pytest.raises(SystemExit, match="visible"):
+            a.preview(TASK, 21)
+    pr["body"] = "Closes #20\n\n<p>Implementation: Chat-assisted</p>"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"

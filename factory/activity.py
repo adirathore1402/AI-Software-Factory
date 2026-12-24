@@ -32,17 +32,14 @@ def role(actor):
     return "owner" if login.casefold() == OWNER.casefold() else "contributor"
 
 
-class PlainLines(HTMLParser):
-    """Keep only text directly inside top-level paragraphs, across Markdown and raw HTML."""
+class HtmlContext(HTMLParser):
+    """Track raw HTML containers that can span multiple Markdown paragraphs."""
 
     def __init__(self):
         super().__init__()
         self.stack = []
-        self.parts = []
 
     def handle_starttag(self, tag, attrs):
-        if self.stack == ["p"]:
-            self.parts.append("\n" if tag == "br" else "\0")
         if tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link",
                        "meta", "param", "source", "track", "wbr"):
             self.stack.append(tag)
@@ -50,22 +47,32 @@ class PlainLines(HTMLParser):
     def handle_endtag(self, tag):
         if self.stack and self.stack[-1] == tag:
             self.stack.pop()
-            self.parts.append("\0" if self.stack == ["p"] else "\n")
-
-    def handle_data(self, data):
-        if self.stack == ["p"]:
-            self.parts.append(data)
-
-    def handle_comment(self, data):
-        self.handle_data("\0")
 
 
 def paragraphs(body):
     parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
-    plain = PlainLines()
-    plain.feed(parser.render(body))
-    plain.close()
-    return "".join(plain.parts).split("\n")
+    html = HtmlContext()
+    lines = []
+    tokens = parser.parse(body)
+    for i, token in enumerate(tokens):
+        if token.type == "html_block" and token.level == 0:
+            html.feed(token.content)
+        if token.type != "inline" or token.level != 1 or tokens[i - 1].type != "paragraph_open":
+            continue
+        # Only Markdown breaks can separate lines. HTML tags cannot create a directive.
+        line = []
+        for child in token.children:
+            if child.type in ("softbreak", "hardbreak"):
+                lines.append("".join(line))
+                line.clear()
+            elif child.type == "text" and child.level == 0 and not html.stack:
+                line.append(child.content)
+            else:
+                if child.type == "html_inline":
+                    html.feed(child.content)
+                line.append("\0")
+        lines.append("".join(line))
+    return lines
 
 
 def verify_links(pr, issue, lines):
