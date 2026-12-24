@@ -18,7 +18,7 @@ from azure.identity import AzureCliCredential
 from dotenv import load_dotenv
 
 from orchestrator import hide_azure_details
-from task_review import READ, SUBMIT
+from task_review import AREAS, READ, REASONS, SUBMIT
 
 FACTORY = Path(__file__).resolve().parent
 REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
@@ -86,7 +86,14 @@ def read_agent(path):
             (READ, "Read this tracked task's verified assignment.", {}),
             (SUBMIT, "Return the tracked decision only after reading the assignment.", {
                 "decision": {"type": "string", "enum": ["APPROVE", "CHANGES"]},
-                "failed": {"type": "array", "items": {"type": "string"}},
+                "failed": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False, "required": ["id", "area", "reason"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "area": {"type": "string", "enum": list(AREAS)},
+                        "reason": {"type": "string", "enum": list(REASONS)},
+                    },
+                }},
             }),
         ]:
             definition.tools.append(FunctionTool(name=name, description=description, strict=True, parameters={
