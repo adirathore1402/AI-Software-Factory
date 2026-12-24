@@ -118,6 +118,21 @@ def last_review(comments):
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 
+def with_prior_findings(assignment, previous):
+    """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    match = re.fullmatch(
+        re.escape(f"### {CHANGES_HEADING}\n\n") +
+        r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
+        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
+    if not match:
+        return assignment
+    failed = match[1].split(", ")
+    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
+    if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
+        return assignment
+    return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
+
+
 def main():
     from azure.core.exceptions import AzureError
     from openai import OpenAIError
@@ -153,11 +168,14 @@ def main():
                 "Request changes if the implementation contradicts these requirements. "
                 "Do not quote the Issue text:\n" + request
             )
+        previous = last_review(pr["comments"])
+        if requirement:
+            requirement = with_prior_findings(requirement, previous)
         with connect(verbatim=bool(issue), assignment=requirement) as ask:
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(
-                ask, pr["title"], pr["body"], diff, commits, last_review(pr["comments"]),
+                ask, pr["title"], pr["body"], diff, commits, previous,
                 product=bool(issue), assignment=requirement,
             )
             if spec is not None and approved:

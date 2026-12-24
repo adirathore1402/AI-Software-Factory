@@ -135,7 +135,7 @@ def run_main(monkeypatch, tmp_path):
 
     def output_of(*command):
         pr = {"title": "Add add", "body": run.body, "comments": run.comments, "headRefName": run.branch}
-        return json.dumps(pr) if command[0] == "gh" else DIFF
+        return json.dumps(pr) if command[0] == "gh" else run.diff
 
     def run(ask):
         @contextmanager
@@ -149,6 +149,7 @@ def run_main(monkeypatch, tmp_path):
         return comment.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")
 
     run.comments = []
+    run.diff = DIFF
     run.branch = "task/SPEC-001-r1/T02"
     run.body = ""
     run.pages = [[]]
@@ -349,8 +350,9 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     assert "Expected Closes #67" in comment and state == "state=failure\n"
 
 
-@pytest.mark.parametrize("display,expected", [("zero", "success"), ("blank", "failure")])
-def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected):
+@pytest.mark.parametrize("display,expected", [("0", "success"), ("''", "failure")])
+@pytest.mark.parametrize("follow_up", [True, False])
+def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected, follow_up):
     import spec_issues
 
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
@@ -362,8 +364,10 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
     monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
     monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
-    run_main.body = f"Closes #67\n- AC-07: Empty report displayed {display}."
-    run_main.comments = [{"viewerDidAuthor": True, "body": "### " + review_pr.CHANGES_HEADING + "\nGoalMarker"}]
+    run_main.diff = f"+def report(items):\n+    return sum(items) if items else {display}\n"
+    run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
+    prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
+    run_main.comments = [{"viewerDidAuthor": True, "body": prior}]
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
@@ -375,15 +379,18 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
-        assert "Show blank instead" not in prompt
+        assert "Show blank instead" not in prompt and "Earlier findings" not in prompt
         if len(input) == 1:
             name, args = "get_task_context", {}
         else:
-            assert input[-1]["output"] == (
-                "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero")
+            expected_text = "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero"
+            if follow_up:
+                expected_text += "\nEarlier findings to recheck: AC-07"
+            assert input[-1]["output"] == expected_text
+            assert "LegacyMarker" not in str(input)
             assert input[-1]["call_id"] == "get_task_context"
             name = "submit_task_review"
-            ok = "displayed zero" in prompt and "show zero" in input[-1]["output"]
+            ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
             args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else ["AC-07"]}
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
@@ -392,7 +399,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     create.side_effect = respond
     comment, state = run_main(None)
     assert create.call_count == 2 and state == f"state={expected}\n"
-    assert ("CHANGES (AC-07)" in comment) == (display == "blank")
+    assert ("CHANGES (AC-07)" in comment) == (display == "''")
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "submit_task_review:" in logs
     assert "Marker" not in logs + comment
