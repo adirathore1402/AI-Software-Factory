@@ -153,6 +153,21 @@ def test_manual_approval_uses_the_reviewed_status_not_the_dispatch_checkout(work
     assert "/runs/12" not in report and "Investigate" in report
 
 
+def test_pending_review_left_by_a_finished_run_is_not_live(work):
+    branch, _, data = work
+    status = dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="pending",
+                  target_url=a.URL + "/actions/runs/12")
+    data["commits/A/statuses"] = [status]
+    run = dict(head_sha="A", path=".github/workflows/approve.yml", status="in_progress")
+    data["actions/runs/12"] = run
+    assert "Wait for checks" in a.preview(branch, 21)[1]
+    run.update(status="completed", conclusion="cancelled")
+    report = a.preview(branch, 21)[1]
+    assert "/runs/12): interrupted" in report and "Investigate" in report
+    data["commits/A/statuses"].append(dict(status, state="failure"))
+    assert "Make corrections" in a.preview(branch, 21)[1]
+
+
 def test_unavailable_check_lists_do_not_hide_merge_or_release(work, monkeypatch):
     branch, pr, data = work
     pr.update(merged=True, merged_by=pr["user"], merge_commit_sha="M")

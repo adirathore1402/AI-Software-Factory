@@ -98,10 +98,12 @@ def checks(sha):
     verified = approval_matches(run, sha) if run else None
     if not verified:
         link = fallback
+    elif review == "pending" and run.get("status") == "completed":
+        review = "interrupted"
     conflict = conflict or verified is False or (statuses and statuses[0] not in trusted)
     if build == "failed" or review == "changes requested":
         action = "Make corrections on a new commit."
-    elif conflict or build not in ("passed", "pending") or review == "error":
+    elif conflict or build not in ("passed", "pending") or review in ("error", "interrupted"):
         action = "Investigate interrupted or conflicting checks."
     elif "pending" in (build, review):
         action = "Wait for checks."
