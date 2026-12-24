@@ -36,6 +36,7 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
                app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1", output="PrivateTrace")
     data["commits/A/check-runs"].append(job)
     data["actions/runs/12"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    data["actions/runs/14"] = dict(head_sha="A", path=".github/workflows/approve.yml")
     assert "Make corrections" in a.preview(branch, 21)[1]
     job.update(conclusion="cancelled")
     assert "Investigate" in a.preview(branch, 21)[1]
@@ -47,6 +48,8 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     assert all(s in body for s in ("#20", "#21", "owner", "Chat-assisted (reported)", "/runs/12", "/runs/14",
                                     "approved", "passed", "Await remaining"))
     assert "HiddenGoal" not in body and "PrivateTrace" not in body
+    data["actions/runs/14"]["head_sha"] = "old"
+    assert "/runs/14" not in a.preview(branch, 21)[1]
     pr["body"] = "Closes #20"
     assert "Implementation: unknown" in a.preview(branch, 21)[1]
     jobs = data["commits/A/check-runs"]
@@ -66,6 +69,9 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     assert body.count("pending") == 2 and "Wait for checks" in body and "/runs/" not in body
     pr["body"] = "Closes #22"
     with pytest.raises(SystemExit):
+        a.preview(branch, 21)
+    pr["body"] = "```\nCloses #20\n```"
+    with pytest.raises(SystemExit, match="leading"):
         a.preview(branch, 21)
     with pytest.raises(SystemExit):
         a.preview("unrelated", 21)
@@ -116,6 +122,12 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     pr.update(user=dict(type="User", login="SampleAuthor"), merged_by=None)
     body = a.preview(branch, 21)[1]
     assert "Opened by: contributor" in body and "by: unknown" in body and "SampleAuthor" not in body
+    assert "requirements unknown" in body
+    pr["merged_by"] = owner
+    data["contents/factory.toml?ref=M"]["content"] = base64.b64encode(b"broken =")
+    data["actions/runs"].append(run)
+    body = a.preview(branch, 21)[1]
+    assert "requirements unknown" in body and "/runs/44): failed" in body
 
 
 def test_verified_closed_product_is_reportable_but_never_authorized(work, monkeypatch):
