@@ -157,6 +157,14 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
         assert "factory Developer (original proposal); later edits unknown" in text
         assert "Opened by: automation" in text and "by: owner" in text
     origin = "tags/factory-origin/20/123-1"
+    issue.update(title="Edited legacy request")
+    read = a.api
+    with monkeypatch.context() as legacy:
+        legacy.setattr(a, "api", lambda path, *args: records[path] if path.startswith("git/ref/") else read(path, *args))
+        with pytest.raises(SystemExit, match="No verified product PR"):
+            a.refresh(pr["head"]["ref"], 21)
+        assert all("Manual review required" in data[f"issues/{n}/comments"][0]["body"] for n in (20, 21))
+        assert all("factory Developer" not in data[f"issues/{n}/comments"][0]["body"] for n in (20, 21))
     records[f"git/matching-refs/{origin}"] = [dict(ref="refs/" + origin, object=dict(type="commit", sha=original))]
     issue.update(title="Edited after merge", state="open")
     with pytest.raises(product.Problem, match="requirements changed"):
@@ -225,9 +233,8 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     for target in a.branches(None, {"workflow_run": run}):
         a.refresh(*target)
-    assert [path for path, _ in data["writes"]] == [
-        "issues/20/comments", "issues/21/comments", "issues/comments/20", "issues/comments/21",
-        "issues/comments/20", "issues/comments/21", "issues/comments/20", "issues/comments/21"]
+    assert [path for path, _ in data["writes"]] == ["issues/20/comments", "issues/21/comments"]
+    assert all("Release failed" in body and "[Merged]" in body for _, body in data["writes"])
     for n in (20, 21):
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "Completed before merge: [Build passed]" in text and "Approval bot approved" in text
@@ -245,6 +252,11 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
     for n in (20, 21):
         text = data[f"issues/{n}/comments"][0]["body"]
         assert "post-merge rerun" in text and "Completed before merge:" in text and "**Next:** Complete." in text
+    jobs[-1]["conclusion"] = "failure"
+    a.refresh(branch, 21)
+    for n in (20, 21):
+        text = data[f"issues/{n}/comments"][0]["body"]
+        assert "follow-up corrections" in text and "/runs/3): passed" in text
     jobs.pop()
     data["commits/A/statuses"].insert(0, dict(data["commits/A/statuses"][0], state="failure"))
     a.refresh(branch, 21)
@@ -270,11 +282,10 @@ def test_delayed_automatic_refresh_preserves_order_on_both_pages(work, finished,
         a.refresh(*target)
     for n in (20, 21):
         writes = [text for path, text in data["writes"] if str(n) in path]
-        assert len(writes) == 3 and "Build pending; review pending" in writes[0]
-        assert first in writes[1] and "Await merge" in writes[2]
+        assert len(writes) == 1 and first in writes[0] and "Await merge" in writes[0]
         assert first + " → Build passed; review approved" in data[f"issues/{n}/comments"][0]["body"]
     a.refresh(branch, 21)
-    assert len(data["writes"]) == 6
+    assert len(data["writes"]) == 2
 
 
 @pytest.mark.parametrize("result", ["cancelled", "skipped"])

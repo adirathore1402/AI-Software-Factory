@@ -163,22 +163,11 @@ def clean_up_branch(pr):
     print("Deleted the merged source branch")
 
 
-def publish_ready(branch, number):
-    try:
-        subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "activity.py")],
-                       env={**os.environ, "ACTIVITY_BRANCH": branch, "TARGET_PR": str(number),
-                            "ACTIVITY_UPDATE_ONLY": "true"},
-                       check=True, timeout=45)
-    except (subprocess.SubprocessError, OSError):
-        print("::warning::Activity refresh failed; the merge gate will recheck independently")
-
-
 def main():
     number = int(os.environ["PR_NUMBER"])
     only_check = "--check" in sys.argv
     on_github = "GITHUB_ACTIONS" in os.environ
     deadline = time.monotonic() + WAIT_MINUTES * 60
-    published = None
     while True:
         pr = api(f"pulls/{number}")
         sha = pr["head"]["sha"]
@@ -195,15 +184,6 @@ def main():
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
         action, reason = decide(pr, reviews, threads, statuses, checks)
-        if (action == "merge" and not only_check and on_github and os.environ["GH_REPO"] == FACTORY_REPO
-                and pr["head"]["ref"].startswith(("task/", "agent/issue-"))):
-            evidence = (sha, max(c["id"] for c in checks if c["name"] == "test"
-                                 and c["app"]["slug"] == "github-actions"),
-                        next(s.get("id") for s in statuses if s["context"] == "Approval bot"))
-            if evidence != published:
-                published = evidence
-                publish_ready(pr["head"]["ref"], number)
-                continue
         if action == "merge" and on_github and any(path.startswith(".github/workflows/") for path in paths):
             message = (
                 f"PR #{number} not merged: the checks passed, but workflow changes require a local merge. "

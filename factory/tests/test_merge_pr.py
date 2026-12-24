@@ -146,26 +146,12 @@ def test_late_results_do_not_get_a_second_wait_window(github, monkeypatch):
 
 
 @pytest.mark.parametrize("policy_error", [True, False])
-def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, monkeypatch, policy_error):
+def test_ready_gate_merges_once_and_dispatches_even_if_policy_write_fails(github, monkeypatch, policy_error):
     monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(merge_pr, "task_context", lambda *_: "verified")
     github.head["ref"] = "task/SPEC-032-r1/T01"
-    github.statuses = [[status()] for _ in range(4)]
-    versions = iter([check(), check("in_progress", None, 2), check(number=2), check(number=2)])
-    reads, reports = merge_pr.api_list, []
-
-    def results(path, *args):
-        if "/check-runs" in path:
-            return [next(versions)]
-        return reads(path, *args)
-
-    def refresh(branch, number):
-        assert not github.merges
-        reports.append(len(github.statuses))
-
-    monkeypatch.setattr(merge_pr, "api_list", results)
-    monkeypatch.setattr(merge_pr, "publish_ready", refresh)
+    github.statuses = [[status()]]
     monkeypatch.setattr(merge_pr.subprocess, "check_output", lambda *args, **kwargs: "main")
     github.files = [{"filename": "product/src/example.py"}]
     original_api = merge_pr.api
@@ -184,7 +170,7 @@ def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, mon
 
     monkeypatch.setattr(merge_pr, "api", record)
     merge_pr.main()
-    assert reports == [3, 1] and len(github.merges) == 1
+    assert not github.statuses and len(github.merges) == 1
     assert records == [("-f", "ref=refs/tags/factory-policy/merged", "-f", "sha=main")]
     assert github.started == ["release.yml"]
 
