@@ -18,6 +18,7 @@ def work(monkeypatch):
               base=dict(ref="main"), user=owner, body="Closes #20\nImplementation: Chat-assisted\nHiddenGoal",
               state="open", merged=False)
     records = {"pulls/21": pr, "pulls": [], "issues/20": {"state": "open"},
+               "issues/21/comments": [dict(body="Approval bot: approved PrivateTrace")],
                "commits/A/check-runs": [], "commits/A/statuses": [],
                "actions/runs": [], "git/matching-refs/tags/factory-policy/M": []}
     prefix = f"tags/factory-task/{branch.removeprefix('task/')}/"
@@ -29,7 +30,11 @@ def work(monkeypatch):
         b"# SPEC-036-r1\n\n## Product ask\n\nHiddenGoal\n\n## Acceptance criteria\n\n- Show the report.").decode())
     monkeypatch.setattr(spec_issues, "api", records.__getitem__)
     monkeypatch.setattr(a, "api", records.__getitem__)
-    monkeypatch.setattr(a, "api_list", lambda path, *args: records[path.partition("?")[0]])
+    def read_list(path, key=None):
+        assert key in (None, "check_runs", "workflow_runs")
+        return records[path.partition("?")[0]]
+
+    monkeypatch.setattr(a, "api_list", read_list)
     return branch, pr, records
 
 
@@ -78,6 +83,7 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     body = a.preview(branch, 21)[1]
     assert "contributor" in body and "SampleAuthor" not in body and "Implementation: unknown" in body
     assert body.count("pending") == 2 and "Wait for checks" in body and "/runs/" not in body
+    assert "approved" not in body.lower() and "PrivateTrace" not in body
     pr["body"] = "Closes #22"
     with pytest.raises(SystemExit):
         a.preview(branch, 21)
@@ -94,6 +100,12 @@ def test_only_visible_directives_count_regardless_of_position(work):
     pr["body"] = "Summary\n\nCloses #20\n\n```\nImplementation: Chat-assisted\n```\n> Implementation: Chat-assisted"
     report = a.preview(branch, 21)[1]
     assert "approved" in report and "Implementation: unknown" in report
+    pr["body"] = "Closes #20\n\n# Implementation: Chat-assisted"
+    assert "Implementation: unknown" in a.preview(branch, 21)[1]
+    for extra in ("Fixes #22", "Resolves: other/repo#22"):
+        pr["body"] = f"Closes #20\n{extra}"
+        with pytest.raises(SystemExit, match="Conflicting"):
+            a.preview(branch, 21)
     pr["body"] = "> Closes #20"
     with pytest.raises(SystemExit, match="visible"):
         a.preview(branch, 21)
@@ -320,5 +332,12 @@ def test_check_origin_and_precedence(work):
     data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")]
     assert "Make corrections" in a.preview(branch, 21)[1]
     job.update(conclusion="success")
+    data["commits/A/check-runs"].append(dict(job, id=2, details_url=a.URL + "/actions/runs/15/job/2"))
+    data["actions/runs/15"] = dict(head_sha="A", path=".github/workflows/other.yml")
+    report = a.preview(branch, 21)[1]
+    assert "Await remaining" in report and "/runs/12/" in report and "/runs/15/" not in report
+    data["actions/runs/15"] = dict(head_sha="older", path=".github/workflows/build.yml")
+    assert "Investigate" in a.preview(branch, 21)[1]
+    data["commits/A/check-runs"].pop()
     data["commits/A/statuses"][0]["state"] = "error"
     assert "Investigate" in a.preview(branch, 21)[1]

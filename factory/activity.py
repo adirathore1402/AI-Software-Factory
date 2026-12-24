@@ -37,16 +37,19 @@ def outcome(run):
             "timed_out": "timed out"}.get(run["conclusion"], "inconclusive")
 
 
-def workflow_matches(run_id, sha, workflow):
+def workflow_run(run_id):
     try:
-        run = api(f"actions/runs/{run_id}")
+        return api(f"actions/runs/{run_id}")
     except subprocess.CalledProcessError:
         return None
-    if run["path"] != f".github/workflows/{workflow}":
+
+
+def approval_matches(run, sha):
+    if run["path"] != ".github/workflows/approve.yml":
         return False
     # factory.yml dispatches approval on main. Its trusted status, not the
     # workflow checkout, identifies the reviewed commit.
-    if workflow == "approve.yml" and run.get("event") == "workflow_dispatch":
+    if run.get("event") == "workflow_dispatch":
         return run.get("head_branch") == "main"
     return run["head_sha"] == sha
 
@@ -55,11 +58,13 @@ def build_job(sha, jobs):
     conflict = False
     for job in jobs:
         link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
-        verified = workflow_matches(link[1], sha, "build.yml") if link else None
-        if verified:
-            return job, conflict
-        if verified is None:
+        run = workflow_run(link[1]) if link else None
+        if run is None:
             return None, conflict
+        if run["path"] != ".github/workflows/build.yml":
+            continue
+        if run["head_sha"] == sha:
+            return job, conflict or outcome(jobs[0]) != outcome(job)
         conflict = True
     return None, conflict
 
@@ -89,7 +94,8 @@ def checks(sha):
     fallback = f"{URL}/commit/{sha}/checks"
     link = (bot or {}).get("target_url") or ""
     match = re.fullmatch(re.escape(URL) + r"/actions/runs/([0-9]+)", link)
-    verified = workflow_matches(match[1], sha, "approve.yml") if match else None
+    run = workflow_run(match[1]) if match else None
+    verified = approval_matches(run, sha) if run else None
     if not verified:
         link = fallback
     conflict = conflict or verified is False or (statuses and statuses[0] not in trusted)
@@ -193,8 +199,9 @@ def releases(pr):
 def visible_text(body):
     """Only top-level paragraph text can declare a link or reported authorship."""
     lines = []
-    for token in MarkdownIt().parse(body):
-        if token.type == "inline" and token.level == 1:
+    tokens = MarkdownIt().parse(body)
+    for index, token in enumerate(tokens):
+        if token.type == "inline" and token.level == 1 and tokens[index - 1].type == "paragraph_open":
             lines.append("".join(child.content if child.type == "text" and child.level == 0 else
                                  "\n" if child.type in ("softbreak", "hardbreak") else "\0"
                                  for child in token.children))
@@ -238,6 +245,10 @@ def preview(branch, number=0):
     if pr:
         require(re.findall(r"^Closes #([0-9]+)(?=\.?(?:\s|$))", visible, re.M | re.I) == [str(issue)],
                 "Missing visible closing directive")
+        references = re.findall(
+            r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+)?#[0-9]+\b",
+            re.sub(r"<!--.*?-->", "", body, flags=re.S), re.I)
+        require(len(references) == 1, "Conflicting closing directives")
     lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]
     if not pr:
         return issue, "\n".join([*lines, "**Next:** Waiting for a PR."])
