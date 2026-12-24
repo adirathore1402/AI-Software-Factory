@@ -10,7 +10,7 @@ from markdown_it import MarkdownIt
 
 from checks import Problem
 from github_api import api, api_list
-from product_request import closing_issues, request_record
+from product_request import request_record
 from spec_issues import load_spec, require, tracked
 from specs import FACTORY_REPO
 
@@ -33,15 +33,18 @@ def role(actor):
 
 def paragraphs(body):
     """Keep plain lines, not quoted examples, links, headings or code."""
-    # Preserve literal escapes and entities; only unformatted text qualifies.
-    parser = MarkdownIt().enable(["table", "strikethrough"]).disable(["entity", "escape"])
+    parser = MarkdownIt().enable(["table", "strikethrough"])
     tokens = parser.parse(body)
     for i, token in enumerate(tokens):
         if token.type == "inline" and token.level == 1 and tokens[i - 1].type == "paragraph_open":
+            # Inline HTML can wrap multiple lines without changing Markdown nesting.
+            if any(child.type == "html_inline" for child in token.children):
+                continue
             text = "".join(child.content if child.type == "text" and child.level == 0 else
                            "\n" if child.type in ("softbreak", "hardbreak") else "\0"
                            for child in token.children)
-            yield from text.split("\n")
+            literal = set(token.content.split("\n"))
+            yield from (line for line in text.split("\n") if line in literal)
 
 
 def verify_links(pr, issue, lines):
@@ -49,7 +52,7 @@ def verify_links(pr, issue, lines):
     if PRODUCT.fullmatch(pr["head"]["ref"]):
         pattern += r"(?: Built by the factory from that issue, which says what is needed and why\.)?"
     closing = [match[1] for line in lines if (match := re.fullmatch(pattern, line, re.I))]
-    require(closing == closing_issues(pr["body"]) == [str(issue)], "Expected one visible closing directive")
+    require(closing == [str(issue)], "Expected one visible closing directive")
     result = subprocess.run(
         ["gh", "pr", "view", str(pr["number"]), "--repo", FACTORY_REPO, "--json",
          "headRefOid,closingIssuesReferences"], check=True, capture_output=True, encoding="utf-8")
@@ -91,7 +94,7 @@ def preview(branch, number=None):
         writer = "Chat-assisted (reported)" if declarations == ["Implementation: Chat-assisted"] else "unknown"
     else:
         require(number is not None, "Missing generated PR")
-        request, original = request_record(branch, pr["body"] or "", sha)
+        request, original = request_record(branch, "\n".join(lines), sha)
         issue = request["number"]
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"

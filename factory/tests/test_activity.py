@@ -152,6 +152,17 @@ def test_table_cells_are_not_directives_and_multiline_code_does_not_shift_plain_
     assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
 
 
+def test_inline_html_and_quoted_examples_are_not_plain_declarations(work):
+    pr, _ = work
+    pr["body"] = "Example <code>\nCloses #20\n</code>"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(TASK, 21)
+    pr["body"] = "Closes #20\n\nExample <code>\nImplementation: Chat-assisted\n</code>"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    pr["body"] = "Closes #20\n\n> Closes #22\n\n```\nCloses #23\n```"
+    assert "/issues/20" in a.preview(TASK, 21)[1]
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"
