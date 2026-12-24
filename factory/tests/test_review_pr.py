@@ -368,6 +368,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     (33, "conflict", True, "failure", 2),
     (33, "summary-conflict", True, "failure", 2),
     (33, "later-conflict", True, "failure", 2),
+    (33, "formatted-conflict", True, "failure", 2),
     (33, "extra", True, "failure", 2),
     (33, "indented", True, "failure", 2),
     (33, "trailing", True, "failure", 2),
@@ -435,6 +436,8 @@ def test_tracked_requirements_only_reach_the_tool_for_the_right_issue(
                 summary = "DECISION: CHANGES"
             if report == "later-conflict":
                 summary += " DECISION: CHANGES"
+            if report == "formatted-conflict":
+                summary += " DECISION: **CHANGES**"
             if report == "malformed" and create.call_count == 2:
                 verdict = "CHANGES - the report is blank"
             result = f"DECISION: {verdict}\nSUMMARY: {summary}\nPROBLEMS: none"

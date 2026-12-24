@@ -202,7 +202,8 @@ def has_declaration(chunks):
     stream = re.sub(r'''\\[\\`"'\u2018\u2019\u201c\u201d]''', "~~", stream)
     stream = re.sub(r"(?<=\w)['\u2019](?=\w)", "~", stream)
     examples = re.compile(
-        rf'`[^`{breaks}]+`|"[^"{breaks}]+"|(?<!\w)\'[^\'{breaks}]+\'(?!\w)'
+        rf'(?<!`)(`+)(?!`)[^{breaks}]*?(?<!`)\1(?!`)'
+        rf'|"[^"{breaks}]+"|(?<!\w)\'[^\'{breaks}]+\'(?!\w)'
         rf'|\u201c[^\u201d{breaks}]+\u201d|\u2018[^\u2019{breaks}]+\u2019'
     )
     stream = examples.sub(lambda match: " " * len(match[0]), stream)
@@ -211,12 +212,14 @@ def has_declaration(chunks):
     for chunk in chunks:
         end += len(chunk)
         boundaries.add(end)
+    # Markdown emphasis may wrap the label, value or both. Keep offsets intact.
+    stream = re.sub(r"[*_~]", " ", stream)
     declaration = re.compile(r"DECISION\s*:\s*(?:APPROVE|CHANGES|REJECT)", re.I)
     for match in declaration.finditer(stream):
         start, end = match.span()
-        if start not in boundaries and (stream[start - 1].isalnum() or stream[start - 1] == "_"):
+        if start not in boundaries and stream[start - 1].isalnum():
             continue
-        if end in boundaries or not (stream[end].isalnum() or stream[end] == "_"):
+        if end in boundaries or not stream[end].isalnum():
             return True
     return False
 
