@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -53,3 +54,28 @@ def test_general_changes_block_approval_and_keep_reasoning_in_continuation():
     ask = Mock(side_effect=[read, turn(SUBMIT, '{"decision":"CHANGES","failed":[]}')])
     assert decide(ask, "Review", ASSIGNMENT) == (False, "Tracked task: CHANGES")
     assert ask.call_args.args[1][1] is read.output[0]
+
+
+WRONG = {"id": "AC-01", "reason": "INCORRECT", "area": "output"}
+
+
+def test_separate_hints_for_behavior_and_test_coverage(capsys):
+    args = {"decision": "CHANGES", "failed": [WRONG, {"id": "AC-02", "area": "checks", "reason": "TESTS"}]}
+    ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(args))])
+    approved, report = decide(ask, "Review", ASSIGNMENT + "\nAC-02: OtherMarker")
+    assert not approved and ask.call_count == 2
+    assert "CHANGES (AC-01, AC-02)" in report and "AC-01 (output): Correct the behavior" in report
+    assert "AC-02 (checks): Add a test" in report and "Marker" not in report + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("decision,failed", [
+    ("APPROVE", [WRONG]), ("CHANGES", [WRONG, dict(WRONG, reason="MISSING")]),
+    ("CHANGES", [dict(WRONG, id="AC-02")]), ("CHANGES", [dict(WRONG, reason="PrivateTrace")]),
+    ("CHANGES", [dict(WRONG, area="PrivateTrace")]), ("CHANGES", [dict(WRONG, extra="PrivateTrace")]),
+    ("CHANGES", [{"id": "AC-01", "area": "output"}]),
+])
+def test_invalid_structured_findings_block_without_echo_or_retry(decision, failed, capsys):
+    ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(dict(decision=decision, failed=failed)))])
+    with pytest.raises(Problem) as stopped:
+        decide(ask, "Review", ASSIGNMENT)
+    assert ask.call_count == 2 and "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())

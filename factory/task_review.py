@@ -7,6 +7,31 @@ from checks import Problem
 
 READ = "get_task_context"
 SUBMIT = "submit_task_review"
+REASONS = {
+    "INCORRECT": "Correct the behavior and verify the failing case.",
+    "MISSING": "Implement the missing behavior.",
+    "TESTS": "Add a test that distinguishes the expected behavior from a regression.",
+    "EVIDENCE": "Report the check and its observed result in the PR.",
+    "UNSAFE": "Remove the unsafe change and verify the boundary.",
+}
+AREAS = ("identity", "checks", "release", "reporting", "input", "output", "permissions",
+         "tests", "documentation", "other")
+
+
+def hint(rule, area, reason):
+    return f"- {rule} ({area}): {REASONS[reason]}"
+
+
+def findings(items, assigned):
+    hints = {}
+    for item in items:
+        if not isinstance(item, dict) or item.keys() != {"id", "area", "reason"}:
+            raise ValueError("Malformed finding")
+        rule, area, reason = item["id"], item["area"], item["reason"]
+        if rule not in assigned or rule in hints or area not in AREAS or reason not in REASONS:
+            raise ValueError("Invalid finding")
+        hints[rule] = hint(rule, area, reason)
+    return hints
 
 
 def unique_fields(pairs):
@@ -49,9 +74,9 @@ def decide(request, message, assignment):
         decision, failed = result["decision"], result["failed"]
         assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
         if (not assigned or decision not in ("APPROVE", "CHANGES") or not isinstance(failed, list)
-                or any(not isinstance(rule, str) or rule not in assigned for rule in failed)
-                or len(failed) != len(set(failed)) or (decision == "APPROVE" and failed)):
+                or (decision == "APPROVE" and failed)):
             raise ValueError("Invalid decision")
+        hints = findings(failed, assigned)
         step = None
     except (ValueError, RecursionError, AttributeError, TypeError):
         raise Problem(f"Invalid tracked task operation: {step}") from None
@@ -59,4 +84,7 @@ def decide(request, message, assignment):
         if step:
             print(f"{step}: failed")
     print(f"{SUBMIT}: {decision}")
-    return decision == "APPROVE", f"Tracked task: {decision}" + (f" ({', '.join(failed)})" if failed else "")
+    report = f"Tracked task: {decision}"
+    if hints:
+        report += f" ({', '.join(hints)})\n\n" + "\n".join(hints.values())
+    return decision == "APPROVE", report

@@ -17,6 +17,7 @@ from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import verified_issue
 from spec_issues import task_context
+from task_review import AREAS, REASONS, hint
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -123,6 +124,7 @@ def with_prior_findings(assignment, previous):
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
         r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
+        r"((?:- [^\n]+\n)+\n)?"
         r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
     if not match:
         return assignment
@@ -130,6 +132,13 @@ def with_prior_findings(assignment, previous):
     assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
     if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
         return assignment
+    if match[2]:
+        lines = match[2][:-2].split("\n")
+        if len(lines) != len(failed) or any(
+            line not in {hint(rule, area, reason) for area in AREAS for reason in REASONS}
+            for rule, line in zip(failed, lines)
+        ):
+            return assignment
     return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
 
 

@@ -394,7 +394,8 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
             assert "LegacyMarker" not in str(input)
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
-            args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else ["AC-07"]}
+            args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else [
+                {"id": "AC-07", "area": "output", "reason": "INCORRECT"}]}
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
@@ -403,9 +404,24 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     comment, state = run_main(None)
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("CHANGES (AC-07)" in comment) == (display == "''")
+    assert ("AC-07 (output): Correct the behavior" in comment) == (display == "''")
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "submit_task_review:" in logs
     assert "Marker" not in logs + comment
+
+
+def test_prior_hints_require_host_authorship_and_exact_format():
+    assignment = "AC-01: First\nAC-02: Second"
+    report = "Tracked task: CHANGES (AC-01)\n\n- AC-01 (output): Implement the missing behavior."
+    for text in (report, "Tracked task: CHANGES (AC-01)"):
+        body = review_pr.as_comment(False, text, "b" * 40)
+        for own in (True, False):
+            prior = review_pr.last_review([{"viewerDidAuthor": own, "body": body}])
+            assert review_pr.with_prior_findings(assignment, prior) == (
+                assignment + "\nEarlier findings to recheck: AC-01" if own else assignment)
+    for bad in (report.replace("- AC-01", "- AC-02"), report + "PrivateTrace",
+                report.replace("AC-01", "AC-99"), report.replace("output", "private")):
+        assert review_pr.with_prior_findings(assignment, review_pr.as_comment(False, bad, "a" * 40)) == assignment
 
 
 @pytest.mark.parametrize("verdict, expected", [
