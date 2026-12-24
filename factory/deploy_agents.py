@@ -146,7 +146,7 @@ VALIDATOR_CASES = (
 )
 
 
-def check_validator(project, definition=None):
+def check_validator(project, definition=None, *, version=None):
     deployed = definition is None
     target = {"agent_name": "Spec-Validator"} if deployed else {}
     options = {} if deployed else {
@@ -159,6 +159,11 @@ def check_validator(project, definition=None):
             for ask, criteria, expected in (VALIDATOR_CASES[:2] if deployed else VALIDATOR_CASES):
                 text = f"# SPEC-001-r1\n\n## Product ask\n{ask}\n\n## Acceptance criteria\n- {criteria}\n"
                 response = responses.create(input=text, store=False, **options)
+                if deployed:
+                    ref = getattr(response, "agent_reference", None)
+                    if (not version or not isinstance(ref, dict) or ref.get("name") != "Spec-Validator"
+                            or ref.get("version") != str(version)):
+                        raise Problem("Unverified deployed validator version")
                 if specs.decision(response) != expected:
                     raise Problem("Unexpected validator result")
     except (Problem, OpenAIError, AzureError, OSError):
@@ -215,7 +220,7 @@ def main():
             created = project.agents.create_version(name, definition=definition)
             print(f"{name}: {status} -> created version {created.version}")
             if name == "Spec-Validator":
-                check_validator(project)
+                check_validator(project, version=created.version)
 
 
 def run():

@@ -166,7 +166,7 @@ Each probe has a 45-second deadline and no retries. If readiness fails, verify t
 
 When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
 
-After creating a validator version, the release repeats the complete and contradictory cases against the deployed agent endpoint without overriding its instructions or tools. A failed live check fails the release after creation; it does not roll back the version.
+After creating a validator version, the release repeats the complete and contradictory cases against the deployed agent endpoint without overriding its instructions or tools. Both replies must identify the Spec Validator version just created. A failed live check fails the release after creation; it does not roll back the version.
 
 ## Read agent traces
 

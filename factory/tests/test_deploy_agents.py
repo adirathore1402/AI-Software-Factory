@@ -116,6 +116,7 @@ def release(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("scenario", [
     "new", "changed", "wrong", "offline", "preview", "unchanged", "bad_live", "offline_live", "malformed_live",
+    "stale_live", "missing_live", "unrelated_live",
 ])
 def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scenario, capsys):
     events, agents, wanted = release
@@ -167,7 +168,15 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
         events.append(("live", result))
         call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
                                call_id="one", arguments='{"result":"' + result + '"}')
-        return SimpleNamespace(status="completed", output=[call])
+        ref = {"name": role, "version": "2"}
+        if "only 1" in input:
+            if scenario == "stale_live":
+                ref["version"] = "1"
+            elif scenario == "missing_live":
+                ref.clear()
+            elif scenario == "unrelated_live":
+                ref["name"] = "Planner"
+        return SimpleNamespace(status="completed", output=[call], agent_reference=ref)
 
     agents.deployed.with_options.return_value.responses.create.side_effect = live
     monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))
