@@ -15,5 +15,7 @@ Let the owner preview a verified summary of who did the work and what passed for
 ## Acceptance criteria
 
 - Verify the tracked assignment or original product request independently of submitted prose. Show the spec and waiting state on an unstarted task, both linked numbers for a PR, opener and merger roles, reported versus unknown authorship and verified original Developer work distinct from later edits.
-- Show linked Build and Approval bot evidence for the current head only, distinguishing pending, failed, rejected, interrupted and successful checks. Give the corresponding next step. Report releases only for the exact merge revision and distinguish unavailable evidence from no required release.
+- Refuse unrelated branches, missing identity records and wrong closing links. Label the opener and merger independently as owner, automation, contributor or unknown. Approval alone never establishes authorship.
+- Link Build and Approval bot evidence for the current head only. A new revision starts pending. Wait for missing checks, request corrections for a failed test or rejected review even if the other check passed, investigate interrupted runs and indicate readiness for remaining merge checks when both pass.
+- Link release outcomes only for the exact merge revision. Report failures even when another revision succeeded. Distinguish a verified lack of required releases from unavailable policy or missing run evidence. When historical policy is unknown, still show confirmed runs without claiming completeness.
 - Produce a read-only preview using role labels and verified evidence. Never copy names, requirements or logs, accept comments as decisions, or change workflow or merge behavior.
