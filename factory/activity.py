@@ -100,7 +100,15 @@ def checks(sha):
     build = job["details_url"] if job else fallback
     link = bot and bot.get("target_url")
     approval = link if link and re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link) else fallback
-    return tests, review, action, build, approval
+    milestones = []
+    if job and bot and job.get("completed_at") and bot.get("created_at") and review == "approved":
+        finished, approved = job["completed_at"], bot["created_at"]
+        if finished < approved:
+            milestones.append(f"Build {tests}; review pending")
+        elif approved < finished:
+            milestones.append("Build pending; review approved")
+        milestones.append(f"Build {tests}; review approved")
+    return tests, review, action, build, approval, milestones
 
 
 def release(name, sha):
@@ -135,12 +143,14 @@ def historical_releases(merge, paths, automated=False):
 
 def progress(pr, writer):
     n, sha = pr["number"], pr["head"]["sha"]
-    tests, review, action, build, approval = checks(sha)
+    tests, review, action, build, approval, milestones = checks(sha)
     lines = [f"PR [#{n}]({URL}/pull/{n}) at `{sha[:8]}`",
              f"- Opened by: {role(pr['user'])}",
              f"- Implementation: {writer}",
              f"- [Build: factory tests, sealed product tests, Bicep]({build}): {tests}",
              f"- [Approval bot / Approver gate]({approval}): {review}"]
+    if milestones:
+        lines.append("- Check history: " + " → ".join(milestones))
     if pr["merged"]:
         merge = pr["merge_commit_sha"]
         if pr.get("merged_at"):
@@ -149,9 +159,10 @@ def progress(pr, writer):
             history = [s for s in evidence if s["context"] == "Approval bot" and s["created_at"] <= before]
             verdict = history[0] if history and not rejected(history) else None
             jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
-            prior = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
+            prior = build_job(sha, [j for j in jobs if (j.get("created_at") or j.get("started_at") or "") <= before])
             if (verdict and verdict["state"] == "success" and (verdict["creator"] or {}).get("login") == BOT_LOGIN
-                    and prior and prior["conclusion"] == "success"):
+                    and prior and prior.get("completed_at") and prior["completed_at"] <= before
+                    and prior["conclusion"] == "success"):
                 link = verdict.get("target_url") or ""
                 if not re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link):
                     link = f"{URL}/commit/{sha}/checks"
@@ -231,7 +242,9 @@ def refresh(branch, requested=0):
     if pulls and not linked:
         if task:
             publish(number, f"{MARK}\n### Factory activity\n\n[{key}]({URL}/blob/{sha}/specs/{key}.md)"
-                    " | Waiting for a correctly linked PR.", existing_only=True)
+                    " | Waiting for a correctly linked PR.", existing_only=bool(requested))
+            if not requested:
+                return
         else:
             publish(number, MARK + "\n### Factory activity\n\nWaiting for a verified PR.", existing_only=True)
         raise SystemExit("Wrong task link")

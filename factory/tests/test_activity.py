@@ -112,7 +112,12 @@ def test_forged_link_or_missing_record_cannot_publish(work, monkeypatch):
     data["pulls"].append(pr)
     pr.update(body="Closes #30")
     with pytest.raises(SystemExit, match="Wrong task"):
-        a.refresh(branch)
+        a.refresh(branch, 21)
+    assert not data["issues/20/comments"] and not data["issues/21/comments"]
+    a.refresh(branch)
+    assert "Waiting for a correctly linked PR" in data["issues/20/comments"][0]["body"]
+    assert not data["issues/21/comments"]
+    data["issues/20/comments"].clear()
     monkeypatch.setattr(a, "tracked", lambda *_: a.require(False, "Missing tag"))
     with pytest.raises(SystemExit, match="Missing tag"):
         a.refresh(branch)
@@ -204,9 +209,36 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
         assert "Before merge: [Build passed]" in text and "Approval bot approved" in text
         assert "Release failed" in text and "/runs/3" in text and "requirements unknown" in text
     pr.update(merged_by=dict(type="User", login="SampleAuthor"))
+    jobs = data["commits/A/check-runs"]
+    jobs.append(dict(jobs[0], id=2, details_url=a.URL + "/actions/runs/1/job/2",
+                     status="in_progress", completed_at=None, conclusion=None))
+    a.refresh(branch, 21)
+    assert "Before merge:" not in data["issues/20/comments"][0]["body"]
+    jobs.pop()
     data["commits/A/statuses"].insert(0, dict(data["commits/A/statuses"][0], state="failure"))
     a.refresh(branch, 21)
     assert "Before merge:" not in data["issues/20/comments"][0]["body"]
+
+
+@pytest.mark.parametrize("finished,first", [
+    ("2026-01-01T00:01:00Z", "Build passed; review pending"),
+    ("2026-01-01T00:03:00Z", "Build pending; review approved"),
+])
+def test_delayed_automatic_refresh_preserves_order_on_both_pages(work, finished, first):
+    branch, pr, data = work
+    data["pulls"].append(pr)
+    data["commits/A/pulls"] = [pr]
+    data["commits/A/statuses"].append(dict(context="Approval bot", state="success",
+        creator=dict(login=a.BOT_LOGIN), created_at="2026-01-01T00:02:00Z"))
+    data["commits/A/check-runs"].append(dict(id=1, app=dict(slug="github-actions"), name="test",
+        details_url=a.URL + "/actions/runs/1/job/1", head_sha="A", status="completed",
+        conclusion="success", completed_at=finished))
+    run = dict(head_sha="A", head_branch=branch, path=".github/workflows/build.yml")
+    data["actions/runs/1"] = run
+    for target in a.branches(None, {"workflow_run": run}):
+        a.refresh(*target)
+    for n in (20, 21):
+        assert first + " → Build passed; review approved" in data[f"issues/{n}/comments"][0]["body"]
 
 
 def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
