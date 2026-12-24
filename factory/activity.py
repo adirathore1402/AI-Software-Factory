@@ -56,18 +56,29 @@ def approval_matches(run, sha):
 
 
 def build_job(sha, jobs):
+    latest = None
+    seen = set()
     conflict = False
     for job in jobs:
         link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
+        if link and link[1] in seen:
+            continue  # Only the newest attempt of a given run counts.
         run = workflow_run(link[1]) if link else None
         if run is None:
-            return None, conflict
+            if not latest:
+                return None, conflict
+            continue
+        seen.add(link[1])
         if run["path"] != ".github/workflows/build.yml":
             continue
-        if run["head_sha"] == sha:
-            return job, conflict or outcome(jobs[0]) != outcome(job)
-        conflict = True
-    return None, conflict
+        if run["head_sha"] != sha:
+            conflict = True
+        elif latest is None:
+            latest = job
+            conflict |= outcome(jobs[0]) != outcome(job)
+        elif outcome(job) != outcome(latest):
+            conflict = True
+    return latest, conflict
 
 
 def checks(sha):
@@ -166,6 +177,10 @@ def releases(pr):
     names = {"release.yml", "release-agents.yml"} | set(rules or {}) | set(release_rules(sha) or {})
     required = set()
     lines = []
+    # GitHub limits the PR files endpoint to 3,000 entries, even with pagination.
+    if rules and pr.get("changed_files", 0) > 3000:
+        rules = None
+        lines.append("- Changed files exceed the reporting limit.")
     if rules:
         try:
             paths = changed_paths(pr["number"])
@@ -264,7 +279,8 @@ def preview(branch, number=0):
         require(re.findall(r"^Closes #([0-9]+)(?=\.?(?:\s|$))", visible, re.M | re.I) == [str(issue)],
                 "Missing visible closing directive")
         references = re.findall(
-            r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+)?#[0-9]+\b",
+            r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+"
+            r"(?:(?:[\w.-]+/[\w.-]+)?#|https?://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b",
             re.sub(r"<!--.*?-->", "", body, flags=re.S), re.I)
         require(len(references) == 1, "Conflicting closing directives")
     lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]

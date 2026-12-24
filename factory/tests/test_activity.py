@@ -102,7 +102,7 @@ def test_only_visible_directives_count_regardless_of_position(work):
     assert "approved" in report and "Implementation: unknown" in report
     pr["body"] = "Closes #20\n\n# Implementation: Chat-assisted"
     assert "Implementation: unknown" in a.preview(branch, 21)[1]
-    for extra in ("Fixes #22", "Resolves: other/repo#22"):
+    for extra in ("Fixes #22", "Resolves: other/repo#22", f"Fixes {a.URL}/issues/22"):
         pr["body"] = f"Closes #20\n{extra}"
         with pytest.raises(SystemExit, match="Conflicting"):
             a.preview(branch, 21)
@@ -259,6 +259,20 @@ def test_old_build_and_status_not_reused_for_another_head(work):
     assert "Investigate" in body and "/runs/12" not in body and "unavailable" not in body
 
 
+def test_conflicting_build_runs_are_distinct_from_a_rerun(work):
+    branch, _, data = work
+    job = dict(id=1, name="test", head_sha="A", status="completed", conclusion="failure",
+               app=dict(slug="github-actions"), details_url=a.URL + "/actions/runs/12/job/1")
+    newer = dict(job, id=2, conclusion="success", details_url=a.URL + "/actions/runs/13/job/2")
+    data["commits/A/check-runs"] = [job, newer]
+    data["actions/runs/12"] = data["actions/runs/13"] = dict(head_sha="A", path=".github/workflows/build.yml")
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")]
+    report = a.preview(branch, 21)[1]
+    assert "/runs/13/job/2): passed" in report and "Investigate" in report
+    newer["details_url"] = a.URL + "/actions/runs/12/job/2"
+    assert "Await remaining" in a.preview(branch, 21)[1]
+
+
 def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, monkeypatch):
     branch, pr, data = work
     bot = dict(type="Bot", login=a.BOT_LOGIN)
@@ -304,6 +318,10 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
         assert "release.yml: required" in body and "missing evidence" not in body
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     assert "No release required" in a.preview(branch, 21)[1]
+    pr["changed_files"] = 3001
+    report = a.preview(branch, 21)[1]
+    assert "requirements unknown" in report and "No release required" not in report
+    del pr["changed_files"]
     pr.update(user=None, merged_by=dict(type="User", login="SampleAuthor"))
     body = a.preview(branch, 21)[1]
     assert "Opened by: unknown" in body and "by: contributor" in body and "SampleAuthor" not in body
