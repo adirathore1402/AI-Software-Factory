@@ -40,7 +40,15 @@ def real_path(root, path):
 
 
 def read_project(root):
-    settings = tomllib.loads((root / "factory.toml").read_text(encoding="utf-8"))
+    project = parse_project((root / "factory.toml").read_text(encoding="utf-8"))
+    for folder in (project.source, project.tests):
+        real_path(root, folder)
+    return project
+
+
+def parse_project(text):
+    """Validate configuration without resolving historical paths on today's filesystem."""
+    settings = tomllib.loads(text)
     releases = settings.pop("releases", {})
     if not isinstance(releases, dict):
         raise ValueError("releases in factory.toml must be a table")
@@ -58,7 +66,6 @@ def read_project(root):
     for name, folder in settings.items():
         if not isinstance(folder, str) or not FOLDER.fullmatch(folder):
             raise ValueError(f'"{name}" in factory.toml must be a folder such as "product/src"')
-        real_path(root, folder)
     if settings["source"] == settings["tests"]:
         raise ValueError('"source" and "tests" in factory.toml must be different folders')
     return Project(**settings, releases=releases)

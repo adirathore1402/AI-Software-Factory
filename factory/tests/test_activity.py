@@ -71,10 +71,41 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     with pytest.raises(SystemExit):
         a.preview(branch, 21)
     pr["body"] = "```\nCloses #20\n```"
-    with pytest.raises(SystemExit, match="leading"):
+    with pytest.raises(SystemExit, match="visible"):
         a.preview(branch, 21)
     with pytest.raises(SystemExit):
         a.preview("unrelated", 21)
+
+
+def test_only_visible_directives_count_regardless_of_position(work):
+    branch, pr, data = work
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN), state="success")]
+    pr["body"] = "Summary\n\nCloses #20\n\n```\nImplementation: Chat-assisted\n```\n> Implementation: Chat-assisted"
+    report = a.preview(branch, 21)[1]
+    assert "approved" in report and "Implementation: unknown" in report
+    pr["body"] = "> Closes #20"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(branch, 21)
+
+
+def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
+    branch, _, data = work
+    data["commits/A/check-runs"] = [
+        dict(id=1, name="test", app=None, head_sha="A"),
+        dict(id=2, name="test", app=dict(slug="github-actions"), head_sha="A",
+             details_url=a.URL + "/actions/runs/11/job/2", status="completed", conclusion="success")]
+    data["commits/A/statuses"] = [dict(context="Approval bot", creator=dict(login=a.BOT_LOGIN),
+                                      state="success", target_url=a.URL + "/actions/runs/12")]
+
+    def lookup(path):
+        if path.startswith("actions/runs/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        return data[path]
+
+    monkeypatch.setattr(a, "api", lookup)
+    report = a.preview(branch, 21)[1]
+    assert report.count("/commit/A/checks") == 2 and "approved" in report
+    assert "Investigate" in report and "passed" not in report
 
 
 def test_refuse_fork_missing_task_record_and_closed_waiting_state(work, monkeypatch):
@@ -96,7 +127,7 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     owner = pr["user"]
     pr.update(merged=True, merged_by=bot, merge_commit_sha="M")
     data["contents/factory.toml?ref=M"] = dict(encoding="base64", content=base64.b64encode(
-        b'[releases]\n"release.yml" = ["product/"]\n"publish.yml" = ["docs/"]'))
+        b'source="product/src"\ntests="product/tests"\n[releases]\n"release.yml" = ["product/"]\n"publish.yml" = ["docs/"]').decode())
     run = dict(head_sha="M", head_branch="main", status="completed", conclusion="failure",
                id=44, event="workflow_dispatch", path=".github/workflows/release.yml")
     data["actions/runs"] = [run, dict(run, id=45, head_sha="N", conclusion="success")]
@@ -111,6 +142,11 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     pr.update(user=bot, merged_by=owner)
     data["actions/runs"] = []
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
+    assert "requirements unknown" in a.preview(branch, 21)[1]
+    policy = "b" * 40
+    data["git/matching-refs/tags/factory-policy/M"] = [
+        dict(ref="refs/tags/factory-policy/M", object=dict(type="commit", sha=policy))]
+    data[f"contents/factory.toml?ref={policy}"] = data["contents/factory.toml?ref=M"].copy()
     body = a.preview(branch, 21)[1]
     assert "Opened by: automation" in body and "by: owner" in body and "missing evidence" in body
     assert "Investigate missing release evidence" in body
@@ -122,12 +158,26 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     pr.update(user=dict(type="User", login="SampleAuthor"), merged_by=None)
     body = a.preview(branch, 21)[1]
     assert "Opened by: contributor" in body and "by: unknown" in body and "SampleAuthor" not in body
-    assert "requirements unknown" in body
+    assert "No release required" in body
     pr["merged_by"] = owner
-    data["contents/factory.toml?ref=M"]["content"] = base64.b64encode(b"broken =")
-    data["actions/runs"].append(run)
+    config = data[f"contents/factory.toml?ref={policy}"]
+    config["content"] = base64.b64encode(b'broken =').decode()
+    data["actions/runs"].extend([run, dict(run, id=48, path=".github/workflows/publish.yml")])
     body = a.preview(branch, 21)[1]
-    assert "requirements unknown" in body and "/runs/44): failed" in body
+    assert "requirements unknown" in body and "/runs/44): failed" in body and "/runs/48): failed" in body
+    config["content"] = base64.b64encode(b'source="product/src"\ntests="product/tests"').decode()
+    data["actions/runs"] = []
+    assert "No release required" in a.preview(branch, 21)[1]
+    config.update(data["contents/factory.toml?ref=M"])
+    data["actions/runs"].append(dict(run, id=49, path=".github/workflows/publish.yml"))
+
+    def unavailable(number):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(a, "changed_paths", unavailable)
+    body = a.preview(branch, 21)[1]
+    assert "requirements unknown" in body and "/runs/49): failed" in body
+    assert "Wait for checks" not in body
 
 
 def test_verified_closed_product_is_reportable_but_never_authorized(work, monkeypatch):

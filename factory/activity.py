@@ -5,10 +5,12 @@ import base64
 import os
 import re
 import subprocess
-import tomllib
+
+from markdown_it import MarkdownIt
 
 from github_api import BOT_LOGIN, api, api_list
 from merge_pr import changed_paths, rejected
+from project import parse_project
 from product_request import closing_issues, request_record
 from spec_issues import require, tracked
 from specs import FACTORY_REPO
@@ -35,19 +37,25 @@ def outcome(run):
             "timed_out": "timed out"}.get(run["conclusion"], "inconclusive")
 
 
+def workflow_matches(run_id, sha, workflow):
+    try:
+        run = api(f"actions/runs/{run_id}")
+    except subprocess.CalledProcessError:
+        return False
+    return run["head_sha"] == sha and run["path"] == f".github/workflows/{workflow}"
+
+
 def build_job(sha, jobs):
     for job in jobs:
         link = re.fullmatch(re.escape(URL) + rf"/actions/runs/([0-9]+)/job/{job['id']}", job["details_url"] or "")
-        if link:
-            run = api(f"actions/runs/{link[1]}")
-            if run["head_sha"] == sha and run["path"] == ".github/workflows/build.yml":
-                return job
+        if link and workflow_matches(link[1], sha, "build.yml"):
+            return job
     return None
 
 
 def checks(sha):
     runs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
-    jobs = sorted((j for j in runs if j["name"] == "test" and j["app"]["slug"] == "github-actions"
+    jobs = sorted((j for j in runs if j["name"] == "test" and (j.get("app") or {}).get("slug") == "github-actions"
                    and j["head_sha"] == sha), key=lambda j: j["id"], reverse=True)
     job = build_job(sha, jobs)
     build = outcome(job) if job else "pending"
@@ -73,8 +81,7 @@ def checks(sha):
     fallback = f"{URL}/commit/{sha}/checks"
     link = (bot or {}).get("target_url") or ""
     match = re.fullmatch(re.escape(URL) + r"/actions/runs/([0-9]+)", link)
-    run = api(f"actions/runs/{match[1]}") if match else None
-    if not run or run["head_sha"] != sha or run["path"] != ".github/workflows/approve.yml":
+    if not match or not workflow_matches(match[1], sha, "approve.yml"):
         link = fallback
     lines = [f"- [Build: factory tests, sealed product tests, Bicep]({job['details_url'] if job else fallback}): {build}",
              f"- [Approval bot / Approver gate]({link}): {review}"]
@@ -83,38 +90,47 @@ def checks(sha):
     return lines, action
 
 
-def release_policy(sha, merger):
-    policy = sha if role(merger) in ("owner", "contributor") else None
-    if merger and merger.get("login") == BOT_LOGIN:
-        prefix = f"tags/factory-policy/{sha}"
-        policy = next((r["object"]["sha"] for r in api(f"git/matching-refs/{prefix}")
-                       if r["ref"] == f"refs/{prefix}" and r["object"]["type"] == "commit"), None)
-    blob = api(f"contents/factory.toml?ref={policy or sha}")
-    if blob["encoding"] != "base64":
-        raise ValueError("Missing configuration")
-    rules = tomllib.loads(base64.b64decode(blob["content"]).decode())["releases"]
-    if not isinstance(rules, dict) or any(
-            not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", name)
-            or not isinstance(patterns, list) or not patterns
-            or not all(isinstance(p, str) and p for p in patterns) for name, patterns in rules.items()):
-        raise ValueError("Invalid release configuration")
-    return policy, rules
+def release_rules(ref):
+    try:
+        blob = api(f"contents/factory.toml?ref={ref}")
+        if blob["encoding"] == "base64" and isinstance(blob["content"], str):
+            return parse_project(base64.b64decode(blob["content"]).decode()).releases
+    except (subprocess.CalledProcessError, ValueError, KeyError):
+        return None
+    return None
+
+
+def recorded_rules(sha):
+    prefix = f"tags/factory-policy/{sha}"
+    try:
+        refs = api(f"git/matching-refs/{prefix}")
+    except subprocess.CalledProcessError:
+        return None
+    for record in refs:
+        obj = record["object"]
+        if (record["ref"] == f"refs/{prefix}" and obj["type"] == "commit"
+                and re.fullmatch("[0-9a-f]{40}", obj["sha"])):
+            return release_rules(obj["sha"])
+    return None
 
 
 def releases(pr):
     sha = pr["merge_commit_sha"]
-    try:
-        policy, rules = release_policy(sha, pr["merged_by"])
-    except (subprocess.CalledProcessError, ValueError, KeyError):
-        policy, rules = None, {}
+    rules = recorded_rules(sha)
+    # The merged configuration can identify runs, not prove what the dispatcher used.
+    names = {"release.yml", "release-agents.yml"} | set(rules or {}) | set(release_rules(sha) or {})
     required = set()
     lines = []
-    if policy:
-        paths = changed_paths(pr["number"])
-        for name, patterns in rules.items():
-            if any(path.startswith(p) if p.endswith("/") else path == p for path in paths for p in patterns):
-                required.add(name)
-    else:
+    if rules:
+        try:
+            paths = changed_paths(pr["number"])
+        except subprocess.CalledProcessError:
+            rules = None
+        else:
+            for name, patterns in rules.items():
+                if any(path.startswith(p) if p.endswith("/") else path == p for path in paths for p in patterns):
+                    required.add(name)
+    if rules is None:
         lines.append("- Release requirements unknown: verified policy unavailable.")
     runs = api_list(f"actions/runs?head_sha={sha}&branch=main&per_page=100", "workflow_runs")
     seen = {}
@@ -123,7 +139,7 @@ def releases(pr):
                 and run["event"] in ("push", "workflow_dispatch")):
             seen.setdefault(run["path"], []).append(run)
     states = set()
-    for name in sorted(set(rules) | {"release.yml", "release-agents.yml"}):
+    for name in sorted(names):
         matches = seen.get(".github/workflows/" + name, [])
         for run in matches:
             state = outcome(run)
@@ -132,7 +148,7 @@ def releases(pr):
         if not matches and name in required:
             lines.append(f"- Release {name}: missing evidence")
             states.add("missing")
-    if policy and not required:
+    if rules is not None and not required:
         lines.append("- No release required.")
     if states - {"passed", "pending", "missing"}:
         return lines, "Investigate the linked release."
@@ -140,7 +156,18 @@ def releases(pr):
         return lines, "Investigate missing release evidence."
     if "pending" in states:
         return lines, "Wait for release evidence."
-    return lines, "Complete." if policy else "Verify release requirements."
+    return lines, "Complete." if rules is not None else "Verify release requirements."
+
+
+def visible_text(body):
+    """Only top-level paragraph text can declare a link or reported authorship."""
+    lines = []
+    for token in MarkdownIt().parse(body):
+        if token.type == "inline" and token.level == 1:
+            lines.append("".join(child.content if child.type == "text" else
+                                 "\n" if child.type in ("softbreak", "hardbreak") else "\0"
+                                 for child in token.children))
+    return "\n".join(lines)
 
 
 def preview(branch, number=0):
@@ -152,6 +179,7 @@ def preview(branch, number=0):
         require(pr["number"] == number and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
                 and (pr["head"]["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
         body = pr["body"] or ""
+        visible = visible_text(body)
         head = pr["head"]["sha"]
     if task:
         key, part = task.groups()
@@ -159,8 +187,7 @@ def preview(branch, number=0):
         source = f"[{key}]({URL}/blob/{sha}/specs/{key}.md) / {part}"
         if pr:
             require(closing_issues(body) == [str(issue)], "Wrong task link")
-            visible = re.sub(r"<!--.*?-->", "", body, flags=re.S)
-            declared = re.findall(r"^Implementation: (.*)$", visible.replace("\r", ""), re.M)
+            declared = re.findall(r"^Implementation: (.*)$", visible, re.M)
             writer = "Chat-assisted (reported)" if declared == ["Chat-assisted"] else "unknown"
         else:
             owner = FACTORY_REPO.split("/")[0]
@@ -175,11 +202,7 @@ def preview(branch, number=0):
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)" + ("; later edits unknown" if head != original else "")
     if pr:
-        # Both factory templates put the closing directive first, not in a
-        # later quoted example, pasted log or code block.
-        text = re.sub(r"<!--.*?-->", "", body, flags=re.S).replace("\r", "")
-        require(re.match(rf"\n*(?:## What and why\n+)?Closes #{issue}(?:\. |\.?\n|\.?$)", text, re.I),
-                "Missing leading closing directive")
+        require(closing_issues(visible) == [str(issue)], "Missing visible closing directive")
     lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]
     if not pr:
         return issue, "\n".join([*lines, "**Next:** Waiting for a PR."])
@@ -189,12 +212,8 @@ def preview(branch, number=0):
     lines.extend(evidence)
     if pr["merged"]:
         lines.append(f"- [Merged]({URL}/commit/{pr['merge_commit_sha']}) by: {role(pr['merged_by'])}")
-        delivery, next_step = releases(pr)
+        delivery, action = releases(pr)
         lines.extend(delivery)
-        if action == "Await remaining merge checks.":
-            action = next_step
-        elif next_step != "Complete.":
-            action += " " + next_step
     elif pr["state"] == "closed":
         action = "Closed without merge."
     return issue, "\n".join([*lines, "", "**Next:** " + action])
