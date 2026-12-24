@@ -96,9 +96,9 @@ If publication fails or the result is unclear, inspect the remote branch, tag an
 
 ## Propose a factory requirement
 
-Describe one change: **what you want, how to try it, and what counts as success**. The Planner chooses how to build and test it. You don't need to name files, write commands or assign tasks.
+Describe one change: **what you want and what counts as success**. Examples are optional. The Planner chooses how to build and test it.
 
-**Starting with just an outcome and an example?** As the repository owner, open a draft PR to main from this repository with one new spec. Include the title, Product ask and Tests as below. You can leave out the entire Acceptance criteria section. The Planner checks what is missing. If it needs a decision, it keeps one comment up to date. Copy its `/answer` line into a new PR comment and give numbered answers on the following lines:
+**Starting with just an outcome?** As the repository owner, open a draft PR to main from this repository with one new spec. Include only the matching title and Product ask. The Planner can fill in the criteria. If it needs a product decision, it keeps one comment up to date. Copy its `/answer` line into a new PR comment and give numbered answers on the following lines:
 
 ```text
 /answer 123456
@@ -121,12 +121,6 @@ Here is [SPEC-012](specs/SPEC-012-r1.md) in the new form. This is an example, no
 
 I want a connected project to check work against my original request so a later edit can't get the wrong change approved.
 
-## Tests
-
-- Request a change and leave the request alone. The reviewer should check the work against that request.
-- Edit the request after work starts. The change should be blocked.
-- After a rejection, edit only the description. The same work should still be blocked.
-
 ## Acceptance criteria
 
 - The reviewer sees the original request.
@@ -134,7 +128,7 @@ I want a connected project to check work against my original request so a later 
 - Rejected work needs a correction and a fresh review.
 ```
 
-Add one new file in a spec-only PR. For example, use `specs/SPEC-016-r1.md` with the matching title `# SPEC-016-r1` if 016 is the next unused number. Keep these three headings in order. Write the ask on one line (up to 400 characters). Use a separate `- ` bullet for each test and criterion. Include at least one of each, with at most 99 criteria.
+Add one new file in a spec-only PR. For example, use `specs/SPEC-016-r1.md` with the matching title `# SPEC-016-r1` if 016 is the next unused number. Write the ask on one line (up to 400 characters). A completed spec needs 1 to 99 testable acceptance criteria covering the entire ask. To include examples, put `## Tests` between Product ask and Acceptance criteria. Use a separate `- ` bullet for each example and criterion. Omit Tests rather than leaving it empty. Implementation PRs still need verification evidence, independent approval and passing tests.
 
 The factory creates one Issue and numbers the criteria for you. To change a request, submit the complete new version with the next revision number, such as `SPEC-016-r2`. Don't edit the original. Earlier approved specs keep their original task lists.
 

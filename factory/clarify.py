@@ -29,8 +29,7 @@ def draft(path, text):
     missing = not re.search(r"^## Acceptance criteria\r?$", text, re.M)
     if missing:
         text += "\n## Acceptance criteria\n- Pending\n"
-    request = specs.parse(path, text)
-    require(request.tests, "Expected a product ask and examples")
+    request = specs.submission(path, text)
     return {"goal": request.ask, "examples": list(request.tests),
             "criteria": [] if missing else list(request.criteria.values())}
 
@@ -138,22 +137,27 @@ def proposal(current, state, ask):
 
 
 def completed(current, state, result):
-    require(result.keys() == {"tests", "criteria"}, "Invalid proposed spec")
+    require(result.keys() in ({"criteria"}, {"tests", "criteria"}), "Invalid proposed spec")
     path = current["path"]
     lines = ["# " + Path(path).stem, "", "## Product ask", "", state["goal"]]
     for field, heading in (("tests", "Tests"), ("criteria", "Acceptance criteria")):
-        entries = result[field]
-        require(isinstance(entries, list) and entries, f"Missing {field}")
+        entries = result.get(field, [])
+        require(isinstance(entries, list) and (field == "tests" or entries), f"Missing {field}")
         original = current["request"]["examples" if field == "tests" else field]
-        lines.extend(["", "## " + heading, ""])
-        lines.extend("- " + entry for entry in original)
+        bullets = ["- " + entry for entry in original]
         if field == "tests":
             for item in state["answers"]:
                 if item["kind"] == "detail":
-                    lines.append(f"- Owner decision: {plain(item['question'])} Answer: {plain(item['answer'])}")
-        lines.extend("- " + plain(entry) for entry in entries if entry not in original)
+                    bullets.append(f"- Owner decision: {plain(item['question'])} Answer: {plain(item['answer'])}")
+        for entry in entries:
+            if entry not in original:
+                value = plain(entry)
+                if field == "criteria":
+                    bullets.append("- " + value)
+        if bullets:
+            lines.extend(["", "## " + heading, "", *bullets])
     text = "\n".join(lines) + "\n"
-    specs.parse(path, text)
+    specs.submission(path, text)
     return text
 
 

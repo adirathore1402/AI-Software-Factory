@@ -8,6 +8,7 @@ from checks import Problem, check_secrets
 FACTORY_REPO = "adirathore1402/AI-Software-Factory"
 PATH = re.compile(r"specs/(SPEC-[0-9]{3})-r([1-9][0-9]{0,3})\.md")
 HEADINGS = ("Product ask", "Tests", "Acceptance criteria")
+REQUIRED_HEADINGS = ("Product ask", "Acceptance criteria")
 OLD_HEADINGS = ("Product ask", "Scope", "Non-goals", "Acceptance criteria", "Verification", "Tasks")
 
 
@@ -18,6 +19,7 @@ class Spec:
     criteria: dict[str, str]
     tasks: dict[str, list[str]]
     tests: tuple[str, ...] = ()
+    legacy: bool = False
 
 
 def bullets(section):
@@ -35,17 +37,17 @@ def parse(path, text):
     check_secrets({"Spec": text})
     parts = re.split(r"^## (.+)$", text.replace("\r\n", "\n"), flags=re.MULTILINE)
     headings = tuple(parts[1::2])
-    if parts[0].strip() != f"# {key}" or headings not in (HEADINGS, OLD_HEADINGS):
-        raise Problem("Use the file stem as title, then Product ask, Tests and Acceptance criteria.")
+    if parts[0].strip() != f"# {key}" or headings not in (REQUIRED_HEADINGS, HEADINGS, OLD_HEADINGS):
+        raise Problem("Use the file stem as title, then Product ask, optional Tests and Acceptance criteria.")
     sections = parts[2::2]
     ask = sections[0].strip()
     if not all(section.strip() for section in sections) or len(ask.splitlines()) != 1 or len(ask) > 400:
         raise Problem("Fill every section and give a single-line product ask of at most 400 characters.")
-    if headings == HEADINGS:
+    if headings != OLD_HEADINGS:
         if [line for line in parts[0].splitlines() if line.strip()] != [f"# {key}"]:
             raise Problem("Use the file stem as title without indentation.")
-        tests = bullets(sections[1])
-        outcomes = bullets(sections[2])
+        tests = bullets(sections[1]) if headings == HEADINGS else ()
+        outcomes = bullets(sections[-1])
         if len(outcomes) > 99:
             raise Problem("Use at most 99 acceptance criteria.")
         rules = {f"AC-{i:02d}": text for i, text in enumerate(outcomes, 1)}
@@ -75,7 +77,14 @@ def parse(path, text):
         mapping[task[1]] = assigned
     if len(mapping) > 10 or set().union(*mapping.values()) != rules.keys():
         raise Problem("Map every criterion and no unknown ones to at most ten tasks.")
-    return Spec(key, ask, rules, mapping)
+    return Spec(key, ask, rules, mapping, legacy=True)
+
+
+def submission(path, text):
+    spec = parse(path, text)
+    if spec.legacy:
+        raise Problem("For new submissions use Product ask, optional Tests and Acceptance criteria.")
+    return spec
 
 
 def candidate(read, base, head):
@@ -93,8 +102,7 @@ def candidate(read, base, head):
     if not read("git", "ls-tree", head, "--", path).startswith("100644 blob "):
         raise Problem("The spec must be a regular Markdown file.")
     text = read("git", "show", f"{head}:{path}")
-    if not parse(path, text).tests:
-        raise Problem("For new submissions use only Product ask, Tests and Acceptance criteria.")
+    submission(path, text)
     return text
 
 

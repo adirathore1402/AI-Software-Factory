@@ -101,8 +101,8 @@ def test_pending_answers_are_bound_to_owner_round_and_head(draft, monkeypatch):
     assert final.ask == GOAL and final.tests == (
         "A report has a missing price.",
         "Owner decision: What should users see for a missing price? Answer: Not available",
-        "Missing: Not available.", "Zero: 0.",
     )
+    assert final.criteria == {"AC-01": "Do not show zero for missing prices."}
 
 
 def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monkeypatch):
@@ -129,6 +129,26 @@ def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monk
         specs.validate(validator, conflict)
     reviewed = validator.call_args.args[1]
     assert "Only approved workflows on main." in reviewed and "Any workflow can open a PR." in reviewed
+
+
+def test_goal_only_draft_needs_no_example_and_preserves_confirmed_decisions(draft):
+    current = clarify.snapshot(1, draft.event)
+    goal = "Show Unknown for a missing price and 0 for zero."
+    current["request"] = clarify.draft(PATH, f"# SPEC-002-r1\n## Product ask\n{goal}\n")
+    state = clarify.conversation(current, draft.event)
+    result = planner_example(current, state, "Goal-only")
+    text = clarify.completed(current, state, result)
+    assert "## Tests" not in text
+    spec = specs.submission(PATH, text)
+    assert spec.ask == goal and not spec.tests and len(spec.criteria) == 2
+    assert clarify.completed(current, state, {"criteria": result["criteria"]}) == text
+    result["tests"] = ["Open a report with no price and expect Unknown."]
+    assert clarify.completed(current, state, result) == text
+    state["answers"] = [{"kind": "detail", "question": "What if missing?", "answer": "Unknown"}]
+    updated = specs.submission(PATH, clarify.completed(current, state, result))
+    assert updated.tests == ("Owner decision: What if missing? Answer: Unknown",)
+    with pytest.raises(SystemExit):
+        clarify.completed(current, state, {"tests": [], "criteria": []})
 
 
 def test_clear_example_in_planner_contract_completes_without_questions(draft):

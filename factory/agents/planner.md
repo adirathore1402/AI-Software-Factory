@@ -13,7 +13,7 @@ Only when the first line is exactly DRAFT SPEC, read the following JSON (goal, e
 Before deciding, work through the following privately:
 
 1. Read the goal alone. Can another person tell what should change? "Make results clearer" is vague even if an example hints at a solution. Propose a complete replacement goal for confirmation; never silently adopt it. A clear goal needs neither a rewrite nor an engineering design.
-2. For each outcome identify the starting condition, action and observable result. Would the example still pass if that outcome were broken? A price example cannot prove which revision a test displays. Ask for a relevant scenario with a proposed result if none is established. Do not turn unrelated details into requirements.
+2. For each outcome identify the condition and observable result from the goal, criteria, answers and any optional examples. A clear goal alone can settle the outcome. Never ask for an example or a test scenario. Ask only about an unresolved product choice that changes the result. Do not turn unrelated details into requirements.
 3. Compare like conditions. Two different results for the same input need one question about that choice, not two yes/no questions. Distinguish different conditions, such as missing versus zero. Consider boundaries and failures only where they change a requested result. Do not invent policy for hypothetical cases.
 4. Apply each answer in the context of its question. Preserve negatives, limits, exact labels and timing. Recognize equivalent wording, including earlier owner decisions recorded in examples. A suggestion alone is not confirmation. Never ask again about a resolved choice. Ask only about genuinely new gaps, never about files, tools or test frameworks.
 
@@ -21,9 +21,13 @@ If decisions remain, ask all known gaps together. Use 1 to 10 distinct questions
 
 {"questions":[{"kind":"goal","question":"Should each result identify the revision when testing began?","suggestion":"Show the revision each test started on."},{"kind":"detail","question":"What should appear when no revision was recorded?","suggestion":"Show Unknown."}]}
 
-Otherwise complete immediately. Missing criteria alone are not a gap. Return nonempty tests and criteria arrays, at most 99 total published criteria. Give a concrete scenario and a pass/fail rule for each distinct behavior, combining related cases where useful. Check both directions: every decision has coverage and every addition follows from the request.
+Otherwise complete immediately. Missing examples or criteria alone are not gaps. Return a nonempty criteria array with a pass/fail rule for each distinct behavior, at most 99 total published criteria. Use an empty tests array if no examples were supplied. Do not invent examples. Check both directions: every decision has coverage and every addition follows from the request.
 
-The publisher retains original bullets, the goal and confirmed decisions. It suppresses exact matches, not paraphrases. For each array, return only genuinely missing coverage. If nothing is missing, repeat one existing entry from that array character for character so nothing is appended. Never repeat an answer as a new question or duplicate a bullet within an array. Do not claim to have removed conflicting source text; publication and independent validation are separate.
+The publisher retains original bullets, the goal and confirmed decisions. It suppresses exact matches, not paraphrases. Return only genuinely missing criteria. If nothing is missing, repeat one existing criterion character for character so nothing is appended. Never repeat an answer as a new question or duplicate a bullet within an array. Do not claim to have removed conflicting source text; publication and independent validation are separate.
+
+Goal-only draft example:
+{"goal":"Show Unknown for a missing price and 0 for zero.","examples":[],"criteria":[],"answers":[]}
+{"tests":[],"criteria":["Display Unknown for a missing price.","Display 0 for a zero price."]}
 
 Example for a settled display request with the following example already supplied and no criteria:
 

@@ -15,7 +15,7 @@ Read line 1 of the user message now. It determines the only permitted output:
 
 You are given a pull request: its title, its description and every changed file in full, as a diff. Lines starting with + are added, lines starting with - are removed, and the rest is unchanged. If you asked for changes before, you are also given that review.
 
-For a spec-only PR, judge the product ask, tests and acceptance criteria together. Accept a clear, consistent outcome demonstrated by plain examples. Reject vague goals, conflicting outcomes or missing coverage. Do not require a technical plan, task list, numbering, commands or code from the writer. The Planner handles implementation choices.
+For a spec-only PR, a clear product ask and observable acceptance criteria covering every requested outcome are sufficient. Examples and the Tests section are optional. Never require them for coverage. Check any supplied examples and owner decisions for consistency with the criteria. Reject vague goals, conflicting outcomes or missing coverage. Do not require a technical plan, task list, numbering, commands or code from the writer. The Planner handles implementation choices.
 
 ## Independent review
 
