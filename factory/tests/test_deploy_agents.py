@@ -1,7 +1,15 @@
+from contextlib import nullcontext
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
-from azure.core.exceptions import AzureError
+from azure.core.exceptions import AzureError, ResourceNotFoundError
 
 import deploy_agents
+import model_probe
 from telemetry import AGENTS
 
 
@@ -61,3 +69,111 @@ def test_azure_errors_are_shown_without_ids(monkeypatch):
     assert str(stopped.value) == "AZURE ERROR: Identity [id hidden] was refused"
     # Python would otherwise print the original error, with its IDs, above ours.
     assert stopped.value.__suppress_context__
+
+
+@pytest.fixture
+def release(monkeypatch, tmp_path):
+    events = []
+    wanted = {}
+    for name, model in [("one", "A"), ("two", "A"), ("three", "B"), ("unchanged", "C")]:
+        wanted[name] = deploy_agents.PromptAgentDefinition(model=model, instructions="new")
+
+    def get(name):
+        events.append(("read", name))
+        if name == "three":
+            raise ResourceNotFoundError()
+        live = wanted[name] if name == "unchanged" else deploy_agents.PromptAgentDefinition(
+            model=wanted[name].model, instructions="old")
+        return SimpleNamespace(versions=SimpleNamespace(latest=SimpleNamespace(version=1, definition=live)))
+
+    def create(name, definition):
+        assert definition is wanted[name]
+        events.append(("create", name))
+        return SimpleNamespace(version=2)
+
+    agents = SimpleNamespace(get=get, create_version=create)
+    monkeypatch.setattr(deploy_agents, "AIProjectClient", lambda **kw: nullcontext(SimpleNamespace(agents=agents)))
+    monkeypatch.setattr(deploy_agents, "AzureCliCredential", nullcontext)
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.invalid")
+    monkeypatch.setattr(deploy_agents, "load_dotenv", lambda path: None)
+    monkeypatch.setattr(deploy_agents, "FACTORY", tmp_path)
+    (tmp_path / "agents").mkdir()
+    for name in wanted:
+        (tmp_path / "agents" / f"{name}.md").touch()
+    monkeypatch.setattr(deploy_agents, "read_agent", lambda path: (path.stem, wanted[path.stem]))
+    monkeypatch.setattr(sys, "argv", ["deploy_agents.py", "--apply"])
+    return events, agents, wanted
+
+
+def test_release_checks_distinct_changed_models_before_any_write(release, monkeypatch):
+    events, _, wanted = release
+    monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))
+    deploy_agents.run()
+    assert events == [("read", name) for name in sorted(wanted)] + [
+        ("probe", "A"), ("probe", "B"), ("create", "one"), ("create", "three"), ("create", "two")]
+
+
+def test_preview_and_unchanged_release_never_probe_or_write(release, monkeypatch):
+    events, agents, wanted = release
+    monkeypatch.setattr(deploy_agents, "check_model", lambda model: pytest.fail("Unexpected check"))
+    monkeypatch.setattr(sys, "argv", ["deploy_agents.py"])
+    deploy_agents.run()
+    assert events == [("read", name) for name in sorted(wanted)]
+    agents.get = lambda name: SimpleNamespace(versions=SimpleNamespace(
+        latest=SimpleNamespace(version=1, definition=wanted[name])))
+    events.clear()
+    monkeypatch.setattr(sys, "argv", ["deploy_agents.py", "--apply"])
+    deploy_agents.run()
+    assert not events
+
+
+@pytest.mark.parametrize("failure", ["missing", "denied", "timeout"])
+def test_second_model_failure_prevents_all_writes(release, monkeypatch, capsys, failure):
+    events, _, _ = release
+
+    def run(command, **options):
+        assert options["check"] and options["stdout"] == options["stderr"] == subprocess.DEVNULL
+        events.append(("probe", command[-1]))
+        if command[-1] == "B":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(command, 1, stderr="PrivateTrace")
+            raise subprocess.CalledProcessError(1, command, stderr=f"{failure} PrivateTrace")
+
+    monkeypatch.setattr(deploy_agents.subprocess, "run", run)
+    with pytest.raises(SystemExit, match="readiness") as stopped:
+        deploy_agents.run()
+    assert [e for e in events if e[0] != "read"] == [("probe", "A"), ("probe", "B")]
+    assert stopped.value.__suppress_context__ and "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
+
+
+def test_release_enforces_deadline_even_if_probe_never_returns(release, monkeypatch, tmp_path, capfd):
+    events, _, _ = release
+    worker = tmp_path / "stalled.py"
+    worker.write_text("import time\nprint('PrivateTrace', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(deploy_agents, "PROBE", worker)
+    monkeypatch.setattr(deploy_agents, "PROBE_DEADLINE", 0.5)
+    start = time.monotonic()
+    with pytest.raises(SystemExit, match="readiness") as stopped:
+        deploy_agents.run()
+    assert isinstance(stopped.value.__context__, subprocess.TimeoutExpired)
+    assert time.monotonic() - start < 5
+    assert not any(kind == "create" for kind, _ in events)
+    assert "PrivateTrace" not in str(capfd.readouterr())
+
+
+@pytest.mark.parametrize("status,text,valid", [
+    ("completed", "READY", True), ("incomplete", "READY", False), ("completed", "", False),
+    ("completed", "READY ", False), ("completed", "PrivateTrace", False),
+])
+def test_probe_requires_one_completed_exact_reply(status, text, valid, capsys):
+    client = Mock()
+    message = SimpleNamespace(type="message", status="completed", role="assistant", phase="final_answer",
+                              content=[SimpleNamespace(type="output_text", text=text)])
+    create = client.with_options.return_value.responses.create
+    create.return_value = SimpleNamespace(status=status, error=None, incomplete_details=None,
+                                          output=[SimpleNamespace(type="reasoning"), message])
+    assert model_probe.ready(client, "B") is valid
+    client.with_options.assert_called_once_with(timeout=30, max_retries=0)
+    create.assert_called_once_with(model="B", input="Reply with exactly READY and nothing else.",
+                                   store=False, max_output_tokens=128)
+    assert "PrivateTrace" not in str(capsys.readouterr())
