@@ -196,8 +196,10 @@ def contains_verdict(items):
 def has_declaration(chunks):
     # A boundary may start or end a declaration, or split it mid-word.
     stream = "".join(chunks)
-    fence = (r"(?m)^ {0,3}(?:(`{3,})(?!`)[^`\r\n]*|(~{3,})(?!~)[^\r\n]*)\r?\n"
-             r"(?s:.*?)^ {0,3}(?(1)\1`*|\2~*)[ \t]*\r?$")
+    # A quoted fence ends at the same quote depth. Never hide an intervening
+    # unquoted line if the blockquote ended before the closing fence.
+    fence = (r"(?m)^((?: {0,3}>[ \t]?)*?) {0,3}(?:(`{3,})(?!`)[^`\r\n]*|(~{3,})(?!~)[^\r\n]*)\r?\n"
+             r"(?:\1[^\n]*\n)*?^\1 {0,3}(?(2)\2`*|\3~*)[ \t]*\r?$")
     stream = re.sub(fence, lambda match: re.sub(r"[^\r\n]", " ", match[0]), stream)
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
