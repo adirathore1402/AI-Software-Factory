@@ -41,7 +41,7 @@ def workflow_matches(run_id, sha, workflow):
     try:
         run = api(f"actions/runs/{run_id}")
     except subprocess.CalledProcessError:
-        return False
+        return None
     return run["head_sha"] == sha and run["path"] == f".github/workflows/{workflow}"
 
 
@@ -69,7 +69,13 @@ def checks(sha):
         bot = next(s for s in trusted if s["state"] == "failure")
     review = {"success": "approved", "failure": "changes requested", "error": "error"}.get(
         bot["state"] if bot else None, "pending")
-    conflict = (statuses and statuses[0] not in trusted) or (jobs and jobs[0] != job)
+    fallback = f"{URL}/commit/{sha}/checks"
+    link = (bot or {}).get("target_url") or ""
+    match = re.fullmatch(re.escape(URL) + r"/actions/runs/([0-9]+)", link)
+    verified = workflow_matches(match[1], sha, "approve.yml") if match else None
+    if not verified:
+        link = fallback
+    conflict = verified is False or (statuses and statuses[0] not in trusted) or (jobs and jobs[0] != job)
     if build == "failed" or review == "changes requested":
         action = "Make corrections on a new commit."
     elif conflict or build not in ("passed", "pending") or review == "error":
@@ -78,11 +84,6 @@ def checks(sha):
         action = "Wait for checks."
     else:
         action = "Await remaining merge checks."
-    fallback = f"{URL}/commit/{sha}/checks"
-    link = (bot or {}).get("target_url") or ""
-    match = re.fullmatch(re.escape(URL) + r"/actions/runs/([0-9]+)", link)
-    if not match or not workflow_matches(match[1], sha, "approve.yml"):
-        link = fallback
     lines = [f"- [Build: factory tests, sealed product tests, Bicep]({job['details_url'] if job else fallback}): {build}",
              f"- [Approval bot / Approver gate]({link}): {review}"]
     if conflict:
@@ -132,7 +133,14 @@ def releases(pr):
                     required.add(name)
     if rules is None:
         lines.append("- Release requirements unknown: verified policy unavailable.")
-    runs = api_list(f"actions/runs?head_sha={sha}&branch=main&per_page=100", "workflow_runs")
+    elif not required:
+        lines.append("- No release required.")
+    try:
+        runs = api_list(f"actions/runs?head_sha={sha}&branch=main&per_page=100", "workflow_runs")
+    except subprocess.CalledProcessError:
+        lines.extend(f"- Release {name}: required" for name in sorted(required))
+        lines.append("- Release evidence unavailable.")
+        return lines, "Investigate unavailable release evidence."
     seen = {}
     for run in sorted(runs, key=lambda r: r["id"]):
         if (run["head_sha"] == sha and run["head_branch"] == "main"
@@ -140,7 +148,7 @@ def releases(pr):
             seen.setdefault(run["path"], []).append(run)
     states = set()
     for name in sorted(names):
-        matches = seen.get(".github/workflows/" + name, [])
+        matches = seen.pop(".github/workflows/" + name, [])
         for run in matches:
             state = outcome(run)
             lines.append(f"- Release [{name}]({URL}/actions/runs/{run['id']}): {state}")
@@ -148,8 +156,10 @@ def releases(pr):
         if not matches and name in required:
             lines.append(f"- Release {name}: missing evidence")
             states.add("missing")
-    if rules is not None and not required:
-        lines.append("- No release required.")
+    if rules is None:
+        for candidates in seen.values():
+            for run in candidates:
+                lines.append(f"- Unclassified [merge run]({URL}/actions/runs/{run['id']}): {outcome(run)}")
     if states - {"passed", "pending", "missing"}:
         return lines, "Investigate the linked release."
     if "missing" in states:

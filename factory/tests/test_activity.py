@@ -49,7 +49,9 @@ def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
                                     "approved", "passed", "Await remaining"))
     assert "HiddenGoal" not in body and "PrivateTrace" not in body
     data["actions/runs/14"]["head_sha"] = "old"
-    assert "/runs/14" not in a.preview(branch, 21)[1]
+    mismatch = a.preview(branch, 21)[1]
+    assert "/runs/14" not in mismatch and "Investigate" in mismatch and "approved" in mismatch
+    data["actions/runs/14"]["head_sha"] = "A"
     pr["body"] = "Closes #20"
     assert "Implementation: unknown" in a.preview(branch, 21)[1]
     jobs = data["commits/A/check-runs"]
@@ -136,9 +138,11 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     assert "/runs/45" not in body and "No release required" not in body
     data["actions/runs"].append(dict(run, id=46, conclusion="success"))
     data["actions/runs"].append(dict(run, id=47, path=".github/workflows/publish.yml"))
+    data["actions/runs"].append(dict(run, id=50, path=".github/workflows/old.yml"))
     body = a.preview(branch, 21)[1]
     assert "/runs/44): failed" in body and "/runs/46): passed" in body and "Investigate" in body
     assert "/runs/47): failed" in body
+    assert "Unclassified" in body and "/runs/50): failed" in body and "old.yml" not in body
     pr.update(user=bot, merged_by=owner)
     data["actions/runs"] = []
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/foo.py"})
@@ -150,6 +154,18 @@ def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, mon
     body = a.preview(branch, 21)[1]
     assert "Opened by: automation" in body and "by: owner" in body and "missing evidence" in body
     assert "Investigate missing release evidence" in body
+    with monkeypatch.context() as patch:
+        read = a.api_list
+
+        def missing_runs(path, *args):
+            if path.startswith("actions/runs?"):
+                raise subprocess.CalledProcessError(1, "gh")
+            return read(path, *args)
+
+        patch.setattr(a, "api_list", missing_runs)
+        body = a.preview(branch, 21)[1]
+        assert "by: owner" in body and "Release evidence unavailable" in body
+        assert "release.yml: required" in body and "missing evidence" not in body
     monkeypatch.setattr(a, "changed_paths", lambda n: {"README.md"})
     assert "No release required" in a.preview(branch, 21)[1]
     pr.update(user=None, merged_by=dict(type="User", login="SampleAuthor"))
