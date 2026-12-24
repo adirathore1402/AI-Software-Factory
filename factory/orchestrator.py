@@ -192,15 +192,22 @@ def contains_verdict(items):
     # so a decision or an inline example split mid-word stays intact.
     messages = [[part.text for part in item.content if part.type == "output_text"]
                 for item in items if item.type == "message"]
-    stream = mask_fences("\n".join("".join(parts) for parts in messages))
-    chunks = []
+    blocks, positions = [], []
     offset = 0
     for parts in messages:
+        text = "".join(parts)
+        if not text:
+            continue
+        # Message breaks can start a block but cannot divide a fence marker.
+        if blocks and not (text[0] in "`~" and blocks[-1].endswith(text[0])):
+            blocks.append("\n")
+            offset += 1
+        blocks.append(text)
         for part in parts:
-            chunks.append(stream[offset:offset + len(part)])
+            positions.append(slice(offset, offset + len(part)))
             offset += len(part)
-        offset += 1
-    return has_declaration(chunks)
+    stream = mask_fences("".join(blocks))
+    return has_declaration([stream[position] for position in positions])
 
 
 def mask_fences(stream):
