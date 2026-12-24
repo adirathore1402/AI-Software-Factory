@@ -196,7 +196,8 @@ def contains_verdict(items):
 def has_declaration(chunks):
     # A boundary may start or end a declaration, or split it mid-word.
     stream = "".join(chunks)
-    fence = r"(?m)^ {0,3}(`{3,}|~{3,})(?![`~])[^\r\n]*\r?\n(?s:.*?)^ {0,3}\1[ \t]*\r?$"
+    fence = (r"(?m)^ {0,3}(?:(`{3,})(?!`)[^`\r\n]*|(~{3,})(?!~)[^\r\n]*)\r?\n"
+             r"(?s:.*?)^ {0,3}(?(1)\1`*|\2~*)[ \t]*\r?$")
     stream = re.sub(fence, lambda match: re.sub(r"[^\r\n]", " ", match[0]), stream)
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
@@ -243,6 +244,7 @@ def tracked_review(request, message, requirements):
             or contains_verdict(response.output)):
         reject_lookups(calls, "Unexpected verdict before task lookup")
     if (response.status != "completed" or len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
+            or getattr(calls[0], "status", None) not in (None, "completed")
             or not re.fullmatch(r"[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*", calls[0].arguments or "")):
         if not calls:
             print("get_task_context: missing")

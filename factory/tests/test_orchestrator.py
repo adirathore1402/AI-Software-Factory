@@ -354,6 +354,8 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
     ("``Example: ` means literal; ", "DECISION: APPROVE``", True),
     ("Example:\n```text\nDECI", "SION: APPROVE\n```", True),
     ("Example:\n```text\nDECI", "SION: APPROVE\n```\nDECISION: CHANGES", False),
+    ("Example:\n```text\nDECI", "SION: APPROVE\n````", True),
+    ("Example:\n```text\nDECI", "SION: APPROVE\n````\nDECISION: CHANGES", False),
     ("Example: \u2018The field\u2019s label is ", "DECISION: APPROVE\u2019.", True),
     ('The format example is "', 'DECISION: APPROVE".', True),
     (r'Example: "The field is \"', r'DECISION: APPROVE\"."', True),
@@ -379,6 +381,19 @@ def test_split_commentary_distinguishes_examples_from_verdicts(
             with pytest.raises(orchestrator.Stopped):
                 ask("Approver", "Check report")
             assert create.call_count == (1 if first_turn else 2)
+
+
+@pytest.mark.parametrize("status", ["incomplete", "in_progress"])
+def test_unfinished_call_never_receives_context(foundry, capsys, status):
+    first = lookup()
+    first.output[-1].status = status
+    create = foundry.client.responses.create
+    create.return_value = first
+    with orchestrator.connect(task_requirements="Pinned") as ask, pytest.raises(orchestrator.Stopped):
+        ask("Approver", "Check report")
+    assert create.call_count == 1
+    logs = capsys.readouterr().out
+    assert "get_task_context: failed" in logs and "get_task_context: success" not in logs
 
 
 @pytest.mark.parametrize("first_turn", [True, False])
