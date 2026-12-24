@@ -145,7 +145,8 @@ def test_late_results_do_not_get_a_second_wait_window(github, monkeypatch):
     assert github.statuses and not github.merges
 
 
-def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, monkeypatch):
+@pytest.mark.parametrize("policy_error", [True, False])
+def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, monkeypatch, policy_error):
     monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(merge_pr, "task_context", lambda *_: "verified")
@@ -166,8 +167,26 @@ def test_gate_refreshes_after_rerun_and_does_not_depend_on_reporting(github, mon
     monkeypatch.setattr(merge_pr, "api_list", results)
     monkeypatch.setattr(merge_pr, "publish_ready", refresh)
     monkeypatch.setattr(merge_pr.subprocess, "check_output", lambda *args, **kwargs: "main")
+    github.files = [{"filename": "product/src/example.py"}]
+    original_api = merge_pr.api
+    records = []
+
+    def record(path, *args):
+        if path == "git/refs":
+            records.append(args)
+            if policy_error:
+                raise OSError("unavailable")
+            return {}
+        result = original_api(path, *args)
+        if path.endswith("/merge"):
+            result["sha"] = "merged"
+        return result
+
+    monkeypatch.setattr(merge_pr, "api", record)
     merge_pr.main()
     assert reports == [3, 1] and len(github.merges) == 1
+    assert records == [("-f", "ref=refs/tags/factory-policy/merged", "-f", "sha=main")]
+    assert github.started == ["release.yml"]
 
 
 @pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])

@@ -165,17 +165,15 @@ jobs:
         run: python3 factory/activity.py
 
   merge:
-    needs: [review, reviewed]
-    if: >-
-      !cancelled() && needs.review.result == 'success' && needs.review.outputs.state == 'success' &&
-      github.event.pull_request.draft != true
+    needs: review
+    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
     timeout-minutes: 24
     # Never cancelled, so a merge is always followed by its releases.
     concurrency:
-      group: activity-${{ needs.review.outputs.branch }}
-      queue: max
+      group: merge-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
     permissions:
       actions: write
       checks: read

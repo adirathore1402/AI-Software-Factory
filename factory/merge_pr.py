@@ -166,7 +166,8 @@ def clean_up_branch(pr):
 def publish_ready(branch, number):
     try:
         subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "activity.py")],
-                       env={**os.environ, "ACTIVITY_BRANCH": branch, "TARGET_PR": str(number)},
+                       env={**os.environ, "ACTIVITY_BRANCH": branch, "TARGET_PR": str(number),
+                            "ACTIVITY_UPDATE_ONLY": "true"},
                        check=True, timeout=45)
     except (subprocess.SubprocessError, OSError):
         print("::warning::Activity refresh failed; the merge gate will recheck independently")

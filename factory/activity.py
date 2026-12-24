@@ -77,8 +77,8 @@ def check_history(sha, runs, trusted):
     for job in sorted(runs, key=lambda item: item["id"]):
         if not build_job(sha, [job]):
             continue
-        if job.get("created_at"):
-            events.setdefault(job["created_at"], {})["build"] = (job["id"], "pending")
+        if job.get("started_at"):
+            events.setdefault(job["started_at"], {})["build"] = (job["id"], "pending")
         if job.get("completed_at"):
             events.setdefault(job["completed_at"], {})["build"] = (job["id"], outcome(job))
     history = []
@@ -183,22 +183,21 @@ def progress(pr, writer):
             history = [s for s in evidence if s["context"] == "Approval bot" and s["created_at"] <= before]
             verdict = history[0] if history and not rejected(history) else None
             jobs = api_list(f"commits/{sha}/check-runs?filter=all&per_page=100", "check_runs")
-            # Without a queue timestamp a newer attempt might already have been waiting.
-            prior = build_job(sha, [j for j in jobs if not j.get("created_at") or j["created_at"] <= before])
-            if any(j.get("created_at", "") > before for j in jobs if j["name"] == "test"):
-                lines.append("- Latest checks include a post-merge rerun; see earlier evidence below.")
+            prior = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
+            newest = build_job(sha, jobs)
+            if newest and newest != prior:
+                if (newest.get("started_at") or "") > before:
+                    lines.append("- Latest checks include a post-merge rerun start; queue time unknown.")
+                else:
+                    lines.append("- Latest Build did not finish before merge.")
             if (verdict and verdict["state"] == "success" and (verdict["creator"] or {}).get("login") == BOT_LOGIN
                     and prior and prior.get("completed_at") and prior["completed_at"] <= before
                     and prior["conclusion"] == "success"):
                 link = verdict.get("target_url") or ""
                 if not re.fullmatch(re.escape(URL) + r"/actions/runs/[0-9]+", link):
                     link = f"{URL}/commit/{sha}/checks"
-                lines.append(f"- Before merge: [Build passed]({prior['details_url']}); [Approval bot approved]({link}).")
-            elif prior and not prior.get("created_at") and not prior.get("completed_at"):
-                earlier = build_job(sha, [j for j in jobs if j.get("completed_at") and j["completed_at"] <= before])
-                if earlier:
-                    lines.append(f"- [Earlier completed Build]({earlier['details_url']}): {outcome(earlier)}. "
-                                 "Rerun queue time unknown.")
+                lines.append(f"- Completed before merge: [Build passed]({prior['details_url']}); "
+                             f"[Approval bot approved]({link}).")
         lines.append(f"- [Merged]({URL}/commit/{merge}) by: {role(pr['merged_by'])}")
         states = set()
         automated = (pr["merged_by"] or {}).get("login") == BOT_LOGIN
@@ -248,6 +247,9 @@ def existing(number):
 
 def write(number, comment, body):
     if not comment:
+        if os.getenv("ACTIVITY_UPDATE_ONLY") == "true":
+            print("::warning::Awaiting initial activity publication")
+            return None
         return api(f"issues/{number}/comments", "-X", "POST", "-f", "body=" + body)
     if comment["body"] != body:
         api(f"issues/comments/{comment['id']}", "-X", "PATCH", "-f", "body=" + body)
@@ -293,7 +295,7 @@ def refresh(branch, requested=0):
         bound = []
         for item in pulls:
             try:
-                request_record(branch, f"Closes #{number}", item["head"]["sha"], merged=bool(item.get("merged_at")))
+                request_record(branch, f"Closes #{number}", item["head"]["sha"], reporting=True)
             except (Problem, subprocess.CalledProcessError):
                 print("::warning::Excluded unverified product candidate")
             else:
@@ -336,7 +338,7 @@ def refresh(branch, requested=0):
             writer = "Chat-assisted (reported)" if declared == ["Chat-assisted"] else "unknown"
     else:
         require(pr, "Missing generated PR")
-        issue, original = request_record(branch, body, pr["head"]["sha"], merged=pr["merged"])
+        issue, original = request_record(branch, body, pr["head"]["sha"], reporting=True)
         number = issue["number"]
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"

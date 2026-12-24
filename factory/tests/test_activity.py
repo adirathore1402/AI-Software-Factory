@@ -161,6 +161,12 @@ def test_product_authorship_is_limited_to_original(work, monkeypatch):
     issue.update(title="Edited after merge", state="open")
     with pytest.raises(product.Problem, match="requirements changed"):
         product.verified_issue(pr["head"]["ref"], pr["body"], "A")
+    pr.update(merged=False)
+    data["commits/A/statuses"].append(dict(context="Approval bot", state="failure", creator=dict(login=a.BOT_LOGIN)))
+    a.refresh(pr["head"]["ref"], 21)
+    assert all("changes requested" in data[f"issues/{n}/comments"][0]["body"] for n in (20, 21))
+    data["commits/A/statuses"].clear()
+    pr.update(merged=True)
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/example.py"})
     data["actions/workflows/release.yml/runs"] = [dict(head_sha="M", head_branch="main", event="push",
         id=3, status="completed", conclusion="success")]
@@ -224,26 +230,25 @@ def test_delayed_build_event_keeps_premerge_evidence_and_failed_release(work, mo
         "issues/comments/20", "issues/comments/21", "issues/comments/20", "issues/comments/21"]
     for n in (20, 21):
         text = data[f"issues/{n}/comments"][0]["body"]
-        assert "Before merge: [Build passed]" in text and "Approval bot approved" in text
+        assert "Completed before merge: [Build passed]" in text and "Approval bot approved" in text
         assert "Release failed" in text and "/runs/3" in text and "requirements unknown" in text
     pr.update(merged_by=dict(type="User", login="SampleAuthor"))
     jobs = data["commits/A/check-runs"]
     jobs.append(dict(jobs[0], id=2, details_url=a.URL + "/actions/runs/1/job/2",
                      status="in_progress", completed_at=None, conclusion=None, started_at="2026-01-03T00:00:00Z"))
     a.refresh(branch, 21)
-    assert "Before merge:" not in data["issues/20/comments"][0]["body"]
-    assert "Earlier completed Build" in data["issues/20/comments"][0]["body"]
-    jobs[-1]["created_at"] = "2026-01-03T00:00:00Z"
+    assert "queue time unknown" in data["issues/20/comments"][0]["body"]
+    jobs[-1].update(status="completed", completed_at="2026-01-03T00:02:00Z", conclusion="success")
     data["actions/workflows/release.yml/runs"][0]["conclusion"] = "success"
     monkeypatch.setattr(a, "changed_paths", lambda n: {"product/src/example.py"})
     a.refresh(branch, 21)
     for n in (20, 21):
         text = data[f"issues/{n}/comments"][0]["body"]
-        assert "post-merge rerun" in text and "Before merge:" in text and "**Next:** Complete." in text
+        assert "post-merge rerun" in text and "Completed before merge:" in text and "**Next:** Complete." in text
     jobs.pop()
     data["commits/A/statuses"].insert(0, dict(data["commits/A/statuses"][0], state="failure"))
     a.refresh(branch, 21)
-    assert "Before merge:" not in data["issues/20/comments"][0]["body"]
+    assert "Completed before merge:" not in data["issues/20/comments"][0]["body"]
 
 
 @pytest.mark.parametrize("finished,first", [
@@ -297,13 +302,17 @@ def test_history_uses_concurrent_results_and_groups_ties(work):
     retry = dict(job, id=2, details_url=a.URL + "/actions/runs/1/job/2")
     assert a.check_history("A", [failed, retry], reviews[:1]) == [
         "Build failed; review pending", "Build passed; review pending", "Build passed; review approved"]
+    retry.update(started_at="02", completed_at="04")
+    assert a.check_history("A", [failed, retry], reviews[:1]) == [
+        "Build failed; review pending", "Build pending; review pending", "Build pending; review approved",
+        "Build passed; review approved"]
 
 
 def test_review_job_writes_open_state_before_merge_without_authorizing_it(work):
     import yaml
     path = a.Path(a.__file__).parents[1] / ".github" / "workflows" / "approve.yml"
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
-    assert "reviewed" in jobs["merge"]["needs"] and "needs.reviewed" not in jobs["merge"]["if"]
+    assert jobs["merge"]["needs"] == "review" and "needs.reviewed" not in jobs["merge"]["if"]
     assert "activity.py" in jobs["reviewed"]["steps"][-1]["run"]
     assert "merge" in jobs["merged"]["needs"] and "merged" not in jobs["merge"]["needs"]
     branch, pr, data = work

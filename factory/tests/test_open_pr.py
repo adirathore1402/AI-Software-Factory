@@ -92,6 +92,7 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path, ready, conflict):
     assert done.returncode == 0, done.stderr
     head = git("--git-dir", str(remote), "rev-parse", "agent/issue-7")
     assert git("--git-dir", str(remote), "rev-parse", tag) == head
+    assert git("--git-dir", str(remote), "rev-parse", "refs/tags/factory-origin/7/32-9") == head
     message = git("--git-dir", str(remote), "log", "-1", "--format=%B", head)
     expected = hashlib.sha256('[32,7,9,"Add double","Double \u00e9\\r\\n"]'.encode()).hexdigest()
     assert message.endswith(f"Factory-request: {expected}") and "Double " not in message
