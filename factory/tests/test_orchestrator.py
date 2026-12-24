@@ -352,6 +352,8 @@ def test_commentary_parts_keep_verdict_boundaries_and_quotes(foundry, first_turn
     ("Checking\n", "**DECISION: CHANGES**", False),
     ("Checking\n", "DECISION: **CHANGES**", False),
     ("``Example: ` means literal; ", "DECISION: APPROVE``", True),
+    ("Example:\n```text\nDECI", "SION: APPROVE\n```", True),
+    ("Example:\n```text\nDECI", "SION: APPROVE\n```\nDECISION: CHANGES", False),
     ("Example: \u2018The field\u2019s label is ", "DECISION: APPROVE\u2019.", True),
     ('The format example is "', 'DECISION: APPROVE".', True),
     (r'Example: "The field is \"', r'DECISION: APPROVE\"."', True),
@@ -377,6 +379,20 @@ def test_split_commentary_distinguishes_examples_from_verdicts(
             with pytest.raises(orchestrator.Stopped):
                 ask("Approver", "Check report")
             assert create.call_count == (1 if first_turn else 2)
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
+def test_refusal_blocks_tracked_review(foundry, first_turn):
+    first = lookup()
+    first.output.extend(response(("commentary", "Checking")).output[1:])
+    last = response(("final_answer", "DECISION: APPROVE\nSUMMARY: OK\nPROBLEMS: none"))
+    turn = first if first_turn else last
+    turn.output[-1].content.append(SimpleNamespace(type="refusal", refusal="Cannot review"))
+    create = foundry.client.responses.create
+    create.side_effect = [first, last]
+    with orchestrator.connect(task_requirements="Pinned") as ask, pytest.raises(orchestrator.Stopped):
+        ask("Approver", "Check report")
+    assert create.call_count == (1 if first_turn else 2)
 
 
 @pytest.mark.parametrize("first_turn", [True, False])

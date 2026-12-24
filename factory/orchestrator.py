@@ -196,6 +196,8 @@ def contains_verdict(items):
 def has_declaration(chunks):
     # A boundary may start or end a declaration, or split it mid-word.
     stream = "".join(chunks)
+    fence = r"(?m)^ {0,3}(`{3,}|~{3,})(?![`~])[^\r\n]*\r?\n(?s:.*?)^ {0,3}\1[ \t]*\r?$"
+    stream = re.sub(fence, lambda match: re.sub(r"[^\r\n]", " ", match[0]), stream)
     # Match complete inline examples across parts, never across logical lines.
     breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     # Consume escapes in pairs so an even number of backslashes leaves a real delimiter.
@@ -224,12 +226,20 @@ def has_declaration(chunks):
     return False
 
 
+def invalid_message(item):
+    return item.type == "message" and (
+        getattr(item, "status", "completed") != "completed"
+        or any(part.type != "output_text" for part in item.content)
+    )
+
+
 def tracked_review(request, message, requirements):
     """Only a fresh, argument-free read of this review's verified assignment can precede a verdict."""
     history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + message}]
     response = request("Approver", history.copy())
     calls = [item for item in response.output if item.type == "function_call"]
-    if (any(item.type == "message" and item.phase != "commentary" for item in response.output)
+    if (any(invalid_message(item) for item in response.output)
+            or any(item.type == "message" and item.phase != "commentary" for item in response.output)
             or contains_verdict(response.output)):
         reject_lookups(calls, "Unexpected verdict before task lookup")
     if (response.status != "completed" or len(calls) != 1 or calls[0].name != "get_task_context" or not calls[0].call_id
@@ -249,7 +259,8 @@ def tracked_review(request, message, requirements):
     if result.status != "completed":
         raise Stopped("Tracked task review did not complete")
     messages = [item for item in result.output if item.type == "message"]
-    if (not messages or messages[-1].phase not in (None, "final_answer")
+    if (not messages or any(invalid_message(item) for item in messages)
+            or messages[-1].phase not in (None, "final_answer")
             or any(item.phase != "commentary" for item in messages[:-1])
             or contains_verdict(messages[:-1])):
         raise Stopped("Expected one final tracked review verdict")
