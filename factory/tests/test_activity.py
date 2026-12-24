@@ -5,6 +5,7 @@ import pytest
 
 import activity as a
 import product_request as product
+import spec_issues
 from checks import Problem
 
 
@@ -19,7 +20,14 @@ def work(monkeypatch):
     records = {"pulls/21": pr, "pulls": [], "issues/20": {"state": "open"},
                "commits/A/check-runs": [], "commits/A/statuses": [],
                "actions/runs": [], "git/matching-refs/tags/factory-policy/M": []}
-    monkeypatch.setattr(a, "tracked", lambda *_: ("abc", 20))
+    prefix = f"tags/factory-task/{branch.removeprefix('task/')}/"
+    records["git/ref/" + prefix + "claim"] = dict(object=dict(sha="abc"))
+    records["git/matching-refs/" + prefix] = [
+        dict(ref="refs/" + prefix + name, object=dict(sha="abc")) for name in ("claim", "issue-20-42")]
+    records["issues/20"].update(id=42, number=20, user=dict(login=a.BOT_LOGIN), body="HiddenGoal")
+    records["contents/specs/SPEC-036-r1.md?ref=abc"] = dict(encoding="base64", content=base64.b64encode(
+        b"# SPEC-036-r1\n\n## Product ask\n\nHiddenGoal\n\n## Acceptance criteria\n\n- Show the report.").decode())
+    monkeypatch.setattr(spec_issues, "api", records.__getitem__)
     monkeypatch.setattr(a, "api", records.__getitem__)
     monkeypatch.setattr(a, "api_list", lambda path, *args: records[path.partition("?")[0]])
     return branch, pr, records
@@ -28,7 +36,8 @@ def work(monkeypatch):
 def test_preview_tracks_only_verified_head_and_does_not_copy_prose(work):
     branch, pr, data = work
     issue, report = a.preview(branch)
-    assert issue == 20 and "SPEC-036-r1" in report and "Waiting for a PR" in report
+    assert issue == 20 and "/blob/abc/specs/SPEC-036-r1.md" in report and "Waiting for a PR" in report
+    assert "/issues/20" in report and "HiddenGoal" not in report
     data["pulls"].append(pr)
     with pytest.raises(SystemExit, match="existing PR"):
         a.preview(branch)
@@ -91,6 +100,9 @@ def test_only_visible_directives_count_regardless_of_position(work):
     pr["body"] = "[Closes #20](https://example.org/issues/22)"
     with pytest.raises(SystemExit, match="visible"):
         a.preview(branch, 21)
+    pr["body"] = "This is not a directive: Closes #20"
+    with pytest.raises(SystemExit, match="visible"):
+        a.preview(branch, 21)
 
 
 def test_missing_workflow_records_keep_independent_status(work, monkeypatch):
@@ -147,7 +159,7 @@ def test_unavailable_check_lists_do_not_hide_merge_or_release(work, monkeypatch)
     assert "by: owner" in report and "/runs/44): failed" in report and "Investigate" in report
 
 
-def test_refuse_fork_missing_task_record_and_closed_waiting_state(work, monkeypatch):
+def test_refuse_fork_missing_task_record_and_closed_waiting_state(work):
     branch, pr, data = work
     pr["head"]["repo"] = {"full_name": "other/repo"}
     with pytest.raises(SystemExit, match="Wrong PR"):
@@ -155,9 +167,25 @@ def test_refuse_fork_missing_task_record_and_closed_waiting_state(work, monkeypa
     data["issues/20"]["state"] = "closed"
     with pytest.raises(SystemExit, match="closed"):
         a.preview(branch)
-    monkeypatch.setattr(a, "tracked", lambda *_: a.require(False, "Missing record"))
-    with pytest.raises(SystemExit, match="Missing record"):
+    pr["head"]["repo"] = {"full_name": a.FACTORY_REPO}
+    data["issues/20"]["id"] = 43
+    with pytest.raises(SystemExit, match="identity"):
+        a.preview(branch, 21)
+    data["git/matching-refs/tags/factory-task/SPEC-036-r1/T01/"].pop()
+    with pytest.raises(SystemExit, match="Inconsistent task records"):
         a.preview(branch)
+
+
+def test_tagged_task_must_exist_in_the_pinned_spec(work):
+    branch, pr, data = work
+    other = branch.replace("T01", "T02")
+    pr["head"]["ref"] = other
+    prefix = "tags/factory-task/SPEC-036-r1/T02/"
+    data["git/ref/" + prefix + "claim"] = dict(object=dict(sha="abc"))
+    data["git/matching-refs/" + prefix] = [
+        dict(ref="refs/" + prefix + name, object=dict(sha="abc")) for name in ("claim", "issue-20-42")]
+    with pytest.raises(SystemExit, match="not assigned"):
+        a.preview(other, 21)
 
 
 def test_release_evidence_never_crosses_merges_or_implies_known_policy(work, monkeypatch):
@@ -238,7 +266,8 @@ def test_verified_closed_product_is_reportable_but_never_authorized(work, monkey
     original = "a" * 40
     branch = "agent/issue-20"
     pr["head"].update(ref=branch, sha=original)
-    pr.update(user=dict(type="Bot", login=a.BOT_LOGIN), body="Closes #20")
+    pr.update(user=dict(type="Bot", login=a.BOT_LOGIN),
+              body="## What and why\n\nCloses #20. Built by the factory from that issue.")
     issue = dict(id=25, number=20, state="closed", title="Private", body="HiddenGoal", user=dict(id=7))
     data["issues/20"] = issue
     data["git/ref/tags/factory-request/issue-20"] = dict(object=dict(type="commit", sha=original))
@@ -248,10 +277,17 @@ def test_verified_closed_product_is_reportable_but_never_authorized(work, monkey
     monkeypatch.setattr(product, "api", data.__getitem__)
     body = a.preview(branch, 21)[1]
     assert "factory Developer" in body and "later edits" not in body and "HiddenGoal" not in body
+    assert "Opened by: automation" in body and "/issues/20" in body and "/pull/21" in body
+    assert f"/commit/{original}" in body
     with pytest.raises(Problem):
         product.verified_issue(branch, pr["body"], original)
     pr["head"]["sha"] = "A"
-    assert "later edits unknown" in a.preview(branch, 21)[1]
+    body = a.preview(branch, 21)[1]
+    assert "later edits unknown" in body and "factory Developer (original proposal)" in body
+    data[f"compare/{original}...A"]["status"] = "diverged"
+    with pytest.raises(Problem, match="descend"):
+        a.preview(branch, 21)
+    data[f"compare/{original}...A"]["status"] = "ahead"
     issue["body"] = "Changed"
     with pytest.raises(Problem):
         a.preview(branch, 21)

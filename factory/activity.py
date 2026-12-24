@@ -12,7 +12,7 @@ from github_api import BOT_LOGIN, api, api_list
 from merge_pr import changed_paths, rejected
 from project import parse_project
 from product_request import closing_issues, request_record
-from spec_issues import require, tracked
+from spec_issues import load_spec, require, tracked
 from specs import FACTORY_REPO
 
 URL = f"https://github.com/{FACTORY_REPO}"
@@ -206,8 +206,8 @@ def preview(branch, number=0):
     task = TASK.fullmatch(branch)
     require(task or PRODUCT.fullmatch(branch), "Unsupported activity branch")
     pr = api(f"pulls/{int(number)}") if number else None
-    if pr:
-        require(pr["number"] == number and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
+    if number:
+        require(pr and pr["number"] == number and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
                 and (pr["head"]["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
         body = pr["body"] or ""
         visible = visible_text(body)
@@ -215,6 +215,7 @@ def preview(branch, number=0):
     if task:
         key, part = task.groups()
         sha, issue = tracked(key, part)
+        require(part in load_spec(key, sha).tasks, "Task not assigned in recorded specification")
         source = f"[{key}]({URL}/blob/{sha}/specs/{key}.md) / {part}"
         if pr:
             require(closing_issues(body) == [str(issue)], "Wrong task link")
@@ -231,9 +232,12 @@ def preview(branch, number=0):
         request, original = request_record(branch, body, head)
         issue = request["number"]
         source = f"[Original proposal]({URL}/commit/{original})"
-        writer = "factory Developer (original proposal)" + ("; later edits unknown" if head != original else "")
+        writer = "factory Developer (original proposal)"
+        if head != original:
+            writer += "; later edits unknown"
     if pr:
-        require(closing_issues(visible) == [str(issue)], "Missing visible closing directive")
+        require(re.findall(r"^Closes #([0-9]+)(?=\.?(?:\s|$))", visible, re.M | re.I) == [str(issue)],
+                "Missing visible closing directive")
     lines = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", ""]
     if not pr:
         return issue, "\n".join([*lines, "**Next:** Waiting for a PR."])
