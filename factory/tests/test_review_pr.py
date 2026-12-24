@@ -139,8 +139,9 @@ def run_main(monkeypatch, tmp_path):
 
     def run(ask):
         @contextmanager
-        def connect(*, verbatim=False, assignment=""):
+        def connect(*, verbatim=False, assignment="", validation=False):
             run.verbatim = verbatim
+            run.validation = validation
             yield ask
 
         if ask is not None:
@@ -425,9 +426,14 @@ def test_prior_hints_require_host_authorship_and_exact_format():
 
 
 @pytest.mark.parametrize("verdict, expected", [
-    ("DECISION: APPROVE", True),
+    ("APPROVE", True),
+    ("DECISION: APPROVE", False),
     ("DECISION: APPROVE\nDECISION: CHANGES", False),
-    ("DECISION: CHANGES AMBIGUOUS", False),
+    ("AMBIGUOUS", False),
+    ("SAFETY", False),
+    ("FEASIBILITY", False),
+    ("CONTRADICTION", False),
+    ("COVERAGE", False),
     ("unrecognized response", False),
 ])
 def test_spec_requires_an_explicit_pass_before_approval(run_main, monkeypatch, verdict, expected):
@@ -437,9 +443,19 @@ def test_spec_requires_an_explicit_pass_before_approval(run_main, monkeypatch, v
 
     def ask(agent, text):
         called.append(agent)
-        return verdict if agent == "Spec-Validator" else "DECISION: APPROVE"
+        if agent == "Approver":
+            return "DECISION: APPROVE"
+        if verdict.startswith("DECISION:"):
+            return verdict
+        call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
+                               arguments=json.dumps({"result": verdict}), status="completed")
+        return SimpleNamespace(status="completed", output=[SimpleNamespace(type="reasoning"), call])
 
     comment, state = run_main(ask)
+    assert run_main.validation
+    if not expected and verdict in review_pr.specs.RESULTS:
+        assert f"Spec Validator requested changes: {verdict}." in comment
+    assert "unrecognized response" not in comment
     assert called == (["Spec-Validator", "Approver"] if expected else ["Spec-Validator"])
     assert state == ("state=success\n" if expected else "state=failure\n")
     assert ("Spec Validator: approved." in comment) == expected

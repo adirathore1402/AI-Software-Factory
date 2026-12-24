@@ -180,7 +180,7 @@ def main():
         previous = last_review(pr["comments"])
         if requirement:
             requirement = with_prior_findings(requirement, previous)
-        with connect(verbatim=bool(issue), assignment=requirement) as ask:
+        with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:
                 specs.validate(ask, spec)
             approved, explanation = review(

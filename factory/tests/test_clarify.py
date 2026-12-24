@@ -124,7 +124,9 @@ def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monk
     assert "Owner decision: What happens next? Answer: Open a PR." in tests
     result["criteria"] = ["Any workflow can open a PR."]
     conflict = clarify.completed(current, state, result)
-    validator = Mock(return_value="DECISION: CHANGES CONTRADICTION")
+    call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
+                           arguments='{"result":"CONTRADICTION"}', status="completed")
+    validator = Mock(return_value=SimpleNamespace(status="completed", output=[call]))
     with pytest.raises(Problem, match="CONTRADICTION"):
         specs.validate(validator, conflict)
     reviewed = validator.call_args.args[1]

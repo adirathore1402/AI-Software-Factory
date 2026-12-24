@@ -249,6 +249,26 @@ def test_only_the_final_answer_is_used(items, expected):
     assert orchestrator.final_answer(response(*items)) == expected
 
 
+def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(foundry):
+    result = response()
+    result.output.append(MagicMock(type="function_call"))
+    client = foundry.client
+    client.with_options.return_value.responses.create.return_value = result
+    client.responses.create.side_effect = [response((None, "Independent")), result, result]
+    with orchestrator.connect(validation=True) as ask:
+        assert ask("Spec-Validator", "spec") is result
+        assert ask("Approver", "changes") == "Independent"
+    client.with_options.assert_called_once_with(timeout=60, max_retries=0)
+    client.with_options.return_value.responses.create.assert_called_once_with(input="spec", store=False)
+    with orchestrator.connect(question=True) as ask:
+        assert ask("Spec-Validator", "FACTORY QUESTION") is result
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
+        ask("Spec-Validator", "spec")
+    with orchestrator.connect(validation=True, question=True) as ask, pytest.raises(orchestrator.Stopped):
+        ask("Spec-Validator", "spec")
+    assert client.responses.create.call_count == 3
+
+
 def test_only_question_mode_receives_function_calls(foundry):
     result = response()
     result.output.append(MagicMock(type="function_call"))
