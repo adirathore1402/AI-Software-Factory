@@ -18,13 +18,15 @@ URL = f"https://github.com/{FACTORY_REPO}"
 OWNER = FACTORY_REPO.split("/")[0]
 TASK = re.compile(r"task/(SPEC-[0-9]{3}-r[1-9][0-9]{0,3})/(T[0-9]{2})")
 PRODUCT = re.compile(r"agent/issue-[1-9][0-9]*")
-CLOSING = (r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+"
-           r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b")
+CLOSING = "Closes #"
+CLOSING_WORD = r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+$"
 DECLARATION = "Implementation:"
 
 
 def role(actor):
-    login = (actor or {}).get("login")
+    if not isinstance(actor, dict):
+        return "unknown"
+    login = actor.get("login")
     if not isinstance(login, str) or not login.strip() or login.casefold() == "ghost":
         return "unknown"
     if actor.get("type") == "Bot":
@@ -45,13 +47,19 @@ class RenderedLines(HTMLParser):
         self.issue_url = issue_url
         self.stack = []
         self.parts = []
+        self.paragraph = 0
+        self.closings = 0
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
         if (self.stack == ["p"] and tag == "a" and attributes.get("href") == self.issue_url
                 and "issue-link" in (attributes.get("class") or "").split()):
+            # GitHub reports one reference even if several directives close the same Issue.
+            self.closings += bool(re.search(CLOSING_WORD, "".join(self.parts[self.paragraph:]), re.I))
             self.stack.append("issue-link")
             return
+        if not self.stack:
+            self.paragraph = len(self.parts)
         if self.stack == ["p"]:
             self.parts.append("\n" if tag == "br" else "\0")
         if tag not in self.VOID:
@@ -70,42 +78,50 @@ class RenderedLines(HTMLParser):
             self.parts.append(data)
 
 
-def plain_directives(body, issue_url):
-    """Return (closings, declarations) that GitHub shows as plain top-level lines.
-
-    Each candidate source line is tagged before GitHub renders it. The tag proves which source
-    line produced a visible line, so an example cannot vouch for an escaped or encoded lookalike.
-    Each result is (text, literal), where literal means the source line has exactly that text.
-    """
-    tag = "x" + secrets.token_hex(8)
-    source = []
-
-    def mark(match):
-        source.append(match[2].rstrip())
-        return f"{match[1]}{tag}n{len(source) - 1} {match[2]}"
-
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
-    tagged = re.sub(rf"^( {{0,3}})((?:{CLOSING}|{DECLARATION}).*)$", mark, text, flags=re.I | re.M)
+def render(text, issue_url):
+    """Return (top-level paragraph text, closing count) from GitHub's Markdown converter."""
     # This endpoint only converts text. It stores nothing on GitHub.
     result = subprocess.run(
         ["gh", "api", "markdown", "--input", "-"], check=True, capture_output=True, encoding="utf-8",
-        input=json.dumps({"text": tagged, "mode": "gfm", "context": FACTORY_REPO}))
+        input=json.dumps({"text": text, "mode": "gfm", "context": FACTORY_REPO}))
     rendered = RenderedLines(issue_url)
     rendered.feed(result.stdout)
     rendered.close()
-    closings, declarations = [], []
-    for line in "".join(rendered.parts).split("\n"):
-        match = re.fullmatch(rf"(?:{tag}n([0-9]+) )?(.*)", line.strip())
-        if not match or "\0" in line:
-            continue
-        number, shown = match.groups()
-        # A trailing backslash is a Markdown line break, not text.
-        literal = number is not None and source[int(number)] in (shown, shown + "\\")
-        if re.match(CLOSING, shown, re.I):
-            closings.append((shown, literal))
-        elif re.match(DECLARATION, shown, re.I):
-            declarations.append((shown, literal))
-    return closings, declarations
+    return "".join(rendered.parts), rendered.closings
+
+
+def plain_directives(body, issue_url):
+    """Return (closing count, closing line, declaration) that GitHub shows as plain text.
+
+    A line is None unless readers see exactly one of its kind and it is genuine: when its source
+    line alone is tagged, the tag appears before the same literal text and nothing else changes.
+    An example therefore cannot vouch for an escaped or encoded lookalike. The tag's escaped
+    underscore stays escaped inside raw HTML, which is not a Markdown paragraph.
+    """
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    original, count = render(text, issue_url)
+
+    def only_line(start):
+        shown = [line for line in original.split("\n") if re.match(rf"\s*{start}", line, re.I) and "\0" not in line]
+        if len(shown) != 1:
+            return None
+        pattern = re.compile(rf"^([ \t]*)({start}.*)$", re.I | re.M)
+        candidates = list(pattern.finditer(text))
+        tag = f"x{secrets.token_hex(8)}"
+        numbers = iter(range(len(candidates)))
+        # Rendering all tags together finds the visible candidates, but can also expose a link label.
+        located, _ = render(pattern.sub(lambda m: f"{m[1]}{tag}\\_{next(numbers)} {m[2]}", text), issue_url)
+        for number in re.findall(rf"^\s*{tag}_([0-9]+) ", located, re.M):
+            match = candidates[int(number)]
+            visible, _ = render(f"{text[:match.start(2)]}{tag}\\_ {text[match.start(2):]}", issue_url)
+            line = visible.partition(f"{tag}_ ")[2].split("\n")[0].strip()
+            # A trailing backslash is a Markdown line break, not text.
+            if (visible.replace(f"{tag}_ ", "") == original and line == shown[0].strip()
+                    and match[2].rstrip() in (line, line + "\\")):
+                return line
+        return None
+
+    return count, only_line(CLOSING), only_line(DECLARATION)
 
 
 def verify_links(pr, issue):
@@ -129,13 +145,10 @@ def verify_links(pr, issue):
     require(links["headRefOid"] == pr["head"]["sha"] and links["body"] == pr["body"] and
             refs["totalCount"] == 1 and [item["url"] for item in refs["nodes"]] == [url],
             "GitHub closing records do not match the Issue and head")
-    # GitHub counts linked Issues, not directives: two lines can close the same Issue.
-    closings, declarations = plain_directives(pr["body"] or "", url)
-    require(len(closings) == 1 and closings[0][1], "Expected one visible closing directive")
-    closing = closings[0][0]
-    match = re.fullmatch(pattern, closing, re.I)
-    require(match and match[1] == str(issue), "Expected one visible closing directive")
-    return closing, declarations
+    count, closing, declaration = plain_directives(pr["body"] or "", url)
+    match = re.fullmatch(pattern, closing or "", re.I)
+    require(count == 1 and match and match[1] == str(issue), "Expected one visible closing directive")
+    return closing, declaration
 
 
 def revision(sha):
@@ -145,6 +158,8 @@ def revision(sha):
 
 def preview(branch, number=None):
     require(os.environ.get("GH_REPO") == FACTORY_REPO, "Wrong repository")
+    # Every gh call follows GH_HOST, but the report links to github.com.
+    require(os.environ.get("GH_HOST", "github.com") == "github.com", "Wrong GitHub host")
     task = TASK.fullmatch(branch)
     require(task or PRODUCT.fullmatch(branch), "Unsupported activity branch")
     if number is not None:
@@ -153,6 +168,7 @@ def preview(branch, number=None):
         head = pr["head"]
         require(pr["number"] == number and pr["base"]["ref"] == "main" and head["ref"] == branch
                 and (head["repo"] or {}).get("full_name") == FACTORY_REPO, "Wrong PR")
+        require(isinstance(pr["merged"], bool), "Unknown merge state")
         sha = revision(head["sha"])
     if task:
         key, part = task.groups()
@@ -168,10 +184,9 @@ def preview(branch, number=None):
     else:
         require(number is not None, "Missing generated PR")
         issue = int(branch.split("-")[-1])
-    closing, declarations = verify_links(pr, issue)
+    closing, declaration = verify_links(pr, issue)
     if task:
-        reported = declarations == [("Implementation: Chat-assisted", True)]
-        writer = "Chat-assisted (reported)" if reported else "unknown"
+        writer = "Chat-assisted (reported)" if declaration == "Implementation: Chat-assisted" else "unknown"
     else:
         _, original = request_record(branch, closing, sha)
         source = f"[Original proposal]({URL}/commit/{original})"
@@ -193,7 +208,8 @@ def main():
         raise SystemExit("Usage: python factory/activity.py BRANCH [PR_NUMBER]")
     try:
         _, report = preview(args[0], int(args[1]) if len(args) == 2 else None)
-    except (Problem, SystemExit, subprocess.CalledProcessError, OSError, KeyError, TypeError, ValueError):
+    except (Problem, SystemExit, subprocess.CalledProcessError, OSError, AttributeError, LookupError, TypeError,
+            ValueError):
         raise SystemExit("Cannot verify factory activity. Check the branch, PR and identity records.") from None
     print(report)
 

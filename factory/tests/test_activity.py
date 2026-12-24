@@ -22,12 +22,14 @@ def github_html(text):
     """Imitate the GitHub markup this preview relies on: Issue links and math containers."""
     html = MarkdownIt().enable(["table", "strikethrough"]).render(text)
     html = re.sub(r"<p>(\$\$.*?\$\$)</p>", r"<p><math-renderer>\1</math-renderer></p>", html, flags=re.S)
-    return re.sub(r"(?<=[ >])#([0-9]+)", rf'<a class="issue-link js-issue-link" href="{a.URL}/issues/\1">#\1</a>', html)
+    link = rf'<a class="issue-link js-issue-link" href="{a.URL}/issues/\1">#\1</a>'
+    return re.sub(rf"(?<=[\s>])(?:#|GH-|{a.URL}/issues/)([0-9]+)", link, html)
 
 
 @pytest.fixture
 def work(monkeypatch):
     monkeypatch.setenv("GH_REPO", a.FACTORY_REPO)
+    monkeypatch.delenv("GH_HOST", raising=False)
     pr = dict(number=21, head=dict(ref=TASK, sha=HEAD, repo=dict(full_name=a.FACTORY_REPO)),
               base=dict(ref="main"), body="Closes #20\nImplementation: Chat-assisted\nPrivateTrace",
               user=OWNER, merged=False)
@@ -84,9 +86,11 @@ def test_waiting_only_for_open_unstarted_assignment(work):
         a.preview(TASK, 21)
 
 
-@pytest.mark.parametrize("change", ["fork", "branch", "base", "head", "links", "body", "unavailable"])
+@pytest.mark.parametrize("change", ["fork", "branch", "base", "head", "links", "other issue", "task", "body", "host",
+                                    "malformed", "merge state", "unavailable"])
 def test_cli_rejects_inconsistent_evidence_without_partial_output(work, monkeypatch, capsys, change):
     pr, data = work
+    branch = TASK
     if change == "fork":
         pr["head"]["repo"]["full_name"] = "other/repo"
     elif change == "branch":
@@ -97,14 +101,28 @@ def test_cli_rejects_inconsistent_evidence_without_partial_output(work, monkeypa
         data["closing"]["headRefOid"] = PIN
     elif change == "links":
         data["closing"]["closingIssuesReferences"].append(dict(url=f"{a.URL}/issues/22"))
+    elif change == "other issue":
+        data["closing"]["closingIssuesReferences"] = [dict(url=f"{a.URL}/issues/22")]
+    elif change == "task":
+        # The claim and Issue are valid, but the pinned specification has no T02.
+        branch = pr["head"]["ref"] = TASK.replace("T01", "T02")
+        records = {key: value for key, value in data.items() if "/T01/" in key}
+        data.update(json.loads(json.dumps(records).replace("/T01/", "/T02/")))
     elif change == "body":
         pr["body"] = "```\nCloses #20\n```"
+    elif change == "host":
+        monkeypatch.setenv("GH_HOST", "github.example.org")
+    elif change == "merge state":
+        pr["merged"] = None
+    elif change == "malformed":
+        monkeypatch.setattr(a.subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, "null"))
     else:
         del data["pulls/21"]
-    monkeypatch.setattr(sys, "argv", ["activity.py", TASK, "21"])
+    monkeypatch.setattr(sys, "argv", ["activity.py", branch, "21"])
     with pytest.raises(SystemExit) as stopped:
         a.main()
     assert stopped.value.code and capsys.readouterr().out == ""
+    assert str(stopped.value).startswith("Cannot verify factory activity.")
     assert "PrivateTrace" not in str(stopped.value)
 
 
@@ -137,7 +155,8 @@ def test_role_labels_are_independent_and_do_not_copy_submitted_content(work):
     assert "/pull/21" in body and f"/commit/{HEAD}" in body and "Merged" not in body
     assert "Opened by: owner" in body and "Chat-assisted (reported)" in body and "PrivateTrace" not in body
     actors = [(OWNER, "owner"), (BOT, "automation"), (dict(type="User", login="SampleAuthor"), "contributor"),
-              (None, "unknown"), (dict(type="User", login="ghost"), "unknown"), (dict(type="Bot"), "unknown")]
+              (None, "unknown"), ("SampleAuthor", "unknown"), (dict(type="User", login="ghost"), "unknown"),
+              (dict(type="Bot"), "unknown")]
     for opener, opened in actors:
         for merger, merged in actors:
             pr.update(user=opener, merged=True, merged_by=merger, merge_commit_sha=MERGE)
@@ -211,12 +230,14 @@ def test_html_quote_across_paragraphs_cannot_claim_authorship_or_duplicate_closu
 
 def test_html_cannot_manufacture_a_plain_paragraph_or_line_break(work):
     pr, _ = work
-    for body in ("<p>Closes #20</p>", "Closes #20<br>Implementation: Chat-assisted"):
+    for body in ("<p>Closes #20</p>", '<p align="center">\nCloses #20\n</p>',
+                 "Closes #20<br>Implementation: Chat-assisted"):
         pr["body"] = body
         with pytest.raises(SystemExit, match="visible"):
             a.preview(TASK, 21)
-    pr["body"] = "Closes #20\n\n<p>Implementation: Chat-assisted</p>"
-    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+    for declaration in ("<p>Implementation: Chat-assisted</p>", "<p>\nImplementation: Chat-assisted\n</p>"):
+        pr["body"] = f"Closes #20\n\n{declaration}"
+        assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
 def test_display_math_neither_establishes_nor_displaces_plain_lines(work):
@@ -251,15 +272,50 @@ def test_lookalikes_cannot_borrow_a_literal_line_from_any_example(work, example)
         assert "Implementation: unknown" in a.preview(TASK, 21)[1]
 
 
+def test_multiline_link_labels_are_not_plain_lines(work):
+    pr, _ = work
+    declaration = "Implementation: Chat-assisted"
+    for line, before in ((declaration, "Closes #20"), ("Closes #20", declaration)):
+        label = f"[Notes\n{line}\n]"
+        for example in (f"{label}\n\n[Notes {line}]: https://example.org",
+                        f"[Notes {line}]\n\n{label}: https://example.org"):
+            pr["body"] = f"{before}\n\n{example}"
+            if line == declaration:
+                assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+            else:
+                with pytest.raises(SystemExit, match="visible"):
+                    a.preview(TASK, 21)
+            # The same example does not displace a genuine line elsewhere.
+            pr["body"] = f"Closes #20\n\n{declaration}\n\n{example}"
+            assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+
+
+def test_rendered_context_decides_which_source_lines_are_plain(work):
+    pr, _ = work
+    declaration = "Implementation: Chat-assisted"
+    fields = f"Closes #20\n    {declaration}"
+    many = "```\n" + f"Closes #20\n{declaration}\n" * 25 + "```"
+    for body in (fields, f"{fields}\n\n{many}", f"{many}\n\n{fields}"):
+        pr["body"] = body
+        assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
+    pr["body"] = f"Closes #20\n\n    {declaration}"
+    assert "Implementation: unknown" in a.preview(TASK, 21)[1]
+
+
 def test_only_plain_declarations_count_even_when_github_deduplicates_the_issue(work):
     pr, _ = work
     pr["body"] = ("Closes #20\n\nImplementation: Chat-assisted\n\n"
                   "Implementation: [Notes](https://example.org)")
     assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
-    for duplicate in ("Fixes #20", "Resolves: #20", f"Closed {a.URL}/issues/20"):
+    for duplicate in ("Fixes #20", "Resolves: #20", f"Closed {a.URL}/issues/20", "This also fixes #20.",
+                      "See [notes](https://example.org), which closes GH-20", "This resolves\n#20"):
         pr["body"] = f"Closes #20\n\n{duplicate}"
         with pytest.raises(SystemExit, match="visible"):
             a.preview(TASK, 21)
+    for separate in ("Details are in #20. An example is `fixes #20`.", "It is close\n\n---\n\n#20 has details",
+                     "It is close\n\n#20 has details"):
+        pr["body"] = f"Closes #20\n\n{separate}"
+        assert a.preview(TASK, 21)[0] == 20
 
 
 def test_product_history_is_not_authorization(work):
