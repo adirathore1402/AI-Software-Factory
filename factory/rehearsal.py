@@ -215,8 +215,9 @@ def switch(db, revision):
 def save(db, report, outcome, action):
     report.update(outcome=outcome, next_action=action, switches=service(db)[1],
                   smoke_result=SMOKE[1] if report["smoke_ok"] else None)
-    db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?, ?)",
-               (report["run"], outcome, json.dumps(report)))
+    payload = json.dumps(report)
+    db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)",
+               (report["run"], outcome, payload, hashlib.sha256(payload.encode()).digest()))
     db.commit()
     return report
 
@@ -254,7 +255,9 @@ def release_records():
     return [dict(run=r.run, revision=r.revision, sha256=DIGEST[r.revision]) for r in EVIDENCE]
 
 
-def recorded(run, outcome, payload):
+def recorded(run, outcome, payload, checksum):
+    if not isinstance(payload, str) or hashlib.sha256(payload.encode()).digest() != checksum:
+        raise ValueError("changed local rehearsal record")
     report = json.loads(payload)
     if (not isinstance(report, dict) or type(report.get("run")) is not int or report["run"] != run
             or report.get("outcome") != outcome or report.get("notice") != NOTICE
@@ -264,24 +267,35 @@ def recorded(run, outcome, payload):
 
 
 def promote(db, run, trial):
-    if db.execute("SELECT 1 FROM runs WHERE outcome IS NULL OR outcome NOT IN "
-                  "('promoted','failed','blocked','incident','switching','recovering')").fetchone():
-        raise ValueError("unknown state")
-    previous = db.execute("SELECT outcome, report FROM runs WHERE run=?", (run,)).fetchone()
-    if previous and previous[0] not in ("switching", "recovering"):
-        return recorded(run, *previous)
-    pending = db.execute("SELECT run, outcome, report FROM runs WHERE outcome IN ('switching', 'recovering')").fetchall()
-    if pending:
-        (record,) = pending
-        report = recorded(*record)
+    previous = pending = None
+    unresolved = False
+    for row in db.execute("SELECT run, outcome, report, checksum FROM runs"):
+        record = recorded(*row)
+        outcome = record["outcome"]
+        if outcome in ("switching", "recovering"):
+            if pending is not None:
+                raise ValueError("multiple unfinished switches")
+            pending = record
+        elif outcome in ("promoted", "failed", "blocked", "incident"):
+            unresolved |= outcome == "incident"
+            if record["run"] == run:
+                previous = record
+        else:
+            raise ValueError("unknown state")
+    if previous is not None:
+        return previous
+    if pending is not None:
+        report = pending
         observed = observe(db)
         report["restart_observed"] = observed[0]
+        if unresolved:
+            return incident(db, report)
         return recover(db, report, observed)
 
     report = dict(notice=NOTICE, run=run, trial=trial, detected_ns=None, recovery_ns=None,
                   slow_recovery=None, healthy=None, candidate=None, served=None, smoke_ok=False,
                   releases=release_records())
-    if db.execute("SELECT 1 FROM runs WHERE outcome='incident'").fetchone():
+    if unresolved:
         return save(db, report, "blocked", "Resolve local incident first.")
     report["served"], report["smoke_ok"] = observe(db)
     if report["served"] != OLD or not report["smoke_ok"]:
@@ -342,7 +356,7 @@ def rehearse(run, trial="promote", *, baseline=OLD, destination="local", spend=F
                 stage()
                 db.execute("CREATE TABLE service(revision TEXT, switches INTEGER)")
                 db.execute("INSERT INTO service VALUES (?, 0)", (OLD,))
-                db.execute("CREATE TABLE runs(run INTEGER PRIMARY KEY, outcome TEXT, report TEXT)")
+                db.execute("CREATE TABLE runs(run INTEGER PRIMARY KEY, outcome TEXT, report TEXT, checksum BLOB)")
                 db.commit()
             return promote(db, run, trial)
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):

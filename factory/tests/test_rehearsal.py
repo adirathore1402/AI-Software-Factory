@@ -286,6 +286,19 @@ def test_restart_observes_before_recovery_and_never_starts_second_run(local):
     assert router() == ((r.OLD, 2), (r.OLD, True))
 
 
+def test_changed_completed_result_is_neither_replayed_nor_used_to_authorize_a_switch(local):
+    assert r.rehearse(1, "rollback")["outcome"] == "failed"
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        report = json.loads(db.execute("SELECT report FROM runs WHERE run=1").fetchone()[0])
+        report["next_action"] = "private"
+        db.execute("UPDATE runs SET report=? WHERE run=1", (json.dumps(report),))
+        db.commit()
+    for run in ("1", "2"):
+        result = cli(run)
+        assert result["outcome"] == "blocked" and "private" not in json.dumps(result)
+    assert router()[0] == (r.OLD, 2)
+
+
 @pytest.mark.parametrize("field,value", [("run", 2), ("outcome", "promoted"), ("releases", [])])
 def test_conflicting_interrupted_record_cannot_switch(local, field, value):
     assert r.rehearse(1, "interrupt")["outcome"] == "switching"
