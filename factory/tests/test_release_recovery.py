@@ -43,7 +43,7 @@ def test_stop_no_change_activation_and_restoration_are_distinct():
 def test_lost_reply_and_unrelated_or_incomplete_proof_keep_both_blocked(capsys):
     record = app()
     current = receipt(record, dict(record["intended"], served=record["revision"], smoke=True))
-    cases = [None, {"acknowledged": True}, {"workflow": "success"}, dict(current, settled=False),
+    cases = [None, {"acknowledged": True}, {"workflow": "success"},
              dict(current, operation="e" * 32), dict(current, run=41), dict(current, kind="agents")]
     for field, value in (("smoke", False), ("served", "c" * 40), ("deployment", "private"),
                          ("package", "e" * 64), ("revision", "a" * 40)):
@@ -53,6 +53,18 @@ def test_lost_reply_and_unrelated_or_incomplete_proof_keep_both_blocked(capsys):
         assert result["outcome"] == "uncertain" and result["blocked"]
         assert result["unresolved"] == ["app"] and "private" not in str(result)
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("snapshot", ["previous", "intended"])
+def test_pending_operation_is_not_resolved_by_exact_app_observation(snapshot):
+    record = app()
+    state = record[snapshot]
+    proof = receipt(record, dict(state, served=state["revision"], smoke=True))
+    result = replay(record, dict(proof, settled=False))
+    assert result["blocked"] and result["outcome"] == "uncertain"
+    assert result["verified"] == ["app"] and result["unresolved"] == []
+    assert "settlement" in result["next_action"]
+    assert not replay(record, proof)["blocked"]
 
 
 @pytest.mark.parametrize("field", ["previous", "intended", "affected", "operation", "previous_verified"])
@@ -98,7 +110,13 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     conflict = deepcopy(previous)
     conflict[0] = dict(new[0], definition=dict(definition, instructions="different"))
     assert replay(dict(record, previous=conflict), full)["blocked"]
-    assert replay(record, dict(full, settled=False))["blocked"]
+    incomplete = replay(record, dict(full, observed=observed[:-1], settled=False))
+    assert incomplete["blocked"] and incomplete["verified"] == [first, second]
+    assert incomplete["unresolved"] == [observed[-1]["role"]]
+    complete = replay(record, dict(full, settled=False))
+    assert complete["blocked"] and complete["outcome"] == "uncertain"
+    assert complete["verified"] == sorted(AGENTS) and complete["unresolved"] == []
+    assert "settlement" in complete["next_action"]
     observed[-1]["definition"]["instructions"] = "different"
     mismatch = replay(record, full)
     assert mismatch["blocked"] and mismatch["outcome"] == "uncertain"

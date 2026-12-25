@@ -110,6 +110,8 @@ Evidence must independently identify that same kind, run, revision and operation
 
 An incomplete stop record stays blocked. For a partial update, a draft, unavailable or incomplete observation leaves that role unresolved without losing other confirmed changes. When every affected role matches, a missing or different unchanged role still blocks recovery and is named separately. A complete match lists every verified target, even when nothing changed.
 
+`verified` and `unresolved` describe targets, not settlement. A pending operation with an exact snapshot can have no unresolved targets and still be `uncertain` and `blocked`. Wait for settlement and observe again. Never decide whether to proceed from the target lists alone.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.

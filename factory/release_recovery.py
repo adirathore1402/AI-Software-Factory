@@ -105,10 +105,9 @@ def replay(record, evidence=None):
     if kind == "app" and previous["app"][1] == intended["app"][1] and previous["app"][2] != revision:
         return report
 
-    if not record["attempted"]:
-        if evidence is None:
-            return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
-    else:
+    if not record["attempted"] and evidence is None:
+        return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
+    if record["attempted"]:
         report["next_action"] = "Block app and agent activation; reconcile this operation."
     identity = {key: record[key] for key in ("kind", "run", "revision", "operation")}
     if (type(evidence) is not dict or evidence.keys() != identity.keys() | {"settled", "observed"}
@@ -118,6 +117,10 @@ def replay(record, evidence=None):
     current = state(evidence["observed"], True)
     if current is None:
         return report
+    if record["attempted"] and not evidence["settled"] and current in (previous, intended):
+        # An exact snapshot is evidence about targets, not proof the operation has ended.
+        return dict(report, verified=sorted(valid), unresolved=[],
+                    next_action="Block app and agent activation; wait for settlement and observe again.")
     if not record["attempted"]:
         if not evidence["settled"] or current not in (previous, intended):
             return report
@@ -130,15 +133,11 @@ def replay(record, evidence=None):
         outcome = "activated"
     else:
         confirmed = {t for t in changed if t in current and current[t] == intended[t]}
-        if confirmed:
-            missing = changed - confirmed
-            if missing:
-                report.update(outcome="partial", verified=sorted(confirmed), unresolved=sorted(missing))
-            else:
-                # All changes were seen, but a different role or settlement is still outstanding.
-                outstanding = {t for t in valid - changed if t not in current or current[t] != intended[t]}
-                if outstanding:
-                    report.update(verified=sorted(confirmed), unresolved=sorted(outstanding))
+        if confirmed == changed:
+            outstanding = {t for t in valid - changed if t not in current or current[t] != intended[t]}
+            report.update(verified=sorted(confirmed), unresolved=sorted(outstanding))
+        elif confirmed:
+            report.update(outcome="partial", verified=sorted(confirmed), unresolved=sorted(changed - confirmed))
         return report
     return dict(report, outcome=outcome, blocked=False, verified=sorted(valid),
                 unresolved=[], next_action="Review verified state; no activation performed.")
