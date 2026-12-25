@@ -87,6 +87,17 @@ With `factory` on the Python import path, call [agent_evidence.compare](factory/
 
 Read the result's `matched` boolean and `reason`. A match is neither deployment evidence on its own nor permission to release. No service calls or changes are made. Run `python -m pytest factory/tests/test_agent_evidence.py` to exercise matches, failed lookups, partial updates and rollback with local definitions.
 
+## Check a release revision offline
+
+Call [release_identity.matches](factory/release_identity.py) with the expected `target` (`app` or `agents`), `run`, `attempt` and `checkpoint`. The last three are positive decimal strings. Supply four plain records with string fields, as in the [offline examples](factory/tests/test_release_identity.py). All four identify the factory repository, `refs/heads/main` and target. The last three also identify the run and attempt.
+
+- `request`: a `push` event supplies `after`. A `workflow_dispatch` supplies an explicit `revision` and `source` of `manual` or `merge`. A merge also needs the independently confirmed `confirmed_merge` commit.
+- `workflow`: the event, full release workflow reference on main and run revision. The app uses `release.yml`; agents use `release-agents.yml`.
+- `build`: the same release workflow reference, the `build` job, its `success` conclusion and tested revision.
+- `observation`: the current checkpoint, checked-out commit (`checkout`) and observed main head (`main`). Use a new checkpoint after waiting and immediately before each activation, with a fresh observation from the same attempt.
+
+Only identical full lowercase commit IDs qualify. `False` means stop; `True` means the supplied evidence matches, not permission to deploy. The caller must supply trusted records and advance the checkpoint. This check cannot independently observe live state. Run `python -m pytest factory/tests/test_release_identity.py` for both targets.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
