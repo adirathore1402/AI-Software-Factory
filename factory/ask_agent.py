@@ -12,11 +12,9 @@ from azure.core.exceptions import AzureError
 from mcp.shared.exceptions import McpError
 from openai import OpenAIError, RateLimitError
 
-import azure_mcp
-import github_mcp
-import learn_mcp
 import orchestrator
 from checks import Problem, check_secrets
+from mcp_clients import azure as azure_mcp, github as github_mcp, learn as learn_mcp
 from specs import FACTORY_REPO
 from telemetry import AGENTS
 

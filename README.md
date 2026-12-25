@@ -8,6 +8,18 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
+The reusable clients are in [factory/mcp_clients/](factory/mcp_clients/). Run them through the commands below, not as standalone modules. The [question command](factory/ask_agent.py) selects one source. For the offline tests, install the factory dependencies and run the listed commands from the repository root. They simulate responses without a model, credentials or a live server.
+
+| Client | Run | Test offline |
+| --- | --- | --- |
+| [GitHub](factory/mcp_clients/github.py) | Run **Actions > Check GitHub MCP** on `main` for the pinned README check, or choose **GitHub** in **Ask a factory agent** for a question. | `python -m pytest factory/tests/test_github_mcp.py` |
+| [Microsoft Learn](factory/mcp_clients/learn.py) | Run **Actions > Ask a factory agent** on `main`, select **managed-identities** as the source, leave records blank and ask what managed identities are. | `python -m pytest factory/tests/test_ask_agent.py -k learn` |
+| [Azure](factory/mcp_clients/azure.py) | With the [local setup below](#ask-for-a-live-foundry-version-locally), run `python factory/ask_agent.py --azure-version Developer` and ask for the latest version. | `python -m pytest factory/tests/test_ask_agent.py -k "azure or local"` |
+
+The GitHub check runs `python factory/github_mcp.py` at the checkout root with `github-mcp-server` on PATH, the Python packages in `factory/mcp-requirements.txt`, and the workflow's `GITHUB_REPOSITORY`, `GITHUB_SHA` and `GITHUB_PERSONAL_ACCESS_TOKEN` environment variables. It needs no Azure packages or Azure credentials. It exits successfully only if the pinned root lists README.md and the pinned file matches the checkout.
+
+Run `python -m pytest factory/tests/test_github_mcp.py factory/tests/test_ask_agent.py` for all three clients, including question routing and project selection.
+
 Learn answers display short excerpts from the public pages chosen by the agent, rather than model prose that could repeat a private question.
 
 The **source** menu defaults to GitHub. For public Microsoft Learn evidence, select `managed-identities` or `azure-functions`, leave records blank and ask about that topic. Only a fixed public query and official Learn result addresses go to Learn. The question goes to the selected Foundry agent, not to the documentation service. Compare the `microsoft_docs_fetch` page keys with the cited links. Documentation is not evidence of live deployment state.
@@ -94,6 +106,27 @@ A failed trial rechecks the predecessor rather than reporting its earlier smoke 
 For a separate incident trial, run `1 incident` instead of `1 rollback` in a fresh private working directory using the absolute script path. This also injects a wrong revision with a correct answer after restoration. Expect `incident`, no confirmed recovery time and a persistent block on new switches. Stop and investigate uncertain state; do not delete the journal to retry. After a completed exercise, archive the entire rehearsal directory privately before starting an independent one.
 
 Each version gets two identical passes over 100 synthetic additions. Inspect `healthy` and `candidate`: 200 measurements each, no wrong successes, at most two failures each. `p95_ns` is the 190th shortest including failures (timeouts count at the one-second deadline, assessed on return). Candidate p95 must be at most 1.5 times the positive predecessor p95. Real local timings vary; a failed gate never switches. `recovery_ns` measures failure detection through verified restoration using the local wall clock across restarts; `slow_recovery` flags five minutes or more. Run `python -B -m pytest factory/tests/test_rehearsal.py -q -p no:cacheprovider --tb=short` for deterministic boundaries and restart tests.
+
+## Check agent release or rollback evidence offline
+
+With `factory` on the Python import path, call [agent_evidence.compare](factory/agent_evidence.py) with two lists of plain records: the intended snapshot (or saved predecessor for rollback) and independently obtained observations. Include every factory role exactly once in each list, even unchanged roles.
+
+- Expected: `{"role": "Planner", "version": 4, "definition": definition}`. Use a positive integer version and the complete prompt definition from `as_dict()`: model, instructions, kind, reasoning with effort, function tools and all other recorded settings. Keep JSON value types and list order; object field order is immaterial.
+- Observed: the same fields plus `enabled=True`, `active=True`, `draft=False`. A different version with identical instructions fails. Do not fill in missing flags or substitute an update receipt.
+- For a previously absent role, pair `{"role": "Planner", "absent": True}` with `{"role": "Planner", "confirmed_absent": True}` only after confirmed absence. A failed lookup is not confirmation. Extra record fields, including pending updates, are refused.
+
+Read the result's `matched` boolean and `reason`. A match is neither deployment evidence on its own nor permission to release. No service calls or changes are made. Run `python -m pytest factory/tests/test_agent_evidence.py` to exercise matches, failed lookups, partial updates and rollback with local definitions.
+
+## Check a release revision offline
+
+Call [release_identity.matches](factory/release_identity.py) with the expected `target` (`app` or `agents`), `run`, `attempt` and `checkpoint`. The last three are positive decimal strings. Supply four plain records with string fields, as in the [offline examples](factory/tests/test_release_identity.py). Bind all four, including the request receipt, to the same factory repository, `refs/heads/main`, target, full workflow reference, run and attempt.
+
+- `request`: a `push` event supplies `after`. A `workflow_dispatch` supplies an explicit `revision` and `source` of `manual` or `merge`. A merge also needs the independently confirmed `confirmed_merge` commit.
+- `workflow`: the event, run revision and, for dispatches, the independently recorded `source`. A manual request cannot replace a merge request. The app uses `release.yml`; agents use `release-agents.yml`.
+- `build`: the same release workflow reference, the `build` job, its `success` conclusion and tested revision.
+- `observation`: the current checkpoint, checked-out commit (`checkout`) and observed main head (`main`). Use a new checkpoint after waiting and immediately before each activation, with a fresh observation from the same attempt.
+
+Only identical full lowercase commit IDs qualify. `False` means stop; `True` means the supplied evidence matches, not permission to deploy. The caller must supply trusted records and advance the checkpoint. This check cannot independently observe live state. Run `python -m pytest factory/tests/test_release_identity.py` for both targets.
 
 ## Run the tests
 
