@@ -199,6 +199,7 @@ verified = verify(revision, payload, digest)
 ```
 
 `build` reads committed `product/app.py` and `product/src` without executing them.
+The ZIP timestamp comes from the selected commit alone; no parent history is required.
 It uses literal paths even when the calling shell enables Git globbing or case-insensitive matching. It adds
 `version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
 hand off only its returned bytes. A `PackageError` means stop, including when objects are

@@ -67,6 +67,17 @@ def test_wrong_payload_digest_or_commit(revision):
             verify(revision, candidate, checksum)
 
 
+def test_package_needs_only_the_selected_snapshot_not_its_parent(revision):
+    git("commit", "--allow-empty", "-m", "selected release")
+    selected = git("rev-parse", "HEAD")
+    payload, digest = build(selected)
+    Path(".git", "objects", revision[:2], revision[2:]).rename(Path("unavailable-parent"))
+    assert build(selected) == (payload, digest)
+    assert verify(selected, payload, digest) == payload
+    with pytest.raises(PackageError):
+        build(revision)
+
+
 def test_reject_non_commits_and_missing_objects(revision, capsys):
     for value in ("main", revision[:8], "A" * 40, "0" * 40, git("rev-parse", "HEAD^{tree}")):
         with pytest.raises(PackageError):

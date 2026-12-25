@@ -96,7 +96,9 @@ def build(revision: str) -> tuple[bytes, str]:
             raise PackageError("Invalid commit tree.")
         _object("tree", root[5:])
         files = _sources(revision)
-        seconds = int(_git("show", "-s", "--no-show-signature", "--format=%ct", revision, "--"))
+        # Git show can read the parent even with the patch suppressed.
+        seconds = int(_git("log", "--no-walk", "--no-patch", "--no-show-signature",
+                           "--format=%ct", revision, "--"))
         stamp = time.gmtime(min(max(seconds, 315532800), 4354819198))[:6]  # ZIP years 1980-2107
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
