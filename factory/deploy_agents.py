@@ -5,7 +5,10 @@ python factory/deploy_agents.py --apply  create new versions of changed agents
 """
 
 import argparse
+import hashlib
+import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +21,7 @@ from azure.identity import AzureCliCredential
 from dotenv import load_dotenv
 from openai import OpenAIError
 
+import release
 import specs
 from checks import Problem
 from orchestrator import hide_azure_details
@@ -176,6 +180,44 @@ def check_validator(project, definition=None, *, version=None):
         print("Spec Validator: all three evaluations passed.")
 
 
+def definitions():
+    return [read_agent(path) for path in sorted((FACTORY / "agents").glob("*.md"))]
+
+
+def fingerprint(agents):
+    values = {name: definition.as_dict() if definition else None for name, definition in agents.items()}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def version_number(value):
+    version = str(value)
+    release.require(re.fullmatch("[1-9][0-9]*", version))
+    return version
+
+
+def verify_active(project, wanted, versions):
+    for name, definition in wanted.items():
+        try:
+            active = project.agents.get(name).versions.latest
+        except ResourceNotFoundError:
+            release.require(definition is None and name not in versions)
+            continue
+        release.require(definition is not None and version_number(active.version) == versions[name]
+                        and not changed_fields(active.definition, definition))
+        print(f"{name}: verified active version {versions[name]}", flush=True)
+
+
+def checked_definitions(revision):
+    from telemetry import AGENTS
+
+    paths = ["factory/agents", ".github/skills/pr-review/SKILL.md", "factory/*.py"]
+    release.require(not release.command("git", "status", "--porcelain", "--untracked-files=all", "--", *paths))
+    release.require(not release.command("git", "diff", "--name-only", revision, "--", *paths))
+    agents = definitions()
+    release.require(len(agents) == len(AGENTS) and set(dict(agents)) == AGENTS)
+    return agents
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="update Foundry")
@@ -186,41 +228,82 @@ def main():
     if not endpoint:
         raise SystemExit("Set FOUNDRY_PROJECT_ENDPOINT in the .env file")
 
-    agents = [read_agent(path) for path in sorted((FACTORY / "agents").glob("*.md"))]
+    if apply:
+        def activate(gate):
+            try:
+                deploy(endpoint, gate)
+            except (AzureError, OpenAIError, yaml.YAMLError) as error:
+                raise SystemExit("Agent service or definition unavailable.") from error
+
+        release.execute("agents", activate)
+    else:
+        deploy(endpoint, None)
+
+
+def deploy(endpoint, gate):
+    agents = checked_definitions(gate.revision) if gate else definitions()
+    wanted = dict(agents)
+    target = fingerprint(wanted)
+    versions, previous = {}, {}
 
     with AzureCliCredential() as credential, AIProjectClient(
-        endpoint=endpoint, credential=credential, allow_preview=True
+        endpoint=endpoint, credential=credential, allow_preview=True, retry_total=0
     ) as project:
         changes = []
         for name, definition in agents:
             try:
                 latest = project.agents.get(name).versions.latest
             except ResourceNotFoundError:
+                previous[name] = None
                 status = "new agent"
             else:
+                versions[name] = version_number(latest.version)
+                previous[name] = latest.definition
                 fields = changed_fields(latest.definition, definition)
                 if not fields:
-                    print(f"{name}: no changes (version {latest.version})")
+                    print(f"{name}: no changes (version {versions[name]})")
                     continue
-                status = f"changed: {', '.join(fields)} (now version {latest.version})"
+                status = f"changed (now version {versions[name]})"
 
             changes.append((name, definition, status))
 
-        if not apply:
+        if not gate:
             for name, _, status in changes:
                 print(f"{name}: {status}. Add --apply to update Foundry.")
             return
+
+        baseline = fingerprint(previous)
+        for name, _, status in changes:
+            print(f"{name}: {status}", flush=True)
+        if gate.recover:
+            release.require(len(versions) == len(agents))
+            check_validator(project, version=versions["Spec-Validator"])
+            verify_active(project, previous, versions)
+            return gate.reconcile(baseline)
 
         for model in dict.fromkeys(definition.model for _, definition, _ in changes):
             check_model(model)
         for name, definition, _ in changes:
             if name == "Spec-Validator":
                 check_validator(project, definition)
-        for name, definition, status in changes:
+        if changes:
+            verify_active(project, previous, versions)
+        for name, definition, _ in changes:
+            release.require(fingerprint(dict(checked_definitions(gate.revision))) == target
+                            and fingerprint(wanted) == target)
+            gate.before(baseline, target)
+            gate.started = True
             created = project.agents.create_version(name, definition=definition)
-            print(f"{name}: {status} -> created version {created.version}")
+            version = version_number(created.version)
+            release.require(version != versions.get(name))
+            versions[name] = version
+            gate.changed.append(name)
+            print(f"{name}: created version {versions[name]}", flush=True)
             if name == "Spec-Validator":
                 check_validator(project, version=created.version)
+        release.require(fingerprint(wanted) == target)
+        verify_active(project, wanted, versions)
+        gate.finish()
 
 
 def run():

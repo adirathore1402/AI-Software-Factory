@@ -1,0 +1,228 @@
+import json
+import zipfile
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+import deploy_agents as agents
+import release as r
+
+A, B = "a" * 40, "b" * 40
+
+
+@pytest.fixture
+def host(monkeypatch):
+    state = SimpleNamespace(marker="ready", head=A, writes=[])
+
+    def command(*args):
+        if args[:2] == ("git", "rev-parse"):
+            return A.encode()
+        if args == ("gh", "api", f"repos/{r.REPO}"):
+            return json.dumps({"full_name": r.REPO, "default_branch": "main"})
+        if args[:2] == ("gh", "api"):
+            return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
+        if args[:3] == ("az", "webapp", "show"):
+            return json.dumps({"id": "/site", "tags": {r.TAG: state.marker, "other": "unchanged"}})
+        if args[:2] == ("az", "rest"):
+            tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
+            assert tags["other"] == "unchanged"
+            state.marker = tags[r.TAG]
+            return
+        if args[:2] == ("git", "ls-tree"):
+            assert args[3] == A
+            return b"100644 blob 1\tproduct/app.py\x00100644 blob 2\tproduct/src/calculator.py\x00"
+        if args[:2] == ("git", "cat-file"):
+            return args[-1].encode()
+        assert args[:3] == ("az", "webapp", "deploy")
+        assert state.marker.startswith("pending:app:")
+        with zipfile.ZipFile(args[args.index("--src-path") + 1]) as package:
+            assert package.read("version.txt").decode().strip() == A
+            assert package.read("app.py") == b"1" and package.read("src/calculator.py") == b"2"
+        state.writes.append("app")
+
+    monkeypatch.setattr(r, "command", command)
+    monkeypatch.setattr(r.time, "sleep", lambda _: None)
+    for name, value in dict(GITHUB_SHA=A, BUILT_REVISION=A, EXPECTED_REVISION=A, GITHUB_RUN_ID="123",
+                            GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
+                            WEBAPP_NAME="example", AZURE_RESOURCE_GROUP="unused", RECONCILE="no",
+                            GITHUB_REPOSITORY=r.REPO, GITHUB_WORKFLOW_REF=workflow("release")).items():
+        monkeypatch.setenv(name, value)
+    return state
+
+
+def workflow(name):
+    return f"{r.REPO}/.github/workflows/{name}.yml@refs/heads/main"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("BUILT_REVISION", B), ("EXPECTED_REVISION", B), ("EXPECTED_REVISION", ""),
+    ("EXPECTED_REVISION", "main"), ("GITHUB_SHA", B), ("GITHUB_REF", "refs/heads/other"),
+])
+def test_ambiguous_delivery_stops_before_activation(host, monkeypatch, field, value):
+    monkeypatch.setenv(field, value)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", lambda _: pytest.fail("started"))
+    assert host.marker == "ready"
+
+
+@pytest.mark.parametrize("case", ["moved", "tampered", "stale", "healthy", "unchanged"])
+def test_app_switch_and_recovery(host, case, monkeypatch):
+    package = r.package
+
+    def prepare(revision, path):
+        digest = package(revision, path)
+        if case == "moved":
+            host.head = B
+        if case == "tampered":
+            path.write_bytes(b"wrong")
+        return digest
+
+    monkeypatch.setattr(r, "package", prepare)
+    smoke = Mock(return_value=B)
+    monkeypatch.setattr(r, "smoke", smoke)
+    if case in ("healthy", "unchanged"):
+        smoke.side_effect = [B, A] if case == "healthy" else [A]
+        r.execute("app", r.app)
+        assert host.marker == "ready" and host.writes == (["app"] if case == "healthy" else [])
+        return
+    if case in ("moved", "tampered"):
+        with pytest.raises(SystemExit, match="before activation"):
+            r.execute("app", r.app)
+        assert not host.writes and host.marker == "ready"
+        return
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("app", r.app)
+    assert host.writes == ["app"]
+    host.head = A
+    with pytest.raises(SystemExit):
+        r.execute("app", r.app)
+    monkeypatch.setenv("RECONCILE", "yes")
+    smoke.return_value = "c" * 40
+    with pytest.raises(SystemExit):
+        r.execute("app", r.app)
+    assert host.marker.startswith("pending:app:")
+    smoke.return_value = B
+    r.execute("app", r.app)
+    assert host.marker == "ready"
+
+
+@pytest.mark.parametrize("status,version,body,expected", [
+    (200, A, b"<output>5</output>", A), (500, A, b"<output>5</output>", None),
+    (200, A + "x", b"<output>5</output>", None), (200, A, b"<output>6</output>", None),
+])
+def test_smoke_requires_status_revision_and_result(host, monkeypatch, status, version, body, expected):
+    response = Mock(status=status)
+    response.getheader.return_value = version
+    response.read.return_value = body
+    connection = Mock()
+    connection.getresponse.return_value = response
+    monkeypatch.setattr(r.http.client, "HTTPSConnection", Mock(return_value=connection))
+    assert r.smoke() == expected
+
+
+@pytest.mark.parametrize("case", ["ok", "second failed", "wrong definition", "wrong version", "moved", "interrupted"])
+def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, capsys, case):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    old = agents.PromptAgentDefinition(model="A", instructions="old")
+    new = agents.PromptAgentDefinition(model="A", instructions="new")
+    live = {role: SimpleNamespace(version="1", definition=old) for role in ("Developer", "Reviewer")}
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: [(name, new) for name in live])
+    monkeypatch.setattr(agents, "check_model", Mock())
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+
+    def create(name, definition):
+        assert host.marker.startswith("pending:agents:")
+        if name == "Reviewer" and case == "second failed":
+            raise agents.AzureError("PrivateTrace")
+        host.writes.append(name)
+        live[name] = SimpleNamespace(version="2", definition=old if case == "wrong definition" else definition)
+        if case == "moved":
+            host.head = B
+        if case == "interrupted":
+            raise KeyboardInterrupt()
+        return SimpleNamespace(version="3" if case == "wrong version" else "2")
+
+    client = SimpleNamespace(get=lambda name: SimpleNamespace(versions=SimpleNamespace(latest=live[name])),
+                             create_version=create)
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "unused")
+    monkeypatch.setattr(agents, "load_dotenv", Mock())
+    monkeypatch.setattr(agents.sys, "argv", ["deploy_agents.py", "--apply"])
+    if case == "ok":
+        agents.run()
+        assert host.marker == "ready" and len(host.writes) == 2
+        return
+    with pytest.raises(KeyboardInterrupt if case == "interrupted" else SystemExit) as stopped:
+        agents.run()
+    assert "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
+    assert host.marker.startswith("pending:agents:")
+    if case in ("moved", "second failed", "interrupted"):
+        assert host.writes == ["Developer"]
+    host.head = A
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release"))
+    with pytest.raises(SystemExit):
+        r.execute("app", lambda _: pytest.fail("pending agent release did not block the app"))
+
+
+def test_workflows_serialize_and_forward_build_evidence():
+    folder = Path(__file__).parents[2] / ".github" / "workflows"
+    groups = set()
+    for file in ("release.yml", "release-agents.yml"):
+        flow = yaml.safe_load((folder / file).read_text())
+        groups.add(flow["concurrency"]["group"])
+        assert flow["concurrency"]["cancel-in-progress"] is False
+        assert flow[True]["workflow_dispatch"]["inputs"]["revision"]["required"]
+        deploy = flow["jobs"]["deploy"]
+        assert deploy["needs"] == "build" and deploy["environment"] == "azure-dev"
+        env = deploy.get("env", {}) | deploy["steps"][-1]["env"]
+        assert "needs.build.outputs.revision" in env["BUILT_REVISION"]
+        assert "github.event.after || inputs.revision" in env["EXPECTED_REVISION"]
+    assert len(groups) == 1
+
+
+def test_missing_journal_or_moved_head_after_wait_never_activates(host):
+    host.marker = None
+    with pytest.raises(SystemExit):
+        r.execute("app", lambda _: pytest.fail("missing journal"))
+    host.marker = "ready"
+    host.head = B
+    with pytest.raises(SystemExit):
+        r.execute("app", lambda _: pytest.fail("stale run"))
+
+
+def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(host, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    monkeypatch.setenv("RECONCILE", "yes")
+    old = agents.PromptAgentDefinition(model="A", instructions="old")
+    new = agents.PromptAgentDefinition(model="A", instructions="new")
+    live = {"Developer": new, "Spec-Validator": old}
+    wanted = dict.fromkeys(live, new)
+    previous = dict.fromkeys(live, old)
+    marker = f"pending:agents:123:{A}:{agents.fingerprint(previous)}:{agents.fingerprint(wanted)}"
+    host.marker = marker
+    check = Mock()
+    monkeypatch.setattr(agents, "check_validator", check)
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: list(wanted.items()))
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+
+    def get(name):
+        current = SimpleNamespace(version="2", definition=live[name])
+        return SimpleNamespace(versions=SimpleNamespace(latest=current))
+
+    project = SimpleNamespace(agents=SimpleNamespace(get=get))
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(project))
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    assert host.marker == marker
+    live.update(wanted)
+    check.side_effect = SystemExit("not verified")
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    assert host.marker == marker
+    check.side_effect = None
+    agents.deploy("unused", r.Release("agents"))
+    assert host.marker == "ready"

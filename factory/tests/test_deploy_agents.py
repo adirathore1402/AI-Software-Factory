@@ -110,6 +110,9 @@ def release(monkeypatch, tmp_path):
     for name in wanted:
         (tmp_path / "agents" / f"{name}.md").touch()
     monkeypatch.setattr(deploy_agents, "read_agent", lambda path: (path.stem, wanted[path.stem]))
+    monkeypatch.setattr(deploy_agents.release, "execute", lambda kind, activate: activate(Mock(recover=False)))
+    monkeypatch.setattr(deploy_agents, "checked_definitions", lambda revision: deploy_agents.definitions())
+    monkeypatch.setattr(deploy_agents, "verify_active", Mock())
     monkeypatch.setattr(sys, "argv", ["deploy_agents.py", "--apply"])
     return events, agents, wanted
 

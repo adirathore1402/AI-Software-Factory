@@ -8,6 +8,7 @@ For workflow changes, GitHub Actions checks readiness but leaves the merge to a 
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -105,12 +106,17 @@ def changed_paths(number):
     return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
 
 
-def start_releases(names, branch):
+def start_releases(names, branch, revision=None):
     """Try each release a few times. One that fails does not stop the others."""
+    args = []
+    if names and os.environ["GH_REPO"] == FACTORY_REPO:
+        if branch != "main" or not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
+            raise SystemExit("Merged, but release requires a confirmed full main revision.")
+        args = ["-f", f"revision={revision}"]
     failed = []
     for name in names:
         for wait in (5, 20, 60, None):
-            if subprocess.run(["gh", "workflow", "run", name, "--ref", branch]).returncode == 0:
+            if subprocess.run(["gh", "workflow", "run", name, "--ref", branch, *args]).returncode == 0:
                 print(f"Started {name}")
                 break
             if wait:
@@ -118,7 +124,7 @@ def start_releases(names, branch):
         else:
             failed.append(name)
     if failed:
-        commands = ", ".join(f"gh workflow run {name} --ref {shlex.quote(branch)}" for name in failed)
+        commands = ", ".join(shlex.join(["gh", "workflow", "run", name, "--ref", branch, *args]) for name in failed)
         raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
 
 
@@ -219,7 +225,7 @@ def main():
                     ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
                     check=True,
                 )
-            start_releases(needed_releases(paths), pr["base"]["ref"])
+            start_releases(needed_releases(paths), pr["base"]["ref"], result.get("sha"))
     finally:
         try:
             clean_up_branch(pr)

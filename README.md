@@ -185,9 +185,21 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
 
-## Check agent releases
+## Release and recover the app or agents
 
-Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
+Both release workflows share one queue and the existing `azure-dev` identity. The factory sends the confirmed squash commit; a push uses its `after` commit. For a manual run use `gh workflow run release.yml --ref main -f revision=FULL_SHA` (or `release-agents.yml`), replacing `FULL_SHA` with the exact 40-character current `main` commit. A newer head stops the old run. A queued run may be superseded; dispatch, a skipped job or a cancelled run is not delivery. Check the successful build **and** deploy job for that revision, including its verified activation or no-change result.
+
+Before first use, with both queues idle and no pending provider operations, verify the existing app's HTTPS addition result and version against its last good release and compare every active agent version and definition to the last good set. Only then add the single `factoryRelease` tag with value `ready` to the existing web app, preserving other tags. Both workflows need the same app and group settings. Missing or unreadable state blocks activation. The workflow queue is the exclusive writer; do not run out-of-band deployments or replace tags during releases. Preserve the marker across infrastructure updates. If lost, stop and reconstruct the last state from run and service records before proceeding.
+
+The workflow writes and reads back a pending marker **before** the first change. It identifies the run, revision and previous and intended app commits or complete agent definition digests. The run records the actual prior versions. On failure or interruption:
+
+1. Keep both release paths blocked. Inspect the named run and wait for provider operations to settle. Compare the served version and addition result, or every active agent version and definition, with the recorded states. A creation receipt alone is not proof.
+2. If mixed or unhealthy, have the authorized operator restore the exact last good package or recreate the previous definitions from their recorded versions. Retain the marker. A replacement version number is not evidence of matching content.
+3. Run the affected workflow manually with the current full `main` commit and `-f reconcile=true`. This does not deploy. It verifies the live app response, or rechecks the complete active set and runs the deployed validator checks, before clearing the matching pending record. A mismatch stays blocked. Confirm the recovery result before requesting a fresh release. Never reset the tag to bypass recovery.
+
+### Check agent releases
+
+Run `python factory/deploy_agents.py` to preview changes without calling a model. Only the protected workflow uses `--apply`. Each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
 
 Each probe has a 45-second deadline and no retries. If readiness fails, verify the configured deployments and the release identity's inference access. No substitute model is selected. This check does not roll back a later error during version creation.
 

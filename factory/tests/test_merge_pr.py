@@ -278,6 +278,33 @@ def test_merges_and_releases_on_the_project_default_branch(github, monkeypatch):
     assert github.merges and github.started == ["release.yml"]
 
 
+@pytest.mark.parametrize("revision", [None, "main", "a" * 39, "b" * 40])
+def test_factory_dispatch_requires_the_confirmed_merge(github, monkeypatch, revision):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GH_REPO", merge_pr.FACTORY_REPO)
+    github.files = [{"filename": "product/app.py"}]
+    original = merge_pr.subprocess.run
+    calls = []
+
+    def run(command, **options):
+        if command[1] == "workflow":
+            calls.append(command)
+            return SimpleNamespace(returncode=0)
+        result = original(command, **options)
+        if command[1] == "api" and command[2].endswith("/merge"):
+            result.stdout = json.dumps({"merged": True, "sha": revision})
+        return result
+
+    monkeypatch.setattr(merge_pr.subprocess, "run", run)
+    if revision == "b" * 40:
+        merge_pr.main()
+        assert calls == [["gh", "workflow", "run", "release.yml", "--ref", "main", "-f", "revision=" + revision]]
+    else:
+        with pytest.raises(SystemExit, match="confirmed full"):
+            merge_pr.main()
+        assert not calls
+
+
 @pytest.mark.parametrize("body, closed", [
     ("Closes #32. Also closes #4, and closes #32 again", ["32", "4"]),
     ("See #32", []),

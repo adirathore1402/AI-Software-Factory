@@ -1,0 +1,194 @@
+"""Shared main-only activation gate. Both workflows use the same concurrency group and journal."""
+
+import hashlib
+import http.client
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+REPO = "adirathore1402/AI-Software-Factory"
+TAG = "factoryRelease"
+SHA = re.compile("[0-9a-f]{40}")
+
+
+def require(condition):
+    if not condition:
+        raise SystemExit("Release evidence missing or inconsistent.")
+
+
+def command(*args):
+    return subprocess.run(args, capture_output=True, check=True, timeout=180).stdout
+
+
+def main_head():
+    repo = json.loads(command("gh", "api", f"repos/{REPO}"))
+    require(repo["full_name"] == REPO and repo["default_branch"] == "main")
+    ref = json.loads(command("gh", "api", f"repos/{REPO}/git/ref/heads/main"))
+    require(ref["ref"] == "refs/heads/main" and ref["object"]["type"] == "commit")
+    return ref["object"]["sha"]
+
+
+def check_revision(revision):
+    require(command("git", "rev-parse", "HEAD").decode().strip() == revision)
+    require(main_head() == revision)
+
+
+def webapp():
+    name = os.environ["WEBAPP_NAME"]
+    require(re.fullmatch("[a-zA-Z0-9-]+", name))
+    return name
+
+
+def site_args():
+    return ["--name", webapp(), "--resource-group", os.environ["AZURE_RESOURCE_GROUP"]]
+
+
+def journal(expected=None, replacement=None):
+    site = json.loads(command("az", "webapp", "show", *site_args(), "--query", "{id:id,tags:tags}", "-o", "json"))
+    tags = site["tags"]
+    require(isinstance(tags, dict) and isinstance(tags.get(TAG), str))
+    if expected is None:
+        return tags[TAG]
+    require(tags[TAG] == expected)
+    tags[TAG] = replacement
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "tags.json"
+        path.write_text(json.dumps({"tags": tags}), encoding="utf-8")
+        command("az", "rest", "--method", "patch", "--url", site["id"] + "?api-version=2024-04-01",
+                "--body", "@" + str(path), "--output", "none")
+    require(journal() == replacement)
+
+
+class Release:
+    def __init__(self, kind):
+        env = os.environ
+        workflow = "release.yml" if kind == "app" else "release-agents.yml"
+        self.kind = kind
+        self.revision = env["EXPECTED_REVISION"]
+        self.run = env["GITHUB_RUN_ID"]
+        self.pending = None
+        self.changed = []
+        self.started = False
+        require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
+        print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
+        require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
+                and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/.github/workflows/{workflow}@refs/heads/main"
+                and env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch")
+                and self.revision == env["GITHUB_SHA"] == env["BUILT_REVISION"]
+                and env["RECONCILE"] in ("yes", "no"))
+        self.recover = env["RECONCILE"] == "yes"
+        require(not self.recover or env["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+        check_revision(self.revision)
+        self.entry = journal()
+        if self.entry != "ready":
+            print("Unresolved activation: recovery required.")
+            require(self.recover and self.entry.startswith(f"pending:{kind}:"))
+        else:
+            require(not self.recover)
+
+    def before(self, previous, target):
+        if self.pending is None:
+            check_revision(self.revision)
+            self.pending = f"pending:{self.kind}:{self.run}:{self.revision}:{previous}:{target}"
+            require(len(self.pending) <= 256)
+            journal("ready", self.pending)
+        require(journal() == self.pending)
+        check_revision(self.revision)
+
+    def reconcile(self, observed):
+        _, _, run, revision, previous, target = self.entry.split(":")
+        require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run) and observed in (previous, target))
+        if self.kind == "app":
+            require(SHA.fullmatch(previous) and revision == target)
+        else:
+            require(all(re.fullmatch("[0-9a-f]{64}", value) for value in (previous, target)))
+        check_revision(self.revision)
+        journal(self.entry, "ready")
+        print(f"Recovery verified for run {run} at {revision}: "
+              + ("predecessor" if observed == previous else "intended state"))
+
+    def finish(self):
+        check_revision(self.revision)
+        if self.pending:
+            journal(self.pending, "ready")
+            print("Verified activation. Recovery not required.")
+        else:
+            print("Verified no change. Recovery not required.")
+
+
+def smoke():
+    client = http.client.HTTPSConnection(webapp() + ".azurewebsites.net", timeout=20)
+    try:
+        client.request("GET", "/?operation=add&a=2&b=3")
+        response = client.getresponse()
+        version = response.getheader("X-Version", "")
+        if response.status == 200 and SHA.fullmatch(version) and b"<output>5</output>" in response.read():
+            return version
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        client.close()
+
+
+def package(revision, path):
+    tree = command("git", "ls-tree", "-rz", revision, "--", "product/app.py", "product/src/")
+    records = tree.rstrip(b"\0").split(b"\0")
+    with zipfile.ZipFile(path, "w") as archive:
+        for record in records:
+            info, filename = record.split(b"\t", 1)
+            mode, kind, blob = info.decode().split()
+            require(mode == "100644" and kind == "blob")
+            name = filename.decode().removeprefix("product/")
+            archive.writestr(zipfile.ZipInfo(name), command("git", "cat-file", "blob", blob))
+        require({"app.py", "src/calculator.py"} <= set(archive.namelist()))
+        archive.writestr(zipfile.ZipInfo("version.txt"), revision + "\n")
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def app(release):
+    previous = smoke()
+    require(previous is not None)
+    print(f"Verified served app {previous}")
+    if release.recover:
+        return release.reconcile(previous)
+    if previous != release.revision:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "app.zip"
+            digest = package(release.revision, path)
+            require(hashlib.sha256(path.read_bytes()).digest() == digest)
+            release.before(previous, release.revision)
+            require(hashlib.sha256(path.read_bytes()).digest() == digest)
+            release.started = True
+            command("az", "webapp", "deploy", *site_args(), "--src-path", str(path), "--type", "zip",
+                    "--track-status", "false", "--output", "none")
+            for _ in range(30):
+                if smoke() == release.revision:
+                    print(f"Verified served app {release.revision}")
+                    break
+                time.sleep(10)
+            else:
+                raise SystemExit("App verification failed.")
+    release.finish()
+
+
+def execute(kind, activate):
+    release = None
+    try:
+        release = Release(kind)
+        activate(release)
+    except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        if release and release.pending:
+            state = "stopped before activation"
+            if release.started:
+                state = "partial or uncertain activation" if release.changed else "uncertain activation"
+            raise SystemExit(f"{kind}: {state}; recovery required.") from None
+        raise SystemExit(f"{kind}: stopped before activation. Verify release evidence and recovery status.") from None
+
+
+if __name__ == "__main__":
+    execute("app", app)

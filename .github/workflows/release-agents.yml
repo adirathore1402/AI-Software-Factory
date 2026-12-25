@@ -10,11 +10,21 @@ on:
       - 'factory/deploy_agents.py'
       - '.github/workflows/release-agents.yml'
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Full intended main commit
+        required: true
+        type: string
+      reconcile:
+        description: Verify recovery only; do not deploy
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
-  group: release-agents
+  group: factory-activation
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -52,5 +62,11 @@ jobs:
             --federated-token "$token" --allow-no-subscriptions --output none
       - name: Deploy the agents that changed
         env:
+          GH_TOKEN: ${{ github.token }}
+          WEBAPP_NAME: ${{ secrets.WEBAPP_NAME }}
+          AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          EXPECTED_REVISION: ${{ github.event.after || inputs.revision }}
+          BUILT_REVISION: ${{ needs.build.outputs.revision }}
+          RECONCILE: ${{ inputs.reconcile && 'yes' || 'no' }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
         run: python factory/deploy_agents.py --apply

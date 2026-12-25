@@ -6,11 +6,21 @@ on:
     branches: [main]
     paths: ['product/**', '.github/workflows/release.yml']
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Full intended main commit
+        required: true
+        type: string
+      reconcile:
+        description: Verify recovery only; do not deploy
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
-  group: release
+  group: factory-activation
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,15 +39,17 @@ jobs:
       id-token: write
     env:
       WEBAPP_NAME: ${{ secrets.WEBAPP_NAME }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      EXPECTED_REVISION: ${{ github.event.after || inputs.revision }}
+      BUILT_REVISION: ${{ needs.build.outputs.revision }}
+      RECONCILE: ${{ inputs.reconcile && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Package the app
-        working-directory: product
-        run: |
-          echo "$GITHUB_SHA" > version.txt
-          zip -r "$RUNNER_TEMP/app.zip" app.py version.txt src
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - name: Sign in to Azure without a password
         env:
           CLIENT_ID: ${{ secrets.AZURE_DEPLOY_CLIENT_ID }}
@@ -49,29 +61,7 @@ jobs:
           az login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
             --federated-token "$token" --output none
           echo "::add-mask::$(az account show --query id --output tsv)"
-      - name: Deploy
+      - name: Verify, deploy and check the exact app revision
         env:
-          AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
-        # Azure shortens the app name in some messages, which GitHub's own hiding misses.
-        # The next step decides if the app started, because Azure can report an old crash.
-        run: |
-          set -o pipefail
-          : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP in the azure-dev environment}"
-          echo "Uploading version $GITHUB_SHA"
-          az webapp deploy --resource-group "$AZURE_RESOURCE_GROUP" --name "$WEBAPP_NAME" \
-            --src-path "$RUNNER_TEMP/app.zip" --type zip --track-status false --output none 2>&1 \
-            | sed -E "s/${WEBAPP_NAME:0:14}[a-z0-9-]*/<web app>/g; s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/<id>/g"
-          echo "Uploaded"
-      - name: Check that the new version is live
-        run: |
-          for attempt in $(seq 30); do
-            if curl -sS --max-time 20 -D - -o page.html "https://${WEBAPP_NAME}.azurewebsites.net/?operation=add&a=2&b=3" \
-              | grep -i "^x-version: $GITHUB_SHA" > /dev/null && grep -q "<output>5</output>" page.html; then
-              echo "The new version is live"
-              exit 0
-            fi
-            echo "Attempt $attempt of 30: not live yet"
-            sleep 10
-          done
-          echo "::error::The new version did not come up"
-          exit 1
+          GH_TOKEN: ${{ github.token }}
+        run: python factory/release.py
