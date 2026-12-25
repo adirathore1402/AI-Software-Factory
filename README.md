@@ -38,6 +38,27 @@ The app release does not read local files. In the factory repository's `azure-de
 
 In **Settings > Environments > azure-dev > Deployment branches and tags**, choose **Selected branches and tags**. Add only the branch `main`, with no tag rules. GitHub enforces this setting separately from the workflow files. Both app and agent releases require a successful build on `main`, including manual releases. Pull requests can still run tests without deploying.
 
+## Estimate one run offline
+
+Pipe one UTF-8 JSON snapshot to `python -B factory/budget.py`. The example fits exactly: 500 available and 500 maximum. Exit 0 means the supplied figures fit now; exit 1 means stop. A `null` amount is unknown. This does not check a provider, reserve money, protect against concurrent runs or authorize spending.
+
+```json
+{
+  "now": 1798761600, "start": 1796428800, "end": 1799107200,
+  "as_of": 1798761540, "max_age": 60, "currency": "INR",
+  "balances": {"subscription_limit": 1200, "subscription_used": 300, "credit": 800,
+               "factory_limit": 800, "factory_used": 100},
+  "commitments": {"previous": {"scope": "factory", "maximum": 200}},
+  "complete": true, "hosted": true, "runner_confirmed": true,
+  "steps": ["review", "release"],
+  "quote": {"review": {"attempts": 2, "maximum": 150}, "release": {"attempts": 1, "maximum": 200}}
+}
+```
+
+Use UTC Unix seconds, inclusive start and exclusive end. `as_of` dates the entire snapshot; `max_age` is in seconds. Use one currency (INR or USD) in integer minor units throughout. Supply nonnegative integers up to 10^15. Factory usage is included in subscription usage. Credit is the remaining balance before unbilled commitments. List each outstanding commitment once with scope `factory` or `other`. Do not combine evidence from different periods, times or currencies.
+
+List every possible paid step independently of the quote, including automatic reviews, probes and evaluations. Use unique labels of 1-64 characters. Quote the maximum per attempt and the total possible attempts including retries. Use `complete: true` only after checking the entire chain and outstanding costs. For hosted jobs separately confirm coverage of the entire runner allowance; otherwise set `hosted` to false and `runner_confirmed` to null.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
