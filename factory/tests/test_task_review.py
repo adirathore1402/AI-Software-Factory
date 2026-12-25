@@ -75,6 +75,7 @@ def test_separate_hints_for_behavior_and_test_coverage(capsys):
 
 @pytest.mark.parametrize("decision,failed", [
     ("APPROVE", [WRONG]), ("CHANGES", [WRONG, WRONG]),
+    ("CHANGES", [WRONG, dict(WRONG, result="error")]), ("CHANGES", [dict(WRONG, basis="observed")]),
     ("CHANGES", [dict(WRONG, id="AC-02")]), ("CHANGES", [dict(WRONG, trigger="PrivateTrace")]),
     ("CHANGES", [dict(WRONG, result="PrivateTrace")]), ("CHANGES", [dict(WRONG, extra="PrivateTrace")]),
     ("CHANGES", [dict(WRONG, file=True)]), ("CHANGES", [dict(WRONG, line=2)]),
@@ -94,3 +95,5 @@ def test_only_real_file_and_description_positions_count():
                              "diff --git a/y b/y\n@@ -0,0 +1 @@\n+diff --git a/z b/z\n")
     assert change.locations == {(0, 1), (0, 2), (1, 1), (1, 2), (2, 1)}
     assert "1:2 +added" in change.message and "2:1 +diff --git" in change.message
+    assert numbered_change("title", "only\n", "").locations == {(0, 1)}
+    assert not numbered_change("title", "", "").locations

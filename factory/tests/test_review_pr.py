@@ -115,6 +115,15 @@ def test_binary_file_that_was_removed_again_is_refused(commit):
     approved, explanation = review_pr.review(never_asked, "Add add", "", DIFF, review_pr.read_commits("HEAD"))
     assert not approved
     assert "not text" in explanation
+    with pytest.raises(review_pr.InvalidReview):
+        review_pr.review(never_asked, "Add add", "", DIFF, review_pr.read_commits("HEAD"), assignment="AC-01: Rule")
+
+
+def test_tracked_diff_preserves_git_line_numbers(commit):
+    commit("Edit", b"embedded\rcarriage return\nnext line\n")
+    diff = review_pr.output_of("git", "diff", "-U100000", "origin/main...HEAD")
+    change = review_pr.numbered_change("Title", "", diff)
+    assert "1:2 +next line" in change.message and (1, 3) not in change.locations
 
 
 def test_big_file_that_was_removed_again_is_refused(commit, monkeypatch):
@@ -354,7 +363,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
 
 
 @pytest.mark.parametrize("display,expected", [("0", "success"), ("''", "failure")])
-@pytest.mark.parametrize("follow_up", [True, False, "stale", "invalid"])
+@pytest.mark.parametrize("follow_up", [True, False, "stale", "unconfirmed", "invalid"])
 def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected, follow_up):
     import spec_issues
 
@@ -369,7 +378,14 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
     run_main.diff = ("diff --git a/x b/x\n@@ -0,0 +1,2 @@\n+def report(items):\n"
                      f"+    return sum(items) if items else {display}\n")
-    monkeypatch.setattr(review_pr.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=int(follow_up == "stale")))
+    def records(path):
+        if path == "pulls/7/commits?per_page=100":
+            return [{"sha": ("c" if follow_up == "stale" else "b") * 40}, {"sha": "a" * 40}]
+        if path == f"commits/{'b' * 40}/statuses?per_page=100" and follow_up != "unconfirmed":
+            return [dict(context="Approval bot", state="failure", creator=dict(login=github_api.BOT_LOGIN))]
+        return []
+
+    monkeypatch.setattr(review_pr, "api_list", records)
     run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
     prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
     run_main.comments = [{"viewerDidAuthor": True, "body": prior}]

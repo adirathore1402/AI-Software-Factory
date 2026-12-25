@@ -38,7 +38,8 @@ def numbered_change(title, description, diff):
     lines = [f"Title: {title}", "", "Description:"]
     locations = set()
     for number, line in enumerate(description.split("\n"), 1):
-        locations.add((0, number))
+        if line.strip():
+            locations.add((0, number))
         lines.append(f"D:{number} {line}")
     lines.append("\nChanged files:")
     file = 0
@@ -91,6 +92,7 @@ FIELDS = {
 
 def findings(items, assigned, locations):
     hints = []
+    seen = set()
     for item in items:
         if not isinstance(item, dict) or item.keys() != FIELDS.keys():
             raise ValueError("Malformed finding")
@@ -102,8 +104,15 @@ def findings(items, assigned, locations):
         location = f"file {file}" if file else "description"
         text = (f"- {rule} | {location} line {line} | {item['trigger']}: "
                 f"expected {item['expected']}; {item['basis']} {item['result']}.")
-        if text in hints:
-            raise ValueError("Duplicate finding")
+        subject = (rule, file, line, item["trigger"])
+        if subject in seen:
+            raise ValueError("Duplicate or contradictory finding")
+        seen.add(subject)
+        if (item["basis"] == "observed" and file and item["result"] not in {
+                "missing test", "ineffective test", "missing behavior", "unrelated changes",
+                "duplicated logic", "ambiguous naming", "excess access", "misleading description",
+                "verdict instruction", "missing evidence", "unbounded work"}):
+            raise ValueError("A source prediction is not an observed execution")
         hints.append(text)
     return hints
 

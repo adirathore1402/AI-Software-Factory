@@ -4,6 +4,7 @@ Reads the pull request as text and never runs its code.
 Writes the comment to COMMENT_FILE and the result for the approval check to GITHUB_OUTPUT.
 """
 
+import io
 import json
 import os
 import re
@@ -52,8 +53,12 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
     `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
     """
     if not diff.strip():
+        if assignment:
+            raise InvalidReview("No reviewable change")
         return False, "There are no changes to review."
     if re.search(BINARY_FILE, f"{diff}\n{commits}", re.MULTILINE):
+        if assignment:
+            raise InvalidReview("Non-text input cannot be reviewed")
         return False, "A commit contains a file that is not text, so I cannot check it."
     # GitHub keeps every commit, so a secret that a later commit removed still counts.
     # The title and description become the squash commit message.
@@ -87,8 +92,9 @@ def as_comment(approved, explanation, sha):
 
 def output_of(*command):
     """Return what a command prints. Stops reading at MAX_SIZE, so a huge change cannot fill the memory."""
-    with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as process:
-        output = process.stdout.read(MAX_SIZE + 1)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        # Keep Git's LF boundaries. Universal newline conversion splits embedded CR bytes.
+        output = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace", newline="\n").read(MAX_SIZE + 1)
         if len(output) > MAX_SIZE:
             process.kill()
             raise Problem("This is too big to review properly. Split it into smaller pull requests.")
@@ -117,6 +123,19 @@ def last_review(comments):
     """Return this workflow's own last comment if it asked for changes."""
     own = [comment["body"] for comment in comments if comment["viewerDidAuthor"]]
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
+
+
+def previous_rejection(previous, sha, number):
+    """A comment is only a hint about a different, rejected revision on this task branch."""
+    revision = re.search(r"_Reviewed commit ([a-f0-9]{7})\. Every new commit is reviewed again\._\n?$", previous)
+    if not revision:
+        return False
+    commits = [row["sha"] for row in api_list(f"pulls/{number}/commits?per_page=100")]
+    matches = [commit for commit in commits if commit.startswith(revision[1])]
+    if (not commits or commits[-1] != sha or len(matches) != 1 or matches[0] == sha
+            or not re.fullmatch("[a-f0-9]{40}", matches[0])):
+        return False
+    return rejected(api_list(f"commits/{matches[0]}/statuses?per_page=100"))
 
 
 def with_prior_findings(assignment, previous):
@@ -193,12 +212,7 @@ def main():
                 "Do not quote the Issue text:\n" + request
             )
         previous = last_review(pr["comments"])
-        if requirement and previous:
-            revision = re.search(r"_Reviewed commit ([a-f0-9]{7})\. Every new commit is reviewed again\._\n?$", previous)
-            if not revision or subprocess.run(
-                ["git", "merge-base", "--is-ancestor", revision[1], sha], capture_output=True
-            ).returncode:
-                previous = ""
+        if requirement and previous_rejection(previous, sha, number):
             requirement = with_prior_findings(requirement, previous)
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:

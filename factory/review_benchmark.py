@@ -26,8 +26,15 @@ def example(defaults, case):
     task = {**defaults, **case}
     assignment = task["assignment"]
     if "prior_failed" in case:
+        old = case["prior_replace"]
+        current = dict(task["files"])
+        current.update(case.get("replace", {}))
+        if not any(current[path] != source for path, source in old.items()):
+            raise Problem("Missing correction in follow-up")
         prior = "Tracked task: CHANGES (" + ", ".join(case["prior_failed"]) + ")"
         assignment = with_prior_findings(assignment, as_comment(False, prior, "b" * 40))
+        if not assignment.endswith("Earlier findings to recheck: " + ", ".join(case["prior_failed"])):
+            raise Problem("Missing verified prior findings")
     diff = ""
     for path, original in task["files"]:
         if path in task.get("omit", []):
@@ -42,6 +49,8 @@ def example(defaults, case):
 def measure(request):
     inputs = frozen("reviewer-cases-v2.json", INPUTS)
     public = frozen("reviewer-public-v2.json", PUBLIC)
+    if public["inputs_sha256"] != INPUTS:
+        raise Problem("Wrong review benchmark answers")
     for key, case in inputs["cases"].items():
         title, body, diff, assignment = example(inputs["defaults"], case)
 
