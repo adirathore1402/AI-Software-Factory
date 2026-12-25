@@ -2,6 +2,7 @@
 
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -57,7 +58,7 @@ def site_tags():
     return site["id"], tags
 
 
-def journal(expected=None, replacement=None, *, app_record=None):
+def journal(expected=None, replacement=None, *, app_record=None, agent_records=None):
     site, tags = site_tags()
     if expected is None:
         return tags[TAG]
@@ -67,15 +68,28 @@ def journal(expected=None, replacement=None, *, app_record=None):
     if app_record is not None:
         require(APP_RECORD.fullmatch(app_record))
         tags["factoryApp"] = app_record
+    if agent_records:
+        require(all(len(value) <= 256 for value in agent_records.values()))
+        tags.update(agent_records)
     tags[TAG] = replacement
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "tags.json"
         path.write_text(json.dumps({"tags": tags}), encoding="utf-8")
         command("az", "rest", "--method", "patch", "--url", site + "?api-version=2024-04-01",
                 "--body", "@" + str(path), "--output", "none")
-    require(journal() == replacement)
+    saved = site_tags()[1]
+    require(saved[TAG] == replacement)
     if app_record is not None:
-        require(site_tags()[1].get("factoryApp") == app_record)
+        require(saved.get("factoryApp") == app_record)
+    if agent_records:
+        require(all(saved.get(key) == value for key, value in agent_records.items()))
+
+
+def intended_revision():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    if os.environ["GITHUB_EVENT_NAME"] == "push":
+        return event["after"]
+    return event["inputs"]["revision"]
 
 
 class Release:
@@ -83,7 +97,7 @@ class Release:
         env = os.environ
         workflow = "release.yml" if kind == "app" else "release-agents.yml"
         self.kind = kind
-        self.revision = env["EXPECTED_REVISION"]
+        self.revision = intended_revision()
         self.run = env["GITHUB_RUN_ID"]
         self.pending = None
         self.changed = []
@@ -92,6 +106,9 @@ class Release:
         self.remaining = []
         self.clearing = False
         self.app_record = None
+        self.agent_records = {}
+        self.acknowledged = {}
+        self.verified = {}
         require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
         print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
         require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
@@ -121,20 +138,30 @@ class Release:
         operation = f"{self.attempting or 'app'}-{secrets.token_hex(8)}"
         self.pending = f"pending:{self.kind}:{self.run}:{self.revision}:{operation}:{previous}:{target}"
         require(len(self.pending) <= 256)
-        journal(last, self.pending)
+        if self.kind == "agents":
+            journal(last, self.pending, agent_records=self.agent_records)
+        else:
+            journal(last, self.pending)
         require(journal() == self.pending)
         self.check_write()
 
     def check_write(self):
-        require(self.revision == os.environ["EXPECTED_REVISION"] == os.environ["GITHUB_SHA"]
+        require(self.revision == intended_revision() == os.environ["GITHUB_SHA"]
                 == os.environ["BUILT_REVISION"])
         check_revision(self.revision)
 
-    def seal_versions(self, target):
+    def seal_versions(self, target, name, version):
         """Persist the acknowledged version set before reading it back from the provider."""
         sealed = self.pending.rsplit(":", 1)[0] + ":" + target
-        journal(self.pending, sealed)
+        self.acknowledged[name] = version
+        self.agent_records["factoryAcknowledged"] = json.dumps(self.acknowledged)
+        journal(self.pending, sealed, agent_records=self.agent_records)
         self.pending = sealed
+
+    def record_verified(self, name, version):
+        self.verified[name] = version
+        self.agent_records["factoryVerified"] = json.dumps(self.verified)
+        journal(self.pending, self.pending, agent_records=self.agent_records)
 
     def reconcile(self, observed):
         _, _, run, revision, operation, previous, target = self.entry.split(":")
@@ -178,7 +205,8 @@ def smoke():
 def package(revision, path):
     tree = command("git", "ls-tree", "-rz", revision, "--", "product/app.py", "product/src/")
     records = tree.rstrip(b"\0").split(b"\0")
-    with zipfile.ZipFile(path, "w") as archive:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
         for record in records:
             info, filename = record.split(b"\t", 1)
             mode, kind, blob = info.decode().split()
@@ -187,7 +215,10 @@ def package(revision, path):
             archive.writestr(zipfile.ZipInfo(name), command("git", "cat-file", "blob", blob))
         require({"app.py", "src/calculator.py"} <= set(archive.namelist()))
         archive.writestr(zipfile.ZipInfo("version.txt"), revision + "\n")
-    return hashlib.sha256(path.read_bytes()).digest()
+    payload = buffer.getvalue()
+    digest = hashlib.sha256(payload).digest()
+    path.write_bytes(payload)
+    return digest
 
 
 def deployment():

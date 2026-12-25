@@ -32,6 +32,22 @@ jobs:
     permissions:
       contents: read
 
+  stopped:
+    needs: build
+    if: always() && needs.build.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Report agent build refusal
+        shell: python
+        run: |
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"]) as source:
+              event = json.load(source)
+          sha = event.get("after") or event.get("inputs", {}).get("revision", "")
+          intended = sha if re.fullmatch("[a-f0-9]{40}", sha) else "invalid"
+          print(f"Agents run {os.environ['GITHUB_RUN_ID']} intended {intended}: build not successful; no activation; recovery unchecked.")
+
   deploy:
     needs: build
     if: github.ref == 'refs/heads/main'
@@ -67,7 +83,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WEBAPP_NAME: ${{ secrets.WEBAPP_NAME }}
           AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
-          EXPECTED_REVISION: ${{ github.event.after || inputs.revision }}
           BUILT_REVISION: ${{ needs.build.outputs.revision }}
           RECONCILE: ${{ inputs.reconcile && 'yes' || 'no' }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}

@@ -113,6 +113,7 @@ def release(monkeypatch, tmp_path):
     monkeypatch.setattr(deploy_agents.release, "execute", lambda kind, activate: activate(Mock(recover=False)))
     monkeypatch.setattr(deploy_agents, "checked_definitions", lambda revision: deploy_agents.definitions())
     monkeypatch.setattr(deploy_agents, "verify_active", Mock())
+    monkeypatch.setattr(deploy_agents, "predecessor", Mock())
     monkeypatch.setattr(sys, "argv", ["deploy_agents.py", "--apply"])
     return events, agents, wanted
 

@@ -18,9 +18,10 @@ PRIOR = B + "@" + "1" * 32 + "@" + "f" * 64
 
 
 @pytest.fixture
-def host(monkeypatch):
+def host(monkeypatch, tmp_path):
     state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None, observed=None,
-                            active="1" * 32, next_id="2" * 32, complete=True, app=PRIOR)
+                            active="1" * 32, next_id="2" * 32, complete=True, app=PRIOR, records={},
+                            event=tmp_path / "event.json")
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -31,7 +32,7 @@ def host(monkeypatch):
             return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
         if args[:3] == ("az", "webapp", "show"):
             return json.dumps({"id": "/site", "tags": {
-                r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt,
+                **state.records, r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt,
                 "factoryObserved": state.observed, "factoryApp": state.app}})
         if args[:5] == ("az", "webapp", "log", "deployment", "list"):
             return json.dumps([{"id": state.active, "complete": state.settled, "active": True, "status": 4}])
@@ -39,6 +40,8 @@ def host(monkeypatch):
             tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
             assert tags["other"] == "unchanged"
             state.marker = tags[r.TAG]
+            state.records = {k: v for k, v in tags.items() if k in (
+                "factoryBefore", "factoryAcknowledged", "factoryVerified")}
             state.receipt = tags.get("factorySettled")
             state.observed = tags.get("factoryObserved")
             state.app = tags.get("factoryApp")
@@ -59,7 +62,8 @@ def host(monkeypatch):
 
     monkeypatch.setattr(r, "command", command)
     monkeypatch.setattr(r.time, "sleep", lambda _: None)
-    for name, value in dict(GITHUB_SHA=A, BUILT_REVISION=A, EXPECTED_REVISION=A, GITHUB_RUN_ID="123",
+    state.event.write_text(json.dumps({"inputs": {"revision": A}}))
+    for name, value in dict(GITHUB_SHA=A, BUILT_REVISION=A, GITHUB_EVENT_PATH=str(state.event), GITHUB_RUN_ID="123",
                             GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
                             WEBAPP_NAME="example", AZURE_RESOURCE_GROUP="unused", RECONCILE="no",
                             GITHUB_REPOSITORY=r.REPO, GITHUB_WORKFLOW_REF=workflow("release")).items():
@@ -75,11 +79,24 @@ def workflow(name):
     ("BUILT_REVISION", B), ("EXPECTED_REVISION", B), ("EXPECTED_REVISION", ""),
     ("EXPECTED_REVISION", "main"), ("GITHUB_SHA", B), ("GITHUB_REF", "refs/heads/other"),
 ])
-def test_ambiguous_delivery_stops_before_activation(host, monkeypatch, field, value):
-    monkeypatch.setenv(field, value)
+def test_ambiguous_delivery_stops_before_activation(host, monkeypatch, field, value, capsys):
+    if field == "EXPECTED_REVISION":
+        host.event.write_text(json.dumps({"inputs": {"revision": value}}))
+    else:
+        monkeypatch.setenv(field, value)
     with pytest.raises(SystemExit, match="before activation"):
         r.execute("app", lambda _: pytest.fail("started"))
     assert host.marker == "ready"
+    assert "main" not in capsys.readouterr().out
+
+
+def test_push_uses_exact_after_commit(host, monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    host.event.write_text(json.dumps({"after": A}))
+    assert r.Release("app").revision == A
+    host.event.write_text(json.dumps({"after": B}))
+    with pytest.raises(SystemExit):
+        r.Release("app")
 
 
 @pytest.mark.parametrize("case", ["moved", "tampered", "stale", "healthy", "unchanged", "stale digest"])
@@ -258,6 +275,19 @@ def test_substitution_during_journal_write_never_uploads(host, monkeypatch):
     assert host.marker.startswith("pending:app:") and not host.writes
 
 
+def test_zip_substitution_before_first_read_is_not_the_reference(host, monkeypatch):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    original = Path.write_bytes
+
+    def swap(path, data):
+        return original(path, b"replacement" if path.name == "app.zip" else data)
+
+    monkeypatch.setattr(Path, "write_bytes", swap)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    assert not host.writes and host.marker == "ready"
+
+
 def test_checked_definitions_requires_clean_tracked_and_untracked_inputs(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "factory" / "agents"
@@ -330,6 +360,7 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
         return SimpleNamespace(version="3" if case == "wrong version" else "2")
 
     client = SimpleNamespace(get=lambda name: SimpleNamespace(versions=SimpleNamespace(latest=live[name])),
+                             get_version=lambda name, v: SimpleNamespace(name=name, version=v, definition=old),
                              create_version=create)
     monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "unused")
@@ -351,6 +382,11 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
     if case == "second failed":
         assert "partial activation" in output and "Confirmed changes: Developer version 2" in output
         assert "Not confirmed: Reviewer" in output and "Reviewer: verified active version 1" in output
+        recovered = agents.predecessor(SimpleNamespace(agents=client), r.site_tags()[1], host.marker.split(":")[-2])
+        assert recovered == {"Developer": old, "Reviewer": old}
+        assert json.loads(host.records["factoryBefore"]) == {"Developer": "1", "Reviewer": "1"}
+        assert json.loads(host.records["factoryVerified"]) == {"Developer": "2"}
+        assert json.loads(host.records["factoryAcknowledged"]) == {"Developer": "2"}
     if case == "source lost":
         assert "partial activation" in output and "Not attempted: Reviewer" in output
         assert "Confirmed changes: Developer version 2" in output
@@ -383,7 +419,7 @@ def test_workflows_serialize_and_forward_build_evidence():
         assert deploy["needs"] == "build" and deploy["environment"] == "azure-dev"
         env = deploy.get("env", {}) | deploy["steps"][-1]["env"]
         assert "needs.build.outputs.revision" in env["BUILT_REVISION"]
-        assert "github.event.after || inputs.revision" in env["EXPECTED_REVISION"]
+        assert "inputs.revision" not in str(flow["jobs"])
     assert len(groups) == 1
 
 
@@ -476,6 +512,7 @@ def test_lost_final_response_requires_settlement_and_complete_intended_definitio
         return live[name]
 
     client = SimpleNamespace(get=lambda name: SimpleNamespace(versions=SimpleNamespace(latest=live[name])),
+                             get_version=lambda name, v: SimpleNamespace(name=name, version=v, definition=old),
                              create_version=create)
     monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
     with pytest.raises(TimeoutError):
