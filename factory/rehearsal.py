@@ -229,14 +229,14 @@ def recover(db, report, observed):
     if route == NEW:
         try:
             switch(db, OLD)
-        except (OSError, ValueError):
-            report.update(served=None, smoke_ok=False)
-            return incident(db, report)
+        except (OSError, ValueError, sqlite3.Error):
+            db.rollback()
+            report["restore_acknowledged"] = False
         observed = observe(db)
     if report["trial"] == "incident":
         observed = NEW, observed[1]
     report["served"], report["smoke_ok"] = observed
-    if route not in DIGEST or observed != (OLD, True):
+    if service(db)[0] != OLD or observed != (OLD, True):
         return incident(db, report)
     elapsed = time.time_ns() - report["detected_ns"]
     if elapsed < 0:
@@ -279,19 +279,26 @@ def promote(db, run, trial):
         save(db, report, "switching", "Observe service before resuming.")
         if observe(db) != (OLD, True):
             return incident(db, report)
-        switch(db, NEW)
     except (ValueError, OSError):
         report["served"], report["smoke_ok"] = observe(db)
         if report["served"] != OLD or not report["smoke_ok"]:
             return incident(db, report)
         return save(db, report, "failed", "Check pinned packages.")
+    try:
+        switch(db, NEW)
+    except (ValueError, OSError, sqlite3.Error):
+        # A missing acknowledgement does not tell us whether the route committed.
+        report.update(detected_ns=time.time_ns(), switch_acknowledged=False)
+        db.rollback()
+        save(db, report, "recovering", "Verify predecessor.")
+        return recover(db, report, observe(db))
     if trial == "interrupt":
         return dict(report, switches=service(db)[1])
     observed = observe(db)
     if trial in ("rollback", "incident"):
         observed = OLD, observed[1]
     report["served"], report["smoke_ok"] = observed
-    if observed == (NEW, True):
+    if service(db)[0] == NEW and observed == (NEW, True):
         return save(db, report, "promoted", "Review local results only.")
     report.update(failed_revision=observed[0], failed_smoke_ok=observed[1])
     return recover(db, report, observed)

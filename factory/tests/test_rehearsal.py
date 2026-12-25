@@ -118,6 +118,35 @@ def test_190th_includes_failures_and_deadlines():
     assert not r.passes(r.summarize(samples(r.OLD, 0), r.OLD), candidate)
 
 
+def test_deadline_and_both_passes(local, monkeypatch):
+    r.HOME.mkdir(parents=True)
+    r.stage()
+    assert [[s.query for s in run] for run in r.measure(r.NEW)] == [[q for q, _ in r.CASES]] * 2
+
+    def timeout(environ, headers):
+        raise TimeoutError
+
+    query = r.CASES[0][0]
+    assert r.request(timeout, query) == r.Sample(query, r.DEADLINE_NS, "timeout")
+    monkeypatch.setattr(r.time, "perf_counter_ns", iter([5, 5 + r.DEADLINE_NS]).__next__)
+    assert r.request(r.application(r.OLD), query) == r.Sample(query, r.DEADLINE_NS, "timeout")
+
+
+@pytest.mark.parametrize("duration,expected", [(15, "promoted"), (16, "failed")])
+def test_latency_gate_controls_the_actual_switch(local, monkeypatch, duration, expected):
+    def measure(revision):
+        runs = samples(revision, 10 if revision == r.OLD else duration)
+        runs[0][0] = replace(runs[0][0], status="error")
+        runs[1][0] = replace(runs[1][0], status="timeout", ns=0)
+        return runs
+
+    monkeypatch.setattr(r, "measure", measure)
+    result = r.rehearse(1)
+    assert result["outcome"] == expected
+    assert result["healthy"]["failed"] == result["candidate"]["failed"] == 2
+    assert router()[0] == ((r.NEW, 1) if expected == "promoted" else (r.OLD, 0))
+
+
 @pytest.mark.parametrize("revision", [r.OLD, r.NEW])
 @pytest.mark.parametrize("fault", ["three", "wrong", "missing", "wrong input", "missing duration"])
 def test_either_bad_run_prevents_switch(local, monkeypatch, revision, fault):
@@ -188,6 +217,37 @@ def test_wrong_recovery_revision_despite_correct_answer_latches_incident(local):
     assert result["outcome"] == "incident" and cli("1") == result
     assert cli("2")["outcome"] == "blocked"
     assert router() == ((r.OLD, 2), (r.OLD, True))
+
+
+@pytest.mark.parametrize("failure", [OSError, sqlite3.OperationalError])
+def test_switch_acknowledgement_lost_after_commit(local, monkeypatch, failure):
+    switch = r.switch
+
+    def lose_response(db, revision):
+        switch(db, revision)
+        if revision == r.NEW:
+            raise failure("private")
+
+    monkeypatch.setattr(r, "switch", lose_response)
+    result = r.rehearse(1)
+    assert result["outcome"] == "failed" and result["smoke_result"] == "5"
+    assert result["served"] == r.OLD and 0 <= result["recovery_ns"] < 300_000_000_000
+    assert cli("1") == result and router() == ((r.OLD, 2), (r.OLD, True))
+
+
+def test_failed_restoration_write_latches_incident(local, monkeypatch):
+    switch = r.switch
+
+    def fail_restore(db, revision):
+        if revision == r.OLD:
+            raise sqlite3.OperationalError("private")
+        switch(db, revision)
+
+    monkeypatch.setattr(r, "switch", fail_restore)
+    result = r.rehearse(1, "rollback")
+    assert result["outcome"] == "incident" and result["recovery_ns"] is None
+    assert "private" not in json.dumps(result)
+    assert cli("2")["outcome"] == "blocked" and router()[0] == (r.NEW, 1)
 
 
 def test_restart_observes_before_recovery_and_never_starts_second_run(local):
