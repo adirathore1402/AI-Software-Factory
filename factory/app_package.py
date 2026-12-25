@@ -44,8 +44,8 @@ def _key(name):
         # A short alias depends on the destination's existing directory entries.
         if len(stem) <= 8 and re.fullmatch(r"[^. ]+~[0-9]+(?:\.[^. ]{1,3})?", part):
             raise PackageError("Ambiguous short package name.")
-        if (not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
-                or any(unicodedata.category(char) == "Cf" for char in part)
+        if (not part or part.endswith((" ", ".")) or re.search(r'[<>:"\\|?*]', part)
+                or any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in part)
                 or stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
                 or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
             raise PackageError("Unsafe package path.")
