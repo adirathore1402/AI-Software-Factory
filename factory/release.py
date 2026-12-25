@@ -13,8 +13,15 @@ import time
 import zipfile
 from pathlib import Path
 
+from azure.core import PipelineClient
+from azure.core.exceptions import AzureError
+from azure.core.pipeline.policies import BearerTokenCredentialPolicy, CustomHookPolicy
+from azure.core.rest import HttpRequest
+from azure.identity import AzureCliCredential
+
 REPO = "adirathore1402/AI-Software-Factory"
 TAG = "factoryRelease"
+APP_DOMAIN = "azurewebsites.net"
 SHA = re.compile("[0-9a-f]{40}")
 APP_RECORD = re.compile("([0-9a-f]{40})@([0-9a-f]{32})@([0-9a-f]{64})")
 
@@ -191,7 +198,7 @@ class Release:
 
 
 def smoke():
-    client = http.client.HTTPSConnection(webapp() + ".azurewebsites.net", timeout=20)
+    client = http.client.HTTPSConnection(f"{webapp()}.{APP_DOMAIN}", timeout=20)
     try:
         client.request("GET", "/?operation=add&a=2&b=3")
         response = client.getresponse()
@@ -205,6 +212,8 @@ def smoke():
 
 
 def package(revision, path):
+    # App Service may skip files with unchanged ZIP timestamps.
+    stamp = time.gmtime(int(command("git", "show", "-s", "--format=%ct", revision)))[:6]
     tree = command("git", "ls-tree", "-rz", revision, "--", "product/app.py", "product/src/")
     records = tree.rstrip(b"\0").split(b"\0")
     buffer = io.BytesIO()
@@ -214,21 +223,24 @@ def package(revision, path):
             mode, kind, blob = info.decode().split()
             require(mode == "100644" and kind == "blob")
             name = filename.decode().removeprefix("product/")
-            archive.writestr(zipfile.ZipInfo(name), command("git", "cat-file", "blob", blob))
+            archive.writestr(zipfile.ZipInfo(name, stamp), command("git", "cat-file", "blob", blob))
         require({"app.py", "src/calculator.py"} <= set(archive.namelist()))
-        archive.writestr(zipfile.ZipInfo("version.txt"), revision + "\n")
+        archive.writestr(zipfile.ZipInfo("version.txt", stamp), revision + "\n")
     payload = buffer.getvalue()
     digest = hashlib.sha256(payload).digest()
     path.write_bytes(payload)
     return digest
 
 
-def deployment():
+def deployment(operation=None):
     history = json.loads(command("az", "webapp", "log", "deployment", "list", *site_args(),
-                                 "--query", "[].{id:id,complete:complete,active:active,status:status}", "-o", "json"))
+                                 "--query", "[].{id:id,complete:complete,active:active,status:status,tag:deployment_tag}",
+                                 "-o", "json"))
     require(isinstance(history, list) and history and all(item["complete"] is True for item in history))
     active = [item for item in history if item["active"] is True]
     require(len(active) == 1 and active[0]["status"] == 4)
+    if operation is not None:
+        require([item for item in history if item.get("tag") == operation] == active)
     identity = active[0]["id"].replace("-", "")
     require(re.fullmatch("[0-9a-f]{32}", identity))
     return identity
@@ -242,6 +254,34 @@ def archive_identity(path):
     info = path.lstat()
     require(not path.is_symlink() and path.is_file())
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def publish(release, path, digest):
+    identity = archive_identity(path)
+    payload = path.read_bytes()
+    require(hashlib.sha256(payload).digest() == digest)
+    operation = release.pending.split(":")[4]
+    hosts = json.loads(command("az", "webapp", "show", *site_args(), "--query", "enabledHostNames", "-o", "json"))
+    host = f"{webapp()}.scm.{APP_DOMAIN}"
+    require(isinstance(hosts, list) and host in hosts)
+    site = f"https://{host}"
+    request = HttpRequest("POST", site + "/api/publish", content=payload,
+                          params={"type": "zip", "async": "true", "deploymentTag": operation},
+                          headers={"Content-Type": "application/octet-stream"})
+
+    def before_send(outgoing):
+        require(not release.started and journal() == release.pending)
+        release.check_write()
+        require(archive_identity(path) == identity and outgoing.http_request.content == payload)
+        print("App: attempting activation; recovery required if interrupted.", flush=True)
+        release.started = True
+
+    with AzureCliCredential() as credential:
+        auth = BearerTokenCredentialPolicy(credential, "https://management.azure.com/.default")
+        with PipelineClient(site, policies=[auth, CustomHookPolicy(raw_request_hook=before_send)]) as client:
+            result = client.send_request(request, connection_timeout=20, read_timeout=180)
+            require(release.started and result.status_code in (200, 202))
+    return operation
 
 
 def recover_app(release, baseline, served, active):
@@ -289,23 +329,13 @@ def app(release):
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             release.before(record_hash(baseline), "d" + digest.hex())
             require(site_tags()[1]["factoryApp"] == baseline and deployment() == prior_id)
-            identity = archive_identity(path)
-            require(hashlib.sha256(path.read_bytes()).digest() == digest)
-            print("App: attempting activation; recovery required if interrupted.", flush=True)
-            release.check_write()
-            # No further archive reads between checking main and handing off to the CLI.
-            require(archive_identity(path) == identity)
-            release.started = True
-            result = json.loads(command("az", "webapp", "deploy", *site_args(), "--src-path", str(path),
-                                        "--type", "zip", "--track-status", "false", "--output", "json"))
-            require(archive_identity(path) == identity and hashlib.sha256(path.read_bytes()).digest() == digest)
-            identity = result["id"].replace("-", "")
-            require(re.fullmatch("[0-9a-f]{32}", identity) and identity != prior_id)
-            release.app_record = f"{release.revision}@{identity}@{digest.hex()}"
+            operation = publish(release, path, digest)
             print("App upload acknowledged; awaiting active deployment and smoke verification.", flush=True)
             for _ in range(30):
                 if smoke() == release.revision:
-                    require(deployment() == identity)
+                    identity = deployment(operation)
+                    require(identity != prior_id)
+                    release.app_record = f"{release.revision}@{identity}@{digest.hex()}"
                     print(f"Verified served app {release.revision}")
                     break
                 time.sleep(10)
@@ -320,6 +350,7 @@ def execute(kind, activate):
         release = Release(kind)
         activate(release)
     except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
+            RuntimeError, AzureError, OverflowError,
             KeyboardInterrupt):
         if release and release.clearing:
             raise SystemExit(f"{kind}: live state verified; journal transition unconfirmed. "

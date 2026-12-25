@@ -1,3 +1,4 @@
+import io
 import json
 import shutil
 import subprocess
@@ -6,9 +7,11 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
+from azure.core.pipeline.transport import RequestsTransport
 
 import deploy_agents as agents
 import release as r
@@ -21,7 +24,7 @@ PRIOR = B + "@" + "1" * 32 + "@" + "f" * 64
 def host(monkeypatch, tmp_path):
     state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None, observed=None,
                             active="1" * 32, next_id="2" * 32, complete=True, app=PRIOR, records={},
-                            event=tmp_path / "event.json")
+                            event=tmp_path / "event.json", tag=None)
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -31,11 +34,14 @@ def host(monkeypatch, tmp_path):
         if args[:2] == ("gh", "api"):
             return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
         if args[:3] == ("az", "webapp", "show"):
+            if "enabledHostNames" in args:
+                return json.dumps([f"example.scm.{r.APP_DOMAIN}"])
             return json.dumps({"id": "/site", "tags": {
                 **state.records, r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt,
                 "factoryObserved": state.observed, "factoryApp": state.app}})
         if args[:5] == ("az", "webapp", "log", "deployment", "list"):
-            return json.dumps([{"id": state.active, "complete": state.settled, "active": True, "status": 4}])
+            return json.dumps([{"id": state.active, "complete": state.settled, "active": True,
+                                "status": 4, "tag": state.tag}])
         if args[:2] == ("az", "rest"):
             tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
             assert tags["other"] == "unchanged"
@@ -51,15 +57,26 @@ def host(monkeypatch, tmp_path):
             return b"100644 blob 1\tproduct/app.py\x00100644 blob 2\tproduct/src/calculator.py\x00"
         if args[:2] == ("git", "cat-file"):
             return args[-1].encode()
-        assert args[:3] == ("az", "webapp", "deploy")
-        assert state.marker.startswith("pending:app:")
-        with zipfile.ZipFile(args[args.index("--src-path") + 1]) as package:
+        if args[:2] == ("git", "show"):
+            return b"1798200000"
+        pytest.fail("Unexpected release command")
+
+    def send(transport, request, **kwargs):
+        url = urlsplit(request.url)
+        assert request.method == "POST" and url.hostname == f"example.scm.{r.APP_DOMAIN}"
+        assert url.path == "/api/publish" and url.scheme == "https"
+        assert state.marker.startswith("pending:app:") and type(request.content) is bytes
+        assert parse_qs(url.query)["deploymentTag"] == [state.marker.split(":")[4]]
+        with zipfile.ZipFile(io.BytesIO(request.content)) as package:
             assert package.read("version.txt").decode().strip() == A
             assert package.read("app.py") == b"1" and package.read("src/calculator.py") == b"2"
         state.writes.append("app")
         state.active, state.settled = state.next_id, state.complete
-        return json.dumps({"id": "2" * 32})
+        state.tag = state.marker.split(":")[4] if state.active == "2" * 32 else "other"
+        return Mock(status_code=202)
 
+    monkeypatch.setattr(r.BearerTokenCredentialPolicy, "on_request", lambda *args: None)
+    monkeypatch.setattr(RequestsTransport, "send", send)
     monkeypatch.setattr(r, "command", command)
     monkeypatch.setattr(r.time, "sleep", lambda _: None)
     state.event.write_text(json.dumps({"inputs": {"revision": A}}))
@@ -216,20 +233,33 @@ def test_package_replaced_while_rechecking_main_never_reaches_uploader(host, mon
     assert not host.writes
 
 
-def test_archive_changes_while_cli_owns_upload_keep_recovery_blocked(host, monkeypatch):
+def test_transport_receives_pinned_bytes_even_if_file_replaced(host, monkeypatch):
     monkeypatch.setattr(r, "smoke", Mock(side_effect=[B, A]))
-    command = r.command
+    package, send = r.package, RequestsTransport.send
 
-    def replace(*args):
-        result = command(*args)
-        if "--src-path" in args:
-            Path(args[args.index("--src-path") + 1]).write_bytes(b"replacement")
-        return result
+    def prepare(revision, path):
+        host.path = path
+        return package(revision, path)
 
-    monkeypatch.setattr(r, "command", replace)
-    with pytest.raises(SystemExit, match="uncertain activation"):
+    def replace(transport, request, **kwargs):
+        host.path.write_bytes(b"replacement")
+        assert r.hashlib.sha256(request.content).hexdigest() == host.marker.split(":")[-1][1:]
+        return send(transport, request, **kwargs)
+
+    monkeypatch.setattr(r, "package", prepare)
+    monkeypatch.setattr(RequestsTransport, "send", replace)
+    r.execute("app", r.app)
+    assert host.writes == ["app"] and host.marker == "ready"
+
+
+def test_transport_failure_is_private_and_not_retried(host, monkeypatch, capsys):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    send = Mock(side_effect=RuntimeError("PrivateTrace"))
+    monkeypatch.setattr(RequestsTransport, "send", send)
+    with pytest.raises(SystemExit, match="uncertain activation") as stopped:
         r.execute("app", r.app)
-    assert host.writes == ["app"] and host.marker.startswith("pending:app:") and host.app == PRIOR
+    assert "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
+    assert send.call_count == 1 and host.marker.startswith("pending:app:") and host.app == PRIOR
 
 
 @pytest.mark.parametrize("record", [None, PRIOR.replace(B, A), PRIOR.replace("1" * 32, "3" * 32)])
@@ -541,6 +571,11 @@ def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(ho
     check.assert_not_called()
     assert host.marker == marker
     live.update(wanted)
+    host.observed = "999"
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("agents", lambda gate: agents.deploy("unused", gate))
+    assert host.marker == marker
+    host.observed = None
     check.side_effect = SystemExit("not verified")
     with pytest.raises(SystemExit):
         agents.deploy("unused", r.Release("agents"))

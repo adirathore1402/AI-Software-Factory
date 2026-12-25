@@ -314,8 +314,11 @@ def deploy(endpoint, gate):
         if gate.recover:
             prior, intended = gate.entry.split(":")[-2:]
             observed = baseline
+            role = gate.entry.split(":")[4].rsplit("-", 1)[0]
+            release.require(role in previous)
+            if gate.receipt is not None:
+                release.require(role in versions and versions[role] == gate.receipt)
             if baseline != prior and len(intended) == 65 and intended.startswith("d"):
-                role = gate.entry.split(":")[4].rsplit("-", 1)[0]
                 release.require(role in versions and versions[role] == gate.settlement())
                 observed = "d" + state_digest(previous, {k: v for k, v in versions.items() if k != role})
             release.require(observed in (prior, intended))
