@@ -62,16 +62,21 @@ def report(data):
     allowed = "now start end max_age as_of currency balances commitments complete hosted runner_confirmed steps quote"
     if not isinstance(data, dict) or data.keys() - set(allowed.split()):
         return result
-    if not (data.get("currency") in ("INR", "USD")
-            and all(count(data.get(k)) for k in ("now", "start", "end", "as_of", "max_age"))):
+    if data.get("currency") not in ("INR", "USD"):
+        result["reason"] = "missing or unsupported currency"
+        return result
+    if data.get("complete") is not True:
+        result["reason"] = "unconfirmed coverage of steps or commitments"
+        return result
+    result["maximum"] = worst_case(data.get("steps"), data.get("quote"))
+    if not all(count(data.get(k)) for k in ("now", "start", "end", "as_of", "max_age")):
+        result["reason"] = "missing or invalid time evidence"
         return result
     if not (data["start"] <= data["as_of"] <= data["now"] < data["end"]
             and data["now"] - data["as_of"] <= data["max_age"]):
         result["reason"] = "stale, future or out-of-period snapshot"
         return result
     result["available"] = headroom(data.get("balances"), data.get("commitments"))
-    if data.get("complete") is True:
-        result["maximum"] = worst_case(data.get("steps"), data.get("quote"))
     runner = data.get("runner_confirmed")
     if result["available"] is None:
         result["reason"] = "invalid balances or unbounded commitments"

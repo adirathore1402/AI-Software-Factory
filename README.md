@@ -61,7 +61,7 @@ The example describes a synthetic two-step run, not a price list for this reposi
 
 1. Count all possible attempts, including the first call, retries and repeated calls. Two reviews with up to two retries each need six attempts, not two. Use a positive integer.
 2. Set `quote` for the same label with that exact `attempts` count and the `maximum` cost of **one** attempt. A missing or extra label, unknown price or mismatched count stops the estimate. Zero means known free, not unknown.
-3. Set `complete` to true only if the list includes all possible paid work and all outstanding commitments are accounted for. If any cost or retry limit is unknown, set `complete` to false and leave unknown amounts as null. The check cannot discover work omitted from both lists.
+3. Set `complete` to true only if the list includes all possible paid work and all outstanding commitments are accounted for. Otherwise set it to false: neither total is reliable, so both are unknown. For a complete list with an unknown price, retry count or outstanding amount, use null for that field. The check stops but keeps the unaffected total. Expired balances also stop the check without hiding the arithmetic total of a complete quote. The check cannot discover work omitted from both lists.
 
 Set `hosted` to true if **any** job in the chain uses hosted runners. Set `runner_confirmed` to true only after separately checking sufficient allowance for the entire chain, including retries. If coverage is unknown or insufficient, keep `hosted` true and set `runner_confirmed` to null or false respectively. Both stop the estimate even when the monetary quote fits. Only runs with **no hosted jobs** use `hosted: false` and `runner_confirmed: null`.
 

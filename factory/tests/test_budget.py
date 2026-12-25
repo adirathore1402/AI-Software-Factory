@@ -52,7 +52,8 @@ def test_fifth_to_fifth_and_freshness():
     for now in (data["start"], data["end"] - 1):
         assert run(dict(data, now=now, as_of=now), True)["available"] == 500
     for when in (data["now"] + 1, data["as_of"] - 1):
-        assert run(dict(data, as_of=when))["available"] is None
+        stopped = run(dict(data, as_of=when))
+        assert stopped["available"] is None and stopped["maximum"] == 500
     for now in (data["start"] - 1, data["end"]):
         run(dict(data, now=now, as_of=now))
     run(dict(data, start=data["now"]))
@@ -64,7 +65,9 @@ def test_price_every_automatic_step_and_require_runner_evidence():
         stopped = run(dict(data, runner_confirmed=value))
         assert stopped["maximum"] == 500 and "runner" in stopped["reason"]
     run(dict(data, hosted=False, runner_confirmed=None), True)
-    assert run(dict(data, complete=False))["maximum"] is None
+    incomplete = run(dict(data, complete=False))
+    assert incomplete["maximum"] is None and incomplete["available"] is None
+    assert "commitments" in incomplete["reason"]
     data["steps"].update(probe=1, evaluation=2)
     assert run(data)["maximum"] is None
     data["quote"]["probe"] = {"maximum": 2, "attempts": 1}
