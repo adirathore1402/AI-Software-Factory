@@ -308,7 +308,8 @@ def deploy(endpoint, gate):
                 check_validator(project, definition)
         if changes:
             verify_active(project, previous, versions)
-        for index, (name, definition, _) in enumerate(changes, 1):
+        gate.remaining = [name for name, _, _ in changes]
+        for name, definition, _ in changes:
             release.require(fingerprint(dict(checked_definitions(gate.revision))) == target
                             and fingerprint(wanted) == target)
             gate.attempting = name
@@ -318,13 +319,14 @@ def deploy(endpoint, gate):
             release.require(fingerprint(wanted) == target)
             gate.check_write()
             gate.started = True
+            gate.remaining.remove(name)
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)
             release.require(version != versions.get(name))
             versions[name] = version
-            if index == len(changes):
-                release.require(fingerprint(wanted) == target)
-                gate.seal_versions(state_digest(wanted, versions))
+            print(f"{name}: acknowledged version {version}; active state not yet verified.", flush=True)
+            release.require(fingerprint(wanted) == target)
+            gate.seal_versions(state_digest(wanted, versions))
             verify_active(project, {name: definition}, versions)
             gate.changed.append(f"{name} version {version}")
             gate.attempting = None

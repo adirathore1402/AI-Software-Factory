@@ -82,8 +82,8 @@ def test_ambiguous_delivery_stops_before_activation(host, monkeypatch, field, va
     assert host.marker == "ready"
 
 
-@pytest.mark.parametrize("case", ["moved", "tampered", "stale", "healthy", "unchanged"])
-def test_app_switch_and_recovery(host, case, monkeypatch):
+@pytest.mark.parametrize("case", ["moved", "tampered", "stale", "healthy", "unchanged", "stale digest"])
+def test_app_switch_and_recovery(host, case, monkeypatch, tmp_path):
     package = r.package
 
     def prepare(revision, path):
@@ -97,9 +97,16 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
     monkeypatch.setattr(r, "package", prepare)
     smoke = Mock(return_value=B)
     monkeypatch.setattr(r, "smoke", smoke)
+    if case == "stale digest":
+        host.app = PRIOR.replace(B, A)
+        smoke.return_value = A
+        with pytest.raises(SystemExit, match="before activation"):
+            r.execute("app", r.app)
+        assert not host.writes and host.marker == "ready"
+        return
     if case in ("healthy", "unchanged"):
         if case == "unchanged":
-            host.app = PRIOR.replace(B, A)
+            host.app = f"{A}@{host.active}@{package(A, tmp_path / 'verified.zip').hex()}"
         smoke.side_effect = [B, A] if case == "healthy" else [A]
         r.execute("app", r.app)
         assert host.marker == "ready" and host.writes == (["app"] if case == "healthy" else [])
@@ -181,6 +188,46 @@ def test_restore_under_new_deployment_needs_exact_package_and_operation(host, mo
     assert host.marker == "ready" and host.app == restored and host.receipt is None
 
 
+def test_reconcile_redeployed_candidate_only_with_original_zip(host, monkeypatch, tmp_path):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("app", r.app)
+    monkeypatch.setenv("RECONCILE", "yes")
+    monkeypatch.setattr(r, "smoke", lambda: A)
+    host.receipt = host.marker
+    host.active = "3" * 32
+    host.observed = f"{A}@{host.active}@{'0'*64}"
+    with pytest.raises(SystemExit):
+        r.execute("app", r.app)
+    expected = f"{A}@{host.active}@{r.package(A, tmp_path / 'expected.zip').hex()}"
+    host.observed = expected
+    r.execute("app", r.app)
+    assert host.marker == "ready" and host.app == expected
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_uncertain_clear_never_claims_success_or_a_confirmed_block(host, monkeypatch, committed):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("app", r.app)
+    monkeypatch.setenv("RECONCILE", "yes")
+    host.active = "1" * 32
+    host.receipt = host.marker
+    journal = r.journal
+
+    def lose_reply(*args, **kwargs):
+        if not args:
+            return journal()
+        if committed:
+            journal(*args, **kwargs)
+        raise TimeoutError()
+
+    monkeypatch.setattr(r, "journal", lose_reply)
+    with pytest.raises(SystemExit, match="journal transition unconfirmed"):
+        r.execute("app", r.app)
+    assert (host.marker == "ready") == committed
+
+
 @pytest.mark.parametrize("complete,active", [(False, "2" * 32), (True, "3" * 32)])
 def test_good_smoke_does_not_replace_terminal_operation_evidence(host, monkeypatch, complete, active):
     host.complete, host.next_id = complete, active
@@ -251,7 +298,7 @@ def test_smoke_requires_status_revision_and_result(host, monkeypatch, status, ve
 
 
 @pytest.mark.parametrize("case", [
-    "ok", "second failed", "wrong definition", "wrong version", "moved", "interrupted", "substituted",
+    "ok", "second failed", "wrong definition", "wrong version", "moved", "interrupted", "substituted", "source lost",
 ])
 def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, capsys, case):
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
@@ -259,7 +306,11 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
     new = agents.PromptAgentDefinition(model="A", instructions="new")
     live = {role: SimpleNamespace(version="1", definition=old) for role in ("Developer", "Reviewer")}
     source = [(name, new) for name in live]
-    monkeypatch.setattr(agents, "checked_definitions", lambda _: source.copy())
+    def checked(_):
+        if case == "source lost" and host.writes:
+            raise OSError()
+        return source.copy()
+    monkeypatch.setattr(agents, "checked_definitions", checked)
     def probe(model):
         if case == "substituted":
             source[1] = ("Reviewer", old)
@@ -300,6 +351,14 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
     if case == "second failed":
         assert "partial activation" in output and "Confirmed changes: Developer version 2" in output
         assert "Not confirmed: Reviewer" in output and "Reviewer: verified active version 1" in output
+    if case == "source lost":
+        assert "partial activation" in output and "Not attempted: Reviewer" in output
+        assert "Confirmed changes: Developer version 2" in output
+        assert host.writes == ["Developer"]
+    if case == "wrong definition":
+        assert "Developer: acknowledged version 2" in output
+        expected = agents.state_digest(dict(source), {"Developer": "2", "Reviewer": "1"})
+        assert host.marker.endswith(":" + expected)
     if case in ("wrong version", "wrong definition", "interrupted"):
         assert "uncertain activation" in output and "Confirmed changes:" not in output
         assert host.writes == ["Developer"]

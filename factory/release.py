@@ -89,6 +89,8 @@ class Release:
         self.changed = []
         self.started = False
         self.attempting = None
+        self.remaining = []
+        self.clearing = False
         self.app_record = None
         require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
         print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
@@ -129,7 +131,7 @@ class Release:
         check_revision(self.revision)
 
     def seal_versions(self, target):
-        """Only the acknowledged batch can become the intended recovery state."""
+        """Persist the acknowledged version set before reading it back from the provider."""
         sealed = self.pending.rsplit(":", 1)[0] + ":" + target
         journal(self.pending, sealed)
         self.pending = sealed
@@ -143,6 +145,7 @@ class Release:
         require(observed in (previous, target))
         check_revision(self.revision)
         require(self.settlement() == self.receipt)
+        self.clearing = True
         journal(self.entry, "ready", app_record=self.app_record)
         print(f"Recovery verified for run {run} at {revision}: "
               + ("predecessor" if observed == previous else "intended state")
@@ -151,6 +154,7 @@ class Release:
     def finish(self):
         check_revision(self.revision)
         if self.pending:
+            self.clearing = True
             journal(self.pending, "ready", app_record=self.app_record)
             print("Verified activation. Recovery not required.")
         else:
@@ -219,7 +223,7 @@ def recover_app(release, baseline, served, active):
             observed = prior
         else:
             require(served == revision)
-            observed = "d" + digest if len(target) == 65 else record_hash(record)
+            observed = "d" + digest
     release.app_record = record
     release.reconcile(observed)
 
@@ -234,6 +238,10 @@ def app(release):
     if release.recover:
         return recover_app(release, baseline, previous, prior_id)
     require(baseline.startswith(f"{previous}@{prior_id}@"))
+    if previous == release.revision:
+        with tempfile.TemporaryDirectory() as folder:
+            expected = package(previous, Path(folder) / "app.zip")
+            require(baseline.endswith("@" + expected.hex()))
     if previous != release.revision:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "app.zip"
@@ -250,7 +258,7 @@ def app(release):
             identity = result["id"].replace("-", "")
             require(re.fullmatch("[0-9a-f]{32}", identity) and identity != prior_id)
             release.app_record = f"{release.revision}@{identity}@{digest.hex()}"
-            release.seal_versions(record_hash(release.app_record))
+            print("App upload acknowledged; awaiting active deployment and smoke verification.", flush=True)
             for _ in range(30):
                 if smoke() == release.revision:
                     require(deployment() == identity)
@@ -269,16 +277,21 @@ def execute(kind, activate):
         activate(release)
     except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
             KeyboardInterrupt):
+        if release and release.clearing:
+            raise SystemExit(f"{kind}: live state verified; journal transition unconfirmed. "
+                             "Inspect recovery state before further work.") from None
         if release and release.recover:
             raise SystemExit(f"{kind}: recovery NOT verified. Further activation blocked.") from None
         if release and release.pending:
             state = "stopped before activation"
             if release.started:
-                state = "partial activation" if release.changed and release.attempting else "uncertain activation"
+                state = "partial activation" if release.changed and (release.attempting or release.remaining) else "uncertain activation"
             if release.changed:
                 print("Confirmed changes: " + ", ".join(release.changed), flush=True)
             if release.attempting:
                 print(f"Not confirmed: {release.attempting}", flush=True)
+            if release.remaining:
+                print("Not attempted: " + ", ".join(release.remaining), flush=True)
             raise SystemExit(f"{kind}: {state}; verification failed; recovery required.") from None
         raise SystemExit(f"{kind}: stopped before activation. Verify release evidence and recovery status.") from None
 
