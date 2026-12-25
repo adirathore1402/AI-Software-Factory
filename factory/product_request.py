@@ -48,7 +48,7 @@ def closing_issues(description):
 def verified_issue(branch, description, head):
     record = request_record(branch, description, head)
     if record:
-        issue, _ = record
+        issue, _, _ = record
         require(issue["state"] == "open", "Expected the open product Issue")
         return issue
     return None
@@ -63,7 +63,8 @@ def request_record(branch, description, head):
     number = match[1]
     require(closing_issues(description) == [number], f"Expected exactly one Closes #{number}")
 
-    tag = api(f"git/ref/tags/factory-request/issue-{number}")["object"]
+    ref = api(f"git/ref/tags/factory-request/issue-{number}")
+    tag = ref["object"]
     original = tag["sha"]
     require(tag["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", original),
             "Invalid original request tag")
@@ -72,10 +73,11 @@ def request_record(branch, description, head):
         require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == original,
                 "The head does not descend from the original request")
 
-    lines = api(f"git/commits/{original}")["message"].splitlines()
+    commit = api(f"git/commits/{original}")
+    lines = commit["message"].splitlines()
     markers = [line for line in lines if line.startswith("Factory-request:")]
     require(len(markers) == 1 and markers[0] == lines[-1], "Expected one final request record")
     issue = api(f"issues/{number}")
     require(issue["number"] == int(number) and issue["state"] in ("open", "closed"), "Wrong product Issue")
     require(markers[0] == f"Factory-request: {fingerprint(issue)}", "Product requirements changed")
-    return issue, original
+    return issue, ref, commit

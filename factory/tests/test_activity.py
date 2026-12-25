@@ -422,6 +422,31 @@ def test_styled_containers_do_not_contradict_a_genuine_line(work, monkeypatch):
     assert "Chat-assisted (reported)" in a.preview(TASK, 21)[1]
 
 
+@pytest.mark.parametrize("mismatch", ["ref", "sha"])
+def test_product_preview_checks_the_record_it_uses(work, monkeypatch, mismatch):
+    pr, data = work
+    branch = pr["head"]["ref"] = "agent/issue-20"
+    issue = data["issues/20"] = dict(id=25, number=20, state="open", title="Goal", body="", user=dict(id=7))
+    tag = "git/ref/tags/factory-request/issue-20"
+    commit = f"git/commits/{HEAD}"
+    data[tag] = dict(ref="refs/tags/factory-request/issue-20", object=dict(type="commit", sha=HEAD))
+    data[commit] = dict(sha=HEAD, message="Factory-request: " + product.fingerprint(issue))
+    target = tag if mismatch == "ref" else commit
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        if path == target and reads.count(path) == 1:
+            return {**data[path], mismatch: "refs/tags/factory-request/issue-21" if mismatch == "ref" else PIN}
+        return data[path]
+
+    monkeypatch.setattr(product, "api", read)
+    monkeypatch.setattr(a, "api", read)
+    with pytest.raises(SystemExit, match="proposal records"):
+        a.preview(branch, 21)
+    assert reads.count(target) == 1
+
+
 def test_product_history_is_not_authorization(work):
     pr, data = work
     branch = "agent/issue-20"

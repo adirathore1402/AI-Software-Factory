@@ -231,9 +231,9 @@ def preview(branch, number=None):
         writer = "Chat-assisted (reported)" if declaration == "Implementation: Chat-assisted" else "unknown"
     else:
         # GitHub's closing reference is verified, so any closing keyword identifies the request.
-        _, original = request_record(branch, f"Closes #{issue}", sha)
-        tag = f"tags/factory-request/issue-{issue}"
-        require(api(f"git/ref/{tag}")["ref"] == f"refs/{tag}" and api(f"git/commits/{original}")["sha"] == original,
+        _, ref, commit = request_record(branch, f"Closes #{issue}", sha)
+        original = ref["object"]["sha"]
+        require(ref["ref"] == f"refs/tags/factory-request/issue-{issue}" and commit["sha"] == original,
                 "Inconsistent proposal records")
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"
