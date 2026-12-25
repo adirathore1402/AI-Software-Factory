@@ -74,6 +74,7 @@ class Release:
         self.pending = None
         self.changed = []
         self.started = False
+        self.attempting = None
         require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
         print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
         require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
@@ -100,17 +101,25 @@ class Release:
         require(journal() == self.pending)
         check_revision(self.revision)
 
+    def seal_versions(self, target):
+        """Only the acknowledged batch can become the intended recovery state."""
+        sealed = self.pending.rsplit(":", 1)[0] + ":" + target
+        journal(self.pending, sealed)
+        self.pending = sealed
+
     def reconcile(self, observed):
         _, _, run, revision, previous, target = self.entry.split(":")
         require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run) and observed in (previous, target))
         if self.kind == "app":
             require(SHA.fullmatch(previous) and revision == target)
         else:
-            require(all(re.fullmatch("[0-9a-f]{64}", value) for value in (previous, target)))
+            require(re.fullmatch("[0-9a-f]{64}", previous)
+                    and re.fullmatch("unconfirmed|[0-9a-f]{64}", target))
         check_revision(self.revision)
         journal(self.entry, "ready")
         print(f"Recovery verified for run {run} at {revision}: "
-              + ("predecessor" if observed == previous else "intended state"))
+              + ("predecessor" if observed == previous else "intended state")
+              + ". Activation unblocked; no new deployment.")
 
     def finish(self):
         check_revision(self.revision)
@@ -181,12 +190,19 @@ def execute(kind, activate):
     try:
         release = Release(kind)
         activate(release)
-    except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+    except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
+            KeyboardInterrupt):
+        if release and release.recover:
+            raise SystemExit(f"{kind}: recovery NOT verified. Further activation blocked.") from None
         if release and release.pending:
             state = "stopped before activation"
             if release.started:
-                state = "partial or uncertain activation" if release.changed else "uncertain activation"
-            raise SystemExit(f"{kind}: {state}; recovery required.") from None
+                state = "partial activation" if release.changed and release.attempting else "uncertain activation"
+            if release.changed:
+                print("Confirmed changes: " + ", ".join(release.changed), flush=True)
+            if release.attempting:
+                print(f"Not confirmed: {release.attempting}", flush=True)
+            raise SystemExit(f"{kind}: {state}; verification failed; recovery required.") from None
         raise SystemExit(f"{kind}: stopped before activation. Verify release evidence and recovery status.") from None
 
 

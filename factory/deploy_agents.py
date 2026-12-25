@@ -189,6 +189,11 @@ def fingerprint(agents):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
+def state_digest(agents, versions):
+    evidence = [fingerprint(agents), versions]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
 def version_number(value):
     version = str(value)
     release.require(re.fullmatch("[1-9][0-9]*", version))
@@ -272,11 +277,12 @@ def deploy(endpoint, gate):
                 print(f"{name}: {status}. Add --apply to update Foundry.")
             return
 
-        baseline = fingerprint(previous)
+        baseline = state_digest(previous, versions)
         for name, _, status in changes:
             print(f"{name}: {status}", flush=True)
         if gate.recover:
             release.require(len(versions) == len(agents))
+            release.require(baseline in gate.entry.split(":")[-2:])
             check_validator(project, version=versions["Spec-Validator"])
             verify_active(project, previous, versions)
             return gate.reconcile(baseline)
@@ -288,17 +294,23 @@ def deploy(endpoint, gate):
                 check_validator(project, definition)
         if changes:
             verify_active(project, previous, versions)
-        for name, definition, _ in changes:
+        for index, (name, definition, _) in enumerate(changes, 1):
             release.require(fingerprint(dict(checked_definitions(gate.revision))) == target
                             and fingerprint(wanted) == target)
-            gate.before(baseline, target)
+            gate.attempting = name
+            print(f"{name}: attempting activation; recovery required if interrupted.", flush=True)
+            gate.before(baseline, "unconfirmed")
             gate.started = True
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)
             release.require(version != versions.get(name))
             versions[name] = version
-            gate.changed.append(name)
-            print(f"{name}: created version {versions[name]}", flush=True)
+            if index == len(changes):
+                release.require(fingerprint(wanted) == target)
+                gate.seal_versions(state_digest(wanted, versions))
+            verify_active(project, {name: definition}, versions)
+            gate.changed.append(f"{name} version {version}")
+            gate.attempting = None
             if name == "Spec-Validator":
                 check_validator(project, version=created.version)
         release.require(fingerprint(wanted) == target)

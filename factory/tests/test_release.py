@@ -156,9 +156,16 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
         agents.run()
         assert host.marker == "ready" and len(host.writes) == 2
         return
-    with pytest.raises(KeyboardInterrupt if case == "interrupted" else SystemExit) as stopped:
+    with pytest.raises(SystemExit, match="recovery required") as stopped:
         agents.run()
-    assert "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
+    output = str(stopped.value) + str(capsys.readouterr())
+    assert "PrivateTrace" not in output
+    if case == "second failed":
+        assert "partial activation" in output and "Confirmed changes: Developer version 2" in output
+        assert "Not confirmed: Reviewer" in output and "Reviewer: verified active version 1" in output
+    if case in ("wrong version", "wrong definition", "interrupted"):
+        assert "uncertain activation" in output and "Confirmed changes:" not in output
+        assert host.writes == ["Developer"]
     assert host.marker.startswith("pending:agents:")
     if case in ("moved", "second failed", "interrupted"):
         assert host.writes == ["Developer"]
@@ -202,7 +209,9 @@ def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(ho
     live = {"Developer": new, "Spec-Validator": old}
     wanted = dict.fromkeys(live, new)
     previous = dict.fromkeys(live, old)
-    marker = f"pending:agents:123:{A}:{agents.fingerprint(previous)}:{agents.fingerprint(wanted)}"
+    before = agents.state_digest(previous, dict.fromkeys(live, "1"))
+    after = agents.state_digest(wanted, dict.fromkeys(live, "2"))
+    marker = f"pending:agents:123:{A}:{before}:{after}"
     host.marker = marker
     check = Mock()
     monkeypatch.setattr(agents, "check_validator", check)
@@ -217,6 +226,11 @@ def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(ho
     monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(project))
     with pytest.raises(SystemExit):
         agents.deploy("unused", r.Release("agents"))
+    assert host.marker == marker
+    live.update(previous)
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("agents", lambda gate: agents.deploy("unused", gate))
+    check.assert_not_called()
     assert host.marker == marker
     live.update(wanted)
     check.side_effect = SystemExit("not verified")
