@@ -27,8 +27,10 @@ def _git(*args, data=None):
 
 def _key(name):
     for part in name.split("/"):
+        stem = part.split(".")[0].rstrip().upper()
         if (not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
-                or re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", part.split(".")[0].rstrip())):
+                or stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+                or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
             raise PackageError("Unsafe package path.")
     return unicodedata.normalize("NFC", name.casefold())
 

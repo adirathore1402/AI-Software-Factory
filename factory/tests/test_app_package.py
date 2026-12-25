@@ -75,6 +75,7 @@ def test_reject_non_commits_and_missing_objects(revision, capsys):
 @pytest.mark.parametrize("path,mode", [
     ("app.py", None), ("src/calculator.py", None), ("src/calculator.py", "120000"),
     ("src/linked", "160000"), ("src/data.", "100644"), ("src/NUL.txt", "100644"),
+    ("src/CONIN$", "100644"), ("src/ConOut$.txt", "100644"),
     ("src/CALCULATOR.py", "100644"), ("src/NESTED", "100644"),
 ])
 def test_reject_invalid_tree(revision, path, mode):
