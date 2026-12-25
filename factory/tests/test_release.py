@@ -1,4 +1,5 @@
 import json
+import subprocess
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -16,7 +17,7 @@ A, B = "a" * 40, "b" * 40
 
 @pytest.fixture
 def host(monkeypatch):
-    state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True)
+    state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None)
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -26,13 +27,15 @@ def host(monkeypatch):
         if args[:2] == ("gh", "api"):
             return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
         if args[:3] == ("az", "webapp", "show"):
-            return json.dumps({"id": "/site", "tags": {r.TAG: state.marker, "other": "unchanged"}})
+            return json.dumps({"id": "/site", "tags": {
+                r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt}})
         if args[:5] == ("az", "webapp", "log", "deployment", "list"):
             return json.dumps([{"complete": state.settled, "active": True, "status": 4}])
         if args[:2] == ("az", "rest"):
             tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
             assert tags["other"] == "unchanged"
             state.marker = tags[r.TAG]
+            state.receipt = tags.get("factorySettled")
             return
         if args[:2] == ("git", "ls-tree"):
             assert args[3] == A
@@ -103,6 +106,10 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
     with pytest.raises(SystemExit):
         r.execute("app", r.app)
     monkeypatch.setenv("RECONCILE", "yes")
+    with pytest.raises(SystemExit):
+        r.execute("app", r.app)
+    assert host.marker.startswith("pending:app:")
+    host.receipt = host.marker
     smoke.return_value = "c" * 40
     with pytest.raises(SystemExit):
         r.execute("app", r.app)
@@ -115,6 +122,47 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
     host.settled = True
     r.execute("app", r.app)
     assert host.marker == "ready"
+
+
+def test_substitution_during_journal_write_never_uploads(host, monkeypatch):
+    package, journal = r.package, r.journal
+    monkeypatch.setattr(r, "smoke", lambda: B)
+
+    def prepare(revision, path):
+        host.archive = path
+        return package(revision, path)
+
+    def record(*args):
+        value = journal(*args)
+        if args:
+            host.archive.write_bytes(b"replacement")
+        return value
+
+    monkeypatch.setattr(r, "package", prepare)
+    monkeypatch.setattr(r, "journal", record)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    assert host.marker.startswith("pending:app:") and not host.writes
+
+
+def test_checked_definitions_requires_clean_tracked_and_untracked_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "factory" / "agents"
+    folder.mkdir(parents=True)
+    tracked = folder / "github-question.txt"
+    tracked.write_text("approved")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=x",
+                                               "commit", "-qm", "fixture"]):
+        subprocess.run(["git", *args], check=True)
+    revision = r.command("git", "rev-parse", "HEAD").decode().strip()
+    assert len(agents.checked_definitions(revision)) == 6
+    tracked.write_text("substitution")
+    with pytest.raises(SystemExit):
+        agents.checked_definitions(revision)
+    tracked.write_text("approved")
+    (folder / "extra.md").write_text("unverified")
+    with pytest.raises(SystemExit):
+        agents.checked_definitions(revision)
 
 
 @pytest.mark.parametrize("status,version,body,expected", [
@@ -229,8 +277,8 @@ def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(ho
     previous = dict.fromkeys(live, old)
     before = agents.state_digest(previous, dict.fromkeys(live, "1"))
     after = agents.state_digest(wanted, dict.fromkeys(live, "2"))
-    marker = f"pending:agents:123:{A}:{before}:{after}"
-    host.marker = marker
+    marker = f"pending:agents:123:{A}:Developer-1234567890abcdef:{before}:{after}"
+    host.marker = host.receipt = marker
     check = Mock()
     monkeypatch.setattr(agents, "check_validator", check)
     monkeypatch.setattr(agents, "checked_definitions", lambda _: list(wanted.items()))
@@ -265,7 +313,7 @@ def test_recover_absent_new_role_only_after_confirming_absence_again(host, monke
     monkeypatch.setenv("RECONCILE", "yes")
     old = agents.PromptAgentDefinition(model="A", instructions="old")
     before = agents.state_digest({"Developer": old, "Reviewer": None}, {"Developer": "1"})
-    host.marker = f"pending:agents:123:{A}:{before}:unconfirmed"
+    host.marker = host.receipt = f"pending:agents:123:{A}:Reviewer-1234567890abcdef:{before}:d{'a'*64}"
     wanted = [("Developer", old), ("Reviewer", old)]
     monkeypatch.setattr(agents, "checked_definitions", lambda _: wanted)
     monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
@@ -279,3 +327,34 @@ def test_recover_absent_new_role_only_after_confirming_absence_again(host, monke
     assert host.marker.startswith("pending:agents:")
     agents.deploy("unused", r.Release("agents"))
     assert host.marker == "ready" and lookup.call_count == 8
+
+
+def test_lost_final_response_requires_settlement_and_complete_intended_definitions(host, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    old = agents.PromptAgentDefinition(model="A", instructions="old")
+    new = agents.PromptAgentDefinition(model="A", instructions="new")
+    live = {name: SimpleNamespace(version="1", definition=old) for name in ("Developer", "Reviewer")}
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: [(name, new) for name in live])
+    monkeypatch.setattr(agents, "check_model", Mock())
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+
+    def create(name, definition):
+        live[name] = SimpleNamespace(version="2", definition=definition)
+        if name == "Reviewer":
+            raise TimeoutError()
+        host.earlier = host.marker
+        return live[name]
+
+    client = SimpleNamespace(get=lambda name: SimpleNamespace(versions=SimpleNamespace(latest=live[name])),
+                             create_version=create)
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
+    with pytest.raises(TimeoutError):
+        agents.deploy("unused", r.Release("agents"))
+    monkeypatch.setenv("RECONCILE", "yes")
+    host.receipt = host.earlier
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    assert host.marker.startswith("pending:agents:")
+    host.receipt = host.marker
+    agents.deploy("unused", r.Release("agents"))
+    assert host.marker == "ready" and host.receipt is None

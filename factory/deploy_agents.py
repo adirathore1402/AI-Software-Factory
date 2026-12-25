@@ -281,12 +281,13 @@ def deploy(endpoint, gate):
         for name, _, status in changes:
             print(f"{name}: {status}", flush=True)
         if gate.recover:
-            release.require(baseline in gate.entry.split(":")[-2:])
+            prior, intended = gate.entry.split(":")[-2:]
+            release.require(baseline in (prior, intended) or intended == "d" + fingerprint(previous))
             if "Spec-Validator" in versions:
                 check_validator(project, version=versions["Spec-Validator"])
             verify_active(project, previous, versions)
             release.require(state_digest(previous, versions) == baseline)
-            return gate.reconcile(baseline)
+            return gate.reconcile(baseline, fingerprint(previous))
 
         for model in dict.fromkeys(definition.model for _, definition, _ in changes):
             check_model(model)
@@ -300,7 +301,7 @@ def deploy(endpoint, gate):
                             and fingerprint(wanted) == target)
             gate.attempting = name
             print(f"{name}: attempting activation; recovery required if interrupted.", flush=True)
-            gate.before(baseline, "unconfirmed")
+            gate.before(baseline, "d" + target)
             gate.started = True
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)

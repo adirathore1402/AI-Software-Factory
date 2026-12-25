@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -48,18 +49,24 @@ def site_args():
     return ["--name", webapp(), "--resource-group", os.environ["AZURE_RESOURCE_GROUP"]]
 
 
-def journal(expected=None, replacement=None):
+def site_tags():
     site = json.loads(command("az", "webapp", "show", *site_args(), "--query", "{id:id,tags:tags}", "-o", "json"))
     tags = site["tags"]
     require(isinstance(tags, dict) and isinstance(tags.get(TAG), str))
+    return site["id"], tags
+
+
+def journal(expected=None, replacement=None):
+    site, tags = site_tags()
     if expected is None:
         return tags[TAG]
     require(tags[TAG] == expected)
+    tags.pop("factorySettled", None)
     tags[TAG] = replacement
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "tags.json"
         path.write_text(json.dumps({"tags": tags}), encoding="utf-8")
-        command("az", "rest", "--method", "patch", "--url", site["id"] + "?api-version=2024-04-01",
+        command("az", "rest", "--method", "patch", "--url", site + "?api-version=2024-04-01",
                 "--body", "@" + str(path), "--output", "none")
     require(journal() == replacement)
 
@@ -89,15 +96,21 @@ class Release:
         if self.entry != "ready":
             print("Unresolved activation: recovery required.")
             require(self.recover and self.entry.startswith(f"pending:{kind}:"))
+            self.settlement()
         else:
             require(not self.recover)
 
+    def settlement(self):
+        _, tags = site_tags()
+        require(tags[TAG] == self.entry and tags.get("factorySettled") == self.entry)
+
     def before(self, previous, target):
-        if self.pending is None:
-            check_revision(self.revision)
-            self.pending = f"pending:{self.kind}:{self.run}:{self.revision}:{previous}:{target}"
-            require(len(self.pending) <= 256)
-            journal("ready", self.pending)
+        check_revision(self.revision)
+        last = self.pending or "ready"
+        operation = f"{self.attempting or 'app'}-{secrets.token_hex(8)}"
+        self.pending = f"pending:{self.kind}:{self.run}:{self.revision}:{operation}:{previous}:{target}"
+        require(len(self.pending) <= 256)
+        journal(last, self.pending)
         require(journal() == self.pending)
         check_revision(self.revision)
 
@@ -107,15 +120,18 @@ class Release:
         journal(self.pending, sealed)
         self.pending = sealed
 
-    def reconcile(self, observed):
-        _, _, run, revision, previous, target = self.entry.split(":")
-        require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run) and observed in (previous, target))
+    def reconcile(self, observed, definitions=None):
+        _, _, run, revision, operation, previous, target = self.entry.split(":")
+        require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run)
+                and re.fullmatch("[A-Za-z-]+-[0-9a-f]{16}", operation))
         if self.kind == "app":
             require(SHA.fullmatch(previous) and revision == target)
         else:
             require(re.fullmatch("[0-9a-f]{64}", previous)
-                    and re.fullmatch("unconfirmed|[0-9a-f]{64}", target))
+                    and re.fullmatch("d?[0-9a-f]{64}", target))
+        require(observed in (previous, target) or (definitions is not None and target == "d" + definitions))
         check_revision(self.revision)
+        self.settlement()
         journal(self.entry, "ready")
         print(f"Recovery verified for run {run} at {revision}: "
               + ("predecessor" if observed == previous else "intended state")
