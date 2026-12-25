@@ -21,11 +21,13 @@ def matches(*, target, run, attempt, checkpoint, request, workflow, build, obser
         return False
     if type(request) is not dict or type(request.get("event")) is not str:
         return False
-    scope = {"repository": FACTORY_REPO, "ref": MAIN, "target": target}
+    release = f"{FACTORY_REPO}/.github/workflows/{WORKFLOWS[target]}@{MAIN}"
+    scope = dict(repository=FACTORY_REPO, ref=MAIN, target=target, run=run, attempt=attempt, workflow=release)
     if request["event"] == "push":
         if not _record(request, scope.keys() | {"event", "after"}):
             return False
         intended = request["after"]
+        trigger = {"event": "push"}
     elif request["event"] == "workflow_dispatch":
         fields = scope.keys() | {"event", "source", "revision"}
         if request.get("source") == "merge":
@@ -34,6 +36,7 @@ def matches(*, target, run, attempt, checkpoint, request, workflow, build, obser
         elif not _record(request, fields) or request["source"] != "manual":
             return False
         intended = request["revision"]
+        trigger = {"event": "workflow_dispatch", "source": request["source"]}
     else:
         return False
     if not re.fullmatch("[0-9a-f]{40}", intended) or intended == "0" * 40:
@@ -41,11 +44,9 @@ def matches(*, target, run, attempt, checkpoint, request, workflow, build, obser
     if any(request[key] != value for key, value in scope.items()):
         return False
 
-    identity = dict(scope, run=run, attempt=attempt)
-    release = f"{FACTORY_REPO}/.github/workflows/{WORKFLOWS[target]}@{MAIN}"
     required = (
-        (workflow, dict(identity, workflow=release, event=request["event"], revision=intended)),
-        (build, dict(identity, workflow=release, job="build", conclusion="success", revision=intended)),
-        (observation, dict(identity, checkpoint=checkpoint, checkout=intended, main=intended)),
+        (workflow, dict(scope, **trigger, revision=intended)),
+        (build, dict(scope, job="build", conclusion="success", revision=intended)),
+        (observation, dict(scope, checkpoint=checkpoint, checkout=intended, main=intended)),
     )
     return all(_record(actual, expected.keys()) and actual == expected for actual, expected in required)
