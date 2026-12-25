@@ -190,6 +190,8 @@ def passes(healthy, candidate):
 
 def service(db):
     (row,) = db.execute("SELECT revision, switches FROM service")
+    if type(row[1]) is not int or row[1] < 0:
+        raise ValueError("invalid switch count")
     return row
 
 
@@ -224,6 +226,13 @@ def save(db, report, outcome, action):
 
 def incident(db, report):
     return save(db, report, "incident", "Stop switches; investigate local service.")
+
+
+def failed_trial(db, report, action):
+    report["served"], report["smoke_ok"] = observe(db)
+    if report["served"] != OLD or not report["smoke_ok"]:
+        return incident(db, report)
+    return save(db, report, "failed", action)
 
 
 def recover(db, report, observed):
@@ -268,6 +277,7 @@ def recorded(run, outcome, payload, checksum):
 
 def promote(db, run, trial):
     previous = pending = None
+    completed_switches = 0
     unresolved = False
     for row in db.execute("SELECT run, outcome, report, checksum FROM runs"):
         record = recorded(*row)
@@ -277,6 +287,7 @@ def promote(db, run, trial):
                 raise ValueError("multiple unfinished switches")
             pending = record
         elif outcome in ("promoted", "failed", "blocked", "incident"):
+            completed_switches = max(completed_switches, record["switches"])
             unresolved |= outcome == "incident"
             if record["run"] == run:
                 previous = record
@@ -284,14 +295,26 @@ def promote(db, run, trial):
             raise ValueError("unknown state")
     if previous is not None:
         return previous
+    route, switches = service(db)
     if pending is not None:
         report = pending
         observed = observe(db)
         report["restart_observed"] = observed[0]
-        if unresolved:
+        # Between durable intent and the next report, at most one route update can commit.
+        saved = report["switches"]
+        allowed = set()
+        if saved == completed_switches:
+            allowed.add((OLD, saved))
+            if report["outcome"] == "switching":
+                allowed.add((NEW, saved + 1))
+        elif report["outcome"] == "recovering" and saved == completed_switches + 1:
+            allowed = {(NEW, saved), (OLD, saved + 1)}
+        if unresolved or completed_switches % 2 or (route, switches) not in allowed:
             return incident(db, report)
         return recover(db, report, observed)
 
+    if switches != completed_switches or route != (NEW if switches % 2 else OLD):
+        raise ValueError("route conflicts with completed rehearsal")
     report = dict(notice=NOTICE, run=run, trial=trial, detected_ns=None, recovery_ns=None,
                   slow_recovery=None, healthy=None, candidate=None, served=None, smoke_ok=False,
                   releases=release_records())
@@ -304,16 +327,13 @@ def promote(db, run, trial):
         report["healthy"] = summarize(measure(OLD), OLD)
         report["candidate"] = summarize(measure(NEW), NEW)
         if not passes(report["healthy"], report["candidate"]):
-            return save(db, report, "failed", "Review trial measurements.")
+            return failed_trial(db, report, "Review trial measurements.")
         report.update(served=None, smoke_ok=False)
         save(db, report, "switching", "Observe service before resuming.")
         if observe(db) != (OLD, True):
             return incident(db, report)
     except (ValueError, OSError):
-        report["served"], report["smoke_ok"] = observe(db)
-        if report["served"] != OLD or not report["smoke_ok"]:
-            return incident(db, report)
-        return save(db, report, "failed", "Check pinned packages.")
+        return failed_trial(db, report, "Check pinned packages.")
     try:
         switch(db, NEW)
     except (ValueError, OSError, sqlite3.Error):

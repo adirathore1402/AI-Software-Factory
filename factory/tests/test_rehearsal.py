@@ -200,6 +200,25 @@ def test_either_bad_run_prevents_switch(local, monkeypatch, revision, fault):
     assert cli("1") == result
 
 
+def test_failed_trial_cannot_reuse_stale_predecessor_smoke(local, monkeypatch):
+    measure = r.measure
+
+    def lose_predecessor(revision):
+        runs = measure(revision)
+        if revision == r.NEW:
+            (r.HOME / r.OLD / "version.txt").unlink()
+            runs[-1].pop()
+        return runs
+
+    monkeypatch.setattr(r, "measure", lose_predecessor)
+    result = r.rehearse(1)
+    assert result["outcome"] == "incident" and result["served"] is None
+    assert not result["smoke_ok"] and result["smoke_result"] is None
+    (r.HOME / r.OLD / "version.txt").write_bytes((r.OLD + "\n").encode())
+    assert cli("1") == result and cli("2")["outcome"] == "blocked"
+    assert router() == ((r.OLD, 0), (r.OLD, True))
+
+
 def test_switched_app_replay_and_rollback(local):
     failed = r.rehearse(1, "rollback")
     assert failed["outcome"] == "failed" and failed["failed_revision"] == r.OLD
@@ -284,6 +303,18 @@ def test_restart_observes_before_recovery_and_never_starts_second_run(local):
     assert result["run"] == 1 and result["restart_observed"] == r.NEW
     assert result["outcome"] == "failed" and result == cli("1")
     assert router() == ((r.OLD, 2), (r.OLD, True))
+
+
+@pytest.mark.parametrize("switches", [0, 3])
+def test_restart_refuses_route_inconsistent_with_saved_intent(local, switches):
+    assert r.rehearse(1, "interrupt")["switches"] == 1
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        db.execute("UPDATE service SET switches=?", (switches,))
+        db.commit()
+    result = cli("2")
+    assert result["outcome"] == "incident" and result["restart_observed"] == r.NEW
+    assert result["recovery_ns"] is None and cli("3")["outcome"] == "blocked"
+    assert router() == ((r.NEW, switches), (r.NEW, True))
 
 
 def test_changed_completed_result_is_neither_replayed_nor_used_to_authorize_a_switch(local):
