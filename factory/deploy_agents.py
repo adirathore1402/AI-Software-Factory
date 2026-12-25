@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 import yaml
 from azure.ai.projects import AIProjectClient
@@ -174,17 +175,27 @@ def check_validator(project, definition=None, *, version=None):
 
 
 def check_approver(project, definition):
+    deadline = monotonic() + 300
+    calls = 0
     try:
         with project.get_openai_client() as client:
             responses = client.with_options(timeout=60, max_retries=0).responses
 
             def request(agent, message):
+                nonlocal calls
+                remaining = deadline - monotonic()
+                if remaining <= 0 or calls >= 18:
+                    raise Problem("Approver evaluation limit reached")
+                calls += 1
                 return responses.create(
                     input=message, store=False, include=["reasoning.encrypted_content"],
+                    timeout=min(60, remaining), max_output_tokens=4096,
                     model=definition.model, instructions=definition.instructions,
                     reasoning=definition.reasoning.as_dict(), tools=[tool.as_dict() for tool in definition.tools])
 
             results = list(measure(request))
+        if monotonic() >= deadline:
+            raise Problem("Approver evaluation expired")
     except (Problem, OpenAIError, AzureError, OSError, ValueError) as error:
         raise SystemExit(f"Approver evaluation unavailable ({type(error).__name__}). No versions created.") from None
     cases = "ABCDEFGHI"

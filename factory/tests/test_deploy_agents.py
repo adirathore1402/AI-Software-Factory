@@ -211,7 +211,8 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
         assert ("create", role) in events
 
 
-@pytest.mark.parametrize("failure", [None, "offline", "malformed", "wrong comment", "wrong verdict"])
+@pytest.mark.parametrize("failure", [None, "offline", "malformed", "wrong comment", "wrong verdict",
+                                      "expired", "late final", "exact deadline"])
 def test_proposed_approver_must_pass_before_any_version_is_created(release, monkeypatch, failure):
     events, agents, wanted = release
     definition = deploy_agents.PromptAgentDefinition(
@@ -229,11 +230,21 @@ def test_proposed_approver_must_pass_before_any_version_is_created(release, monk
         "H": ("AC-02", 1, 4, "negative input", "negative value", "predicted", "positive value"),
     }
     cases = iter("ABCDEFGHI")
+    now = 0
+    monkeypatch.setattr(deploy_agents, "monotonic", lambda: now)
 
     def evaluate(**kwargs):
+        nonlocal now
         assert not any(event == "create" for event, _ in events)
         assert kwargs["model"] == "A" and kwargs["instructions"] == "proposed" and not kwargs["store"]
         assert kwargs["tools"] == [tool.as_dict() for tool in definition.tools]
+        assert kwargs["timeout"] == min(60, 300 - now) and kwargs["max_output_tokens"] == 4096
+        if failure == "expired":
+            now += 60
+        elif failure == "late final":
+            now += 17
+        elif failure == "exact deadline":
+            now += 28 if create.call_count == 18 else 16
         if failure == "offline":
             raise AzureError("PrivateTrace")
         history = kwargs["input"]
@@ -264,11 +275,34 @@ def test_proposed_approver_must_pass_before_any_version_is_created(release, monk
         with pytest.raises(SystemExit, match="Approver evaluation") as stopped:
             deploy_agents.main()
         assert "PrivateTrace" not in str(stopped.value)
+        if failure in ("expired", "late final", "exact deadline"):
+            assert create.call_count == (5 if failure == "expired" else 18)
         assert not any(event == "create" for event, _ in events)
     else:
         deploy_agents.main()
         assert create.call_count == 18 and ("create", "Approver") in events
     agents.client.with_options.assert_called_once_with(timeout=60, max_retries=0)
+
+
+@pytest.mark.parametrize("setup_seconds,allowed", [(300, 0), (0, 18)])
+def test_approver_budget_includes_client_setup_and_refuses_extra_calls(monkeypatch, setup_seconds, allowed):
+    client = Mock()
+    project = Mock()
+    project.get_openai_client.return_value = nullcontext(client)
+    clock = iter([0, setup_seconds])
+    monkeypatch.setattr(deploy_agents, "monotonic", lambda: next(clock, setup_seconds))
+    definition = deploy_agents.PromptAgentDefinition(
+        model="A", instructions="proposed", reasoning=deploy_agents.Reasoning(effort="medium"), tools=[])
+
+    def extra_call(request):
+        for _ in range(19):
+            request("Approver", [])
+        pytest.fail("Exceeded the evaluation allowance")
+
+    monkeypatch.setattr(deploy_agents, "measure", extra_call)
+    with pytest.raises(SystemExit, match="Approver evaluation unavailable"):
+        deploy_agents.check_approver(project, definition)
+    assert client.with_options.return_value.responses.create.call_count == allowed
 
 
 @pytest.mark.parametrize("last", [

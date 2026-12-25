@@ -170,6 +170,8 @@ Each probe has a 45-second deadline and no retries. If readiness fails, verify t
 
 Before creating any versions, a changed Approver must pass nine synthetic tracked reviews using its proposed model, instructions and tools. [Cases](factory/reviewer-cases-v2.json) and [public answers](factory/reviewer-public-v2.json) are frozen separately from the agent instructions. Each case must return exactly one result matching both the verdict and the complete rendered comment. Missing, duplicate or invalid results, unavailable infrastructure or any mismatch stop the release. Preview and unchanged Approvers skip these paid evaluations. A passing fixture suite is not proof of accuracy on unobserved tasks.
 
+The benchmark allows at most 18 requests, with no SDK retries and at most 4,096 output tokens per request. Each request uses the smaller of 60 seconds and the remaining five-minute evaluation window. Results at or after the deadline cannot authorize activation. Timeouts do not cancel charges already incurred.
+
 When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
 
 After creating a validator version, the release repeats the complete and contradictory cases against the deployed agent endpoint without overriding its instructions or tools. Both replies must identify the Spec Validator version just created. A failed live check fails the release after creation; it does not roll back the version.
