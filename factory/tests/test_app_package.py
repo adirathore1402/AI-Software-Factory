@@ -49,6 +49,13 @@ def test_committed_bytes_only(revision, capsys):
     assert capsys.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize("setting", ["GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS"])
+def test_path_matching_preferences_do_not_change_package_inputs(revision, monkeypatch, setting):
+    payload, digest = build(revision)
+    monkeypatch.setenv(setting, "1")
+    assert verify(revision, payload, digest) == payload
+
+
 def test_wrong_payload_digest_or_commit(revision):
     payload, digest = build(revision)
     git("commit", "--allow-empty", "-m", "same inputs")

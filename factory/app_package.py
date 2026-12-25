@@ -15,10 +15,15 @@ class PackageError(ValueError):
 
 
 def _git(*args, data=None):
+    # The package has fixed, literal inputs, independent of the caller's Git preferences.
+    env = os.environ.copy()
+    for key in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"):
+        env.pop(key, None)
+    env.update(GIT_LITERAL_PATHSPECS="1", GIT_ALLOW_PROTOCOL="")
     try:
         return subprocess.run(
             ["git", "--no-pager", "--no-lazy-fetch", "--no-replace-objects", *args],
-            env={**os.environ, "GIT_ALLOW_PROTOCOL": ""}, input=data,
+            env=env, input=data,
             capture_output=True, check=True, timeout=30,
         ).stdout
     except (OSError, subprocess.SubprocessError):
