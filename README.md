@@ -104,7 +104,7 @@ Use [release_recovery.replay](factory/release_recovery.py) with a trusted run re
 
 The record identifies `kind` (`app` or `agents`), positive integer `run`, intended commit `revision`, unique 32-character lowercase hex `operation`, whether a change was `attempted`, and the exact `affected` targets that differ between `previous` and `intended`. Supply `previous_verified=True` only for a verified predecessor. For the app, record the deployment identity, package SHA-256 and revision. For agents, use the full expected snapshots described above, including unchanged roles.
 
-Evidence must independently identify that same kind, run, revision and operation. Include `settled` and the `observed` state: the exact app state plus `served` revision and passing `smoke`, or active agent observations. Acknowledgements and workflow status are not observations.
+Evidence must independently identify that same kind, run, revision and operation. Include `settled` and the `observed` state: the exact app state plus `served` revision and passing `smoke`, or active agent observations. A role with only `{"role": "Planner", "acknowledged": True}` remains unresolved without discarding other verified roles. Neither an acknowledgement nor workflow status confirms activation.
 
 `stopped` means no attempt; `unchanged` means the intended state was already verified. `partial` and `uncertain` block both activation paths. Only settlement and a complete match establish `activated` or `restored`. The summary lists affected, verified and unresolved targets and the next action. A cleared recovery block is not permission to deploy.
 

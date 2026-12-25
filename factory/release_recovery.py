@@ -34,6 +34,10 @@ def _agents(rows, observed):
         role = row["role"]
         if role not in AGENTS or role in states:
             return None
+        if observed and row.keys() == {"role", "acknowledged"} and row["acknowledged"] is True:
+            # Keep the role in the index for duplicate detection, but never match it.
+            states[role] = "unverified"
+            continue
         absent = "confirmed_absent" if observed else "absent"
         if row.keys() == {"role", absent} and row[absent] is True:
             states[role] = None
@@ -94,9 +98,12 @@ def replay(record, evidence=None):
     if kind == "app" and previous["app"][1] == intended["app"][1] and previous["app"][2] != revision:
         return report
 
-    if not record["attempted"] and evidence is None:
-        return dict(report, outcome="stopped", blocked=False, next_action="Review the stopped run.")
-    report["next_action"] = "Block app and agent activation; reconcile this operation."
+    if not record["attempted"]:
+        report.update(outcome="stopped", next_action="Review the stopped run and incomplete evidence.")
+        if evidence is None:
+            return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
+    else:
+        report["next_action"] = "Block app and agent activation; reconcile this operation."
     identity = {key: record[key] for key in ("kind", "run", "revision", "operation")}
     if (type(evidence) is not dict or evidence.keys() != identity.keys() | {"settled", "observed"}
             or type(evidence["run"]) is not int or type(evidence["settled"]) is not bool
@@ -109,7 +116,7 @@ def replay(record, evidence=None):
         if not evidence["settled"] or current not in (previous, intended):
             return report
         if current == previous and previous != intended:
-            return dict(report, outcome="stopped", blocked=False, next_action="Review the stopped run.")
+            return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
         outcome = "unchanged"
     elif evidence["settled"] and current == previous:
         outcome = "restored"

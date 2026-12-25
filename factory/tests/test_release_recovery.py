@@ -23,6 +23,8 @@ def test_stop_no_change_activation_and_restoration_are_distinct():
     current = receipt(record, dict(record["intended"], served=record["revision"], smoke=True))
     stopped = dict(record, attempted=False)
     assert replay(stopped)["outcome"] == "stopped"
+    assert replay(stopped, {"acknowledged": True})["outcome"] == "stopped"
+    assert replay(stopped, {"acknowledged": True})["blocked"]
     assert replay(stopped, current)["outcome"] == "unchanged"
     assert replay(record, current)["outcome"] == "activated"
     previous = record["previous"]
@@ -79,6 +81,11 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     assert result["outcome"] == "partial" and result["blocked"]
     assert result["verified"] == [first] and result["unresolved"] == [second]
     assert "private" not in str(result)
+    pending = dict(partial, settled=False, observed=[observed[0], dict(role=second, acknowledged=True)])
+    assert replay(record, pending) == result
+    assert replay(record, dict(pending, settled=True)) == result
+    duplicate = dict(pending, observed=pending["observed"] + observed[1:])
+    assert replay(record, duplicate)["outcome"] == "uncertain"
     full = receipt(record, observed)
     assert replay(record, full)["outcome"] == "activated"
     conflict = deepcopy(previous)
