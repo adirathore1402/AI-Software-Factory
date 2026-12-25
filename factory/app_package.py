@@ -25,6 +25,14 @@ def _git(*args, data=None):
         raise PackageError("Local package input unavailable.") from None
 
 
+def _object(kind, oid):
+    # cat-file can read a misplaced loose object without checking its ID.
+    data = _git("cat-file", kind, oid)
+    if _git("hash-object", "-t", kind, "--stdin", data=data).strip() != oid.encode():
+        raise PackageError("Inconsistent local package input.")
+    return data
+
+
 def _key(name):
     for part in name.split("/"):
         stem = part.split(".")[0].rstrip().upper()
@@ -43,6 +51,7 @@ def _sources(revision):
         meta, path = entry.decode("utf-8").split("\t", 1)
         mode, kind, oid = meta.split()
         if path == "product" and mode == "040000" and kind == "tree":
+            _object("tree", oid)
             continue
         if path not in ("product/app.py", "product/src") and not path.startswith("product/src/"):
             raise PackageError("Unexpected package input.")
@@ -52,6 +61,7 @@ def _sources(revision):
             raise PackageError("Conflicting package paths.")
         seen.add(key)
         if mode == "040000" and kind == "tree" and name != "app.py":
+            _object("tree", oid)
             continue
         if mode not in ("100644", "100755") or kind != "blob" or name == "src":
             raise PackageError("Expected a regular file.")
@@ -71,13 +81,18 @@ def build(revision: str) -> tuple[bytes, str]:
         raise PackageError("Expected a local commit.")
 
     try:
+        commit = _object("commit", revision)
+        root = commit.split(b"\n", 1)[0].decode("ascii")
+        if not re.fullmatch("tree [0-9a-f]{40}", root):
+            raise PackageError("Invalid commit tree.")
+        _object("tree", root[5:])
         files = _sources(revision)
         seconds = int(_git("show", "-s", "--no-show-signature", "--format=%ct", revision, "--"))
         stamp = time.gmtime(min(max(seconds, 315532800), 4354819198))[:6]  # ZIP years 1980-2107
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
             for name in [*sorted(files), "version.txt"]:
-                data = (revision + "\n").encode() if name == "version.txt" else _git("cat-file", "blob", files[name])
+                data = (revision + "\n").encode() if name == "version.txt" else _object("blob", files[name])
                 info = zipfile.ZipInfo(name, stamp)
                 info.create_system = 3  # Fixed Unix metadata, including when built on Windows.
                 info.external_attr = 0o100644 << 16

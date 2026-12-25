@@ -72,6 +72,23 @@ def test_reject_non_commits_and_missing_objects(revision, capsys):
     assert capsys.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize("target,other", [
+    ("product/app.py", "product/src/calculator.py"),
+    ("product/src", "product/src/nested"),
+])
+def test_reject_misplaced_object(revision, target, other):
+    def loose(path):
+        oid = git("rev-parse", "HEAD:" + path)
+        return Path(".git", "objects", oid[:2], oid[2:])
+
+    target_object = loose(target)
+    replacement = loose(other).read_bytes()
+    target_object.rename(Path("original"))
+    target_object.write_bytes(replacement)
+    with pytest.raises(PackageError, match="Inconsistent local package input"):
+        build(revision)
+
+
 @pytest.mark.parametrize("path,mode", [
     ("app.py", None), ("src/calculator.py", None), ("src/calculator.py", "120000"),
     ("src/linked", "160000"), ("src/data.", "100644"), ("src/NUL.txt", "100644"),
