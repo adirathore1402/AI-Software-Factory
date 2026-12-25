@@ -57,7 +57,13 @@ Pipe one UTF-8 JSON snapshot to `python -B factory/budget.py`. The example fits 
 
 Use UTC Unix seconds, inclusive start and exclusive end. `as_of` dates the entire snapshot; `max_age` is in seconds. Use one currency (INR or USD) in integer minor units throughout. Supply nonnegative integers up to 10^15. Factory usage is included in subscription usage. Credit is the remaining balance before unbilled commitments. List each outstanding commitment once with scope `factory` or `other`. Do not combine evidence from different periods, times or currencies.
 
-List every possible paid step and its total attempt count independently of the quote, including retries, automatic reviews, probes and evaluations. Use unique labels of 1-64 characters. Quote the maximum per attempt and the matching attempt count for each step. Use `complete: true` only after checking the entire chain and outstanding costs. For hosted jobs separately confirm coverage of the entire runner allowance; otherwise set `hosted` to false and `runner_confirmed` to null.
+The example describes a synthetic two-step run, not a price list for this repository. Build `steps` from the proposed work **before** looking at prices. Include every potentially paid downstream action, even if it only runs on approval or failure. For example, if a release can trigger a readiness probe and evaluation, add both to `steps` and `quote`. Use unique labels of 1-64 characters. For each step:
+
+1. Count all possible attempts, including the first call, retries and repeated calls. Two reviews with up to two retries each need six attempts, not two. Use a positive integer.
+2. Set `quote` for the same label with that exact `attempts` count and the `maximum` cost of **one** attempt. A missing or extra label, unknown price or mismatched count stops the estimate. Zero means known free, not unknown.
+3. Set `complete` to true only if the list includes all possible paid work and all outstanding commitments are accounted for. If any cost or retry limit is unknown, set `complete` to false and leave unknown amounts as null. The check cannot discover work omitted from both lists.
+
+Set `hosted` to true if **any** job in the chain uses hosted runners. Set `runner_confirmed` to true only after separately checking sufficient allowance for the entire chain, including retries. If coverage is unknown or insufficient, keep `hosted` true and set `runner_confirmed` to null or false respectively. Both stop the estimate even when the monetary quote fits. Only runs with **no hosted jobs** use `hosted: false` and `runner_confirmed: null`.
 
 ## Run the tests
 
