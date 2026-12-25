@@ -33,6 +33,9 @@ def test_stop_no_change_activation_and_restoration_are_distinct():
     assert replay(record, current)["outcome"] == "activated"
     previous = record["previous"]
     restored = receipt(record, dict(previous, served=previous["revision"], smoke=True))
+    before = replay(dict(record, attempted=False), restored)
+    assert before["outcome"] == "stopped" and before["verified"] == ["app"]
+    assert not before["blocked"] and before["unresolved"] == []
     result = replay(record, restored)
     assert result["outcome"] == "restored" and not result["blocked"]
     assert result["verified"] == ["app"] and result["unresolved"] == []
@@ -72,7 +75,9 @@ def test_incomplete_intent_cannot_be_cleared_by_healthy_service(field):
     record = app()
     current = receipt(record, dict(record["intended"], served=record["revision"], smoke=True))
     del record[field]
-    assert replay(record, current)["blocked"]
+    report = replay(record, current)
+    assert report["blocked"] and report["run"] == 42 and report["revision"] == record["revision"]
+    assert report["verified"] == []
 
 
 @pytest.mark.parametrize("field", ["deployment", "package"])
@@ -95,7 +100,7 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     partial = receipt(record, observed[:1])
     result = replay(record, partial)
     assert result["outcome"] == "partial" and result["blocked"]
-    assert result["verified"] == [first] and result["unresolved"] == [second]
+    assert result["verified"] == [first] and result["unresolved"] == sorted(AGENTS - {first})
     assert "private" not in str(result)
     pending = dict(partial, settled=False, observed=[observed[0], dict(role=second, acknowledged=True)])
     assert replay(record, pending) == result
@@ -111,7 +116,7 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     conflict[0] = dict(new[0], definition=dict(definition, instructions="different"))
     assert replay(dict(record, previous=conflict), full)["blocked"]
     incomplete = replay(record, dict(full, observed=observed[:-1], settled=False))
-    assert incomplete["blocked"] and incomplete["verified"] == [first, second]
+    assert incomplete["blocked"] and incomplete["verified"] == sorted(AGENTS)[:-1]
     assert incomplete["unresolved"] == [observed[-1]["role"]]
     complete = replay(record, dict(full, settled=False))
     assert complete["blocked"] and complete["outcome"] == "uncertain"
@@ -119,12 +124,14 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     assert "settlement" in complete["next_action"]
     observed[-1]["definition"]["instructions"] = "different"
     mismatch = replay(record, full)
-    assert mismatch["blocked"] and mismatch["outcome"] == "uncertain"
-    assert mismatch["verified"] == [first, second]
+    assert mismatch["blocked"] and mismatch["outcome"] == "partial"
+    assert mismatch["verified"] == sorted(AGENTS)[:-1]
     assert mismatch["unresolved"] == [observed[-1]["role"]]
     observed[-1]["definition"]["instructions"] = "private"
     observed[1]["version"] = 1
-    assert replay(record, full)["outcome"] == "partial"
+    mixed = replay(record, full)
+    assert mixed["outcome"] == "partial" and mixed["blocked"]
+    assert mixed["verified"] == sorted(AGENTS - {second}) and mixed["unresolved"] == [second]
     observed[0]["version"] = 1
     assert replay(record, full)["outcome"] == "restored"
     observed[0]["draft"] = True
@@ -143,3 +150,20 @@ def test_unavailable_is_not_confirmed_absence():
     result = replay(record, receipt(record, observed))
     assert result["blocked"] and result["unresolved"] == [role]
     assert replay(dict(record, previous=observed), receipt(record, observed))["blocked"]
+
+
+def test_changed_and_unchanged_targets_are_accounted_for_together():
+    first, second, *others = sorted(AGENTS)
+    old = [dict(role=r, absent=True) for r in sorted(AGENTS)]
+    definition = dict(kind="prompt", instructions="private", model="test", tools=[], reasoning={"effort": "low"})
+    updates = [dict(role=r, version=1, definition=definition) for r in (first, second)]
+    record = dict(app(), kind="agents", previous=old, intended=updates + old[2:], affected=[first, second])
+    observed = [dict(updates[0], enabled=True, active=True, draft=False), dict(role=second, acknowledged=True)]
+    observed.extend(dict(role=r, confirmed_absent=True) for r in others[:-1])
+    observed.append(dict(role=others[-1], unavailable=True))
+    result = replay(record, receipt(record, observed))
+    assert result["outcome"] == "partial" and result["blocked"]
+    assert result["verified"] == [first, *others[:-1]]
+    assert result["unresolved"] == [second, others[-1]]
+    assert result["affected"] == [first, second]
+    assert replay(record, receipt(record, observed[::-1])) == result

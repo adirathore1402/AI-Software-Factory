@@ -74,19 +74,20 @@ def replay(record, evidence=None):
         return report
     if record.get("attempted") is False:
         report.update(outcome="stopped", next_action="Review the stopped run and incomplete evidence.")
-    if record.keys() != fields:
-        return report
-    kind, run, revision = record["kind"], record["run"], record["revision"]
+    kind, run, revision = record.get("kind"), record.get("run"), record.get("revision")
     if (type(kind) is not str or kind not in ("app", "agents") or type(run) is not int or not 0 < run < 10**20
-            or not _hex(revision, 40) or not _hex(record["operation"], 32)
-            or type(record["attempted"]) is not bool or record["previous_verified"] is not True):
+            or not _hex(revision, 40)):
         return report
-    targets = record["affected"]
+    report.update(run=run, revision=revision)
+    targets = record.get("affected")
     valid = {"app"} if kind == "app" else AGENTS
     if (type(targets) is not list or not all(type(t) is str and t in valid for t in targets)
             or len(set(targets)) != len(targets)):
         return report
-    report.update(run=run, revision=revision, affected=sorted(targets), unresolved=sorted(targets))
+    report.update(affected=sorted(targets), unresolved=sorted(valid))
+    if (record.keys() != fields or not _hex(record["operation"], 32)
+            or type(record["attempted"]) is not bool or record["previous_verified"] is not True):
+        return report
     state = _app if kind == "app" else _agents
     previous = state(record["previous"], False)
     intended = state(record["intended"], False)
@@ -117,27 +118,23 @@ def replay(record, evidence=None):
     current = state(evidence["observed"], True)
     if current is None:
         return report
-    if record["attempted"] and not evidence["settled"] and current in (previous, intended):
-        # An exact snapshot is evidence about targets, not proof the operation has ended.
-        return dict(report, verified=sorted(valid), unresolved=[],
-                    next_action="Block app and agent activation; wait for settlement and observe again.")
-    if not record["attempted"]:
-        if not evidence["settled"] or current not in (previous, intended):
-            return report
-        if current == previous and previous != intended:
-            return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
-        outcome = "unchanged"
-    elif evidence["settled"] and current == previous:
-        outcome = "restored"
-    elif evidence["settled"] and current == intended:
-        outcome = "activated"
-    else:
-        confirmed = {t for t in changed if t in current and current[t] == intended[t]}
-        if confirmed == changed:
-            outstanding = {t for t in valid - changed if t not in current or current[t] != intended[t]}
-            report.update(verified=sorted(confirmed), unresolved=sorted(outstanding))
-        elif confirmed:
-            report.update(outcome="partial", verified=sorted(confirmed), unresolved=sorted(changed - confirmed))
+    # Account for every target even when the snapshot is mixed or incomplete.
+    expected = previous if current == previous else intended
+    matches = {t for t in valid if t in current and current[t] == expected[t]}
+    report.update(verified=sorted(matches), unresolved=sorted(valid - matches))
+    if current not in (previous, intended):
+        if record["attempted"] and matches & changed:
+            report["outcome"] = "partial"
         return report
-    return dict(report, outcome=outcome, blocked=False, verified=sorted(valid),
-                unresolved=[], next_action="Review verified state; no activation performed.")
+    if not evidence["settled"]:
+        if not record["attempted"] and current == intended:
+            report["outcome"] = "unchanged"
+        return dict(report, next_action="Block app and agent activation; wait for settlement and observe again.")
+    if not record["attempted"]:
+        if current != intended:
+            return dict(report, blocked=False, next_action="Review the stopped run.")
+        outcome = "unchanged"
+    else:
+        outcome = "restored" if current == previous else "activated"
+    return dict(report, outcome=outcome, blocked=False,
+                next_action="Review verified state; no activation performed.")
