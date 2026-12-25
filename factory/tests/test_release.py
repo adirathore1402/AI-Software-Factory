@@ -16,7 +16,7 @@ A, B = "a" * 40, "b" * 40
 
 @pytest.fixture
 def host(monkeypatch):
-    state = SimpleNamespace(marker="ready", head=A, writes=[])
+    state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True)
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -27,6 +27,8 @@ def host(monkeypatch):
             return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
         if args[:3] == ("az", "webapp", "show"):
             return json.dumps({"id": "/site", "tags": {r.TAG: state.marker, "other": "unchanged"}})
+        if args[:5] == ("az", "webapp", "log", "deployment", "list"):
+            return json.dumps([{"complete": state.settled, "active": True, "status": 4}])
         if args[:2] == ("az", "rest"):
             tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
             assert tags["other"] == "unchanged"
@@ -106,6 +108,11 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
         r.execute("app", r.app)
     assert host.marker.startswith("pending:app:")
     smoke.return_value = B
+    host.settled = False
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("app", r.app)
+    assert host.marker.startswith("pending:app:")
+    host.settled = True
     r.execute("app", r.app)
     assert host.marker == "ready"
 
@@ -124,14 +131,20 @@ def test_smoke_requires_status_revision_and_result(host, monkeypatch, status, ve
     assert r.smoke() == expected
 
 
-@pytest.mark.parametrize("case", ["ok", "second failed", "wrong definition", "wrong version", "moved", "interrupted"])
+@pytest.mark.parametrize("case", [
+    "ok", "second failed", "wrong definition", "wrong version", "moved", "interrupted", "substituted",
+])
 def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, capsys, case):
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
     old = agents.PromptAgentDefinition(model="A", instructions="old")
     new = agents.PromptAgentDefinition(model="A", instructions="new")
     live = {role: SimpleNamespace(version="1", definition=old) for role in ("Developer", "Reviewer")}
-    monkeypatch.setattr(agents, "checked_definitions", lambda _: [(name, new) for name in live])
-    monkeypatch.setattr(agents, "check_model", Mock())
+    source = [(name, new) for name in live]
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: source.copy())
+    def probe(model):
+        if case == "substituted":
+            source[1] = ("Reviewer", old)
+    monkeypatch.setattr(agents, "check_model", probe)
     monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
 
     def create(name, definition):
@@ -152,6 +165,11 @@ def test_agent_batch_rechecks_every_write_and_the_active_set(host, monkeypatch, 
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "unused")
     monkeypatch.setattr(agents, "load_dotenv", Mock())
     monkeypatch.setattr(agents.sys, "argv", ["deploy_agents.py", "--apply"])
+    if case == "substituted":
+        with pytest.raises(SystemExit, match="before activation"):
+            agents.run()
+        assert host.marker == "ready" and not host.writes
+        return
     if case == "ok":
         agents.run()
         assert host.marker == "ready" and len(host.writes) == 2
@@ -240,3 +258,24 @@ def test_partial_agent_recovery_requires_a_complete_match_and_live_validation(ho
     check.side_effect = None
     agents.deploy("unused", r.Release("agents"))
     assert host.marker == "ready"
+
+
+def test_recover_absent_new_role_only_after_confirming_absence_again(host, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    monkeypatch.setenv("RECONCILE", "yes")
+    old = agents.PromptAgentDefinition(model="A", instructions="old")
+    before = agents.state_digest({"Developer": old, "Reviewer": None}, {"Developer": "1"})
+    host.marker = f"pending:agents:123:{A}:{before}:unconfirmed"
+    wanted = [("Developer", old), ("Reviewer", old)]
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: wanted)
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+    existing = SimpleNamespace(versions=SimpleNamespace(latest=SimpleNamespace(version="1", definition=old)))
+    lookup = Mock(side_effect=[existing, agents.ResourceNotFoundError(), existing, existing,
+                               existing, agents.ResourceNotFoundError(), existing, agents.ResourceNotFoundError()])
+    project = SimpleNamespace(agents=SimpleNamespace(get=lookup))
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(project))
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    assert host.marker.startswith("pending:agents:")
+    agents.deploy("unused", r.Release("agents"))
+    assert host.marker == "ready" and lookup.call_count == 8

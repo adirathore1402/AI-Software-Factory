@@ -195,7 +195,7 @@ The workflow writes and reads back a pending marker **before** the first change.
 
 1. Keep both release paths blocked. Inspect the named run and wait for provider operations to settle. Compare the served version and addition result, or every active agent version and definition, with the recorded states. A creation receipt alone is not proof.
 2. If mixed or unhealthy, have the authorized operator restore the exact last good package or select the recorded previous agent versions. Retain the marker. Recreating the same definitions under new version numbers is not a verified restoration. If the original versions cannot be restored and no complete target was recorded, leave activation blocked and escalate for manual recovery.
-3. Run the affected workflow manually with the current full `main` commit and `-f reconcile=true`. This does not deploy. It verifies the live app response, or rechecks the complete active set and runs the deployed validator checks, before clearing the matching pending record. A mismatch stays blocked. Confirm the recovery result before requesting a fresh release. Never reset the tag to bypass recovery.
+3. Run the affected workflow manually with the current full `main` commit and `-f reconcile=true`. This does not deploy. App recovery requires completed deployment operations, one successful active deployment and a matching live response. Agent recovery rechecks every version and definition (including absence of previously missing roles) and tests the deployed validator when present. A mismatch stays blocked. Confirm the recovery result before requesting a fresh release. Never reset the tag to bypass recovery.
 
 ### Check agent releases
 

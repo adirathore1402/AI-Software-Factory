@@ -230,11 +230,9 @@ def main():
 
     load_dotenv(FACTORY.parent / ".env")
     endpoint = os.environ.get("FOUNDRY_PROJECT_ENDPOINT")
-    if not endpoint:
-        raise SystemExit("Set FOUNDRY_PROJECT_ENDPOINT in the .env file")
-
     if apply:
         def activate(gate):
+            release.require(endpoint)
             try:
                 deploy(endpoint, gate)
             except (AzureError, OpenAIError, yaml.YAMLError) as error:
@@ -242,6 +240,8 @@ def main():
 
         release.execute("agents", activate)
     else:
+        if not endpoint:
+            raise SystemExit("Set FOUNDRY_PROJECT_ENDPOINT in the .env file")
         deploy(endpoint, None)
 
 
@@ -281,10 +281,11 @@ def deploy(endpoint, gate):
         for name, _, status in changes:
             print(f"{name}: {status}", flush=True)
         if gate.recover:
-            release.require(len(versions) == len(agents))
             release.require(baseline in gate.entry.split(":")[-2:])
-            check_validator(project, version=versions["Spec-Validator"])
+            if "Spec-Validator" in versions:
+                check_validator(project, version=versions["Spec-Validator"])
             verify_active(project, previous, versions)
+            release.require(state_digest(previous, versions) == baseline)
             return gate.reconcile(baseline)
 
         for model in dict.fromkeys(definition.model for _, definition, _ in changes):

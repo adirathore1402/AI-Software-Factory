@@ -160,6 +160,12 @@ def package(revision, path):
 
 
 def app(release):
+    if release.recover:
+        history = json.loads(command("az", "webapp", "log", "deployment", "list", *site_args(),
+                                     "--query", "[].{complete:complete,active:active,status:status}", "-o", "json"))
+        require(isinstance(history, list) and history and all(item["complete"] is True for item in history))
+        active = [item for item in history if item["active"] is True]
+        require(len(active) == 1 and active[0]["status"] == 4)
     previous = smoke()
     require(previous is not None)
     print(f"Verified served app {previous}")
@@ -172,6 +178,7 @@ def app(release):
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             release.before(previous, release.revision)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
+            print("App: attempting activation; recovery required if interrupted.", flush=True)
             release.started = True
             command("az", "webapp", "deploy", *site_args(), "--src-path", str(path), "--type", "zip",
                     "--track-status", "false", "--output", "none")
