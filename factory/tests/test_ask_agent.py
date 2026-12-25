@@ -17,6 +17,47 @@ from mcp_clients import azure as azure_mcp
 from mcp_clients.github import ReadError
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_version_command_output_and_exit_status(tmp_path, available):
+    script = Path(questions.__file__).resolve()
+    driver = """
+import runpy, sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace as Item
+from unittest.mock import AsyncMock, Mock
+
+_, script, available = sys.argv
+sys.path.insert(0, str(Path(script).parent))
+import dotenv, orchestrator
+from mcp_clients import azure
+
+dotenv.load_dotenv = Mock()
+azure.project_endpoint = Mock()
+azure.lookup = AsyncMock(return_value="Developer version 8",
+                         side_effect=None if available == "True" else azure.Unavailable())
+read = Item(type="function_call", name="azure_read", arguments='{"key":"version"}', call_id="1")
+reply = Item(type="message", phase="final_answer", content=[Item(type="output_text", text='{"version":true}')])
+ask = Mock(side_effect=[Item(output=[read]), Item(output=[reply])])
+orchestrator.connect = Mock(return_value=nullcontext(ask))
+sys.argv = [script, "--azure-version", "Developer"]
+runpy.run_path(script, run_name="__main__")
+"""
+    env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "RECORDS", "LEARN_TOPIC"}}
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", driver, script, str(available)],
+        cwd=tmp_path, env=env, input="Latest version?\n", capture_output=True, text=True, timeout=30,
+    )
+    if available:
+        assert (result.returncode, result.stdout, result.stderr) == (
+            0, "Question: Developer version 8 (live Azure MCP)\n", "",
+        )
+    else:
+        assert (result.returncode, result.stdout, result.stderr) == (
+            1, "Question: ", "Azure version unavailable. No fallback used.\n",
+        )
+
+
 def test_connected_project_uses_trusted_clients_and_its_own_product_scope(tmp_path):
     factory = Path(questions.__file__).resolve().parent
     (tmp_path / "factory.toml").write_text('source="lib/app"\ntests="checks"\n', encoding="utf-8")
