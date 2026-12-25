@@ -8,6 +8,10 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
+The reusable [GitHub](factory/mcp_clients/github.py), [Microsoft Learn](factory/mcp_clients/learn.py) and [Azure](factory/mcp_clients/azure.py) clients live in the `mcp_clients` package under `factory/`. [The question command](factory/ask_agent.py) selects the source. The standalone [GitHub check](factory/github_mcp.py) imports only the GitHub client. Run **Actions > Check GitHub MCP** on `main` to compare the pinned root and README with the checkout. This check uses the GitHub MCP server and `factory/mcp-requirements.txt`, not Azure packages or credentials.
+
+To test all three clients offline from the repository root with the factory dependencies installed, run `python -m pytest factory/tests/test_github_mcp.py factory/tests/test_ask_agent.py`. The tests simulate responses; they do not need a live agent or MCP server.
+
 Learn answers display short excerpts from the public pages chosen by the agent, rather than model prose that could repeat a private question.
 
 The **source** menu defaults to GitHub. For public Microsoft Learn evidence, select `managed-identities` or `azure-functions`, leave records blank and ask about that topic. Only a fixed public query and official Learn result addresses go to Learn. The question goes to the selected Foundry agent, not to the documentation service. Compare the `microsoft_docs_fetch` page keys with the cited links. Documentation is not evidence of live deployment state.

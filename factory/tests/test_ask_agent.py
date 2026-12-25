@@ -8,9 +8,9 @@ import httpx
 import pytest
 
 import ask_agent as questions
-import azure_mcp
 from checks import Problem
-from github_mcp import ReadError
+from mcp_clients import azure as azure_mcp
+from mcp_clients.github import ReadError
 
 
 @pytest.fixture
