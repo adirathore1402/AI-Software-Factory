@@ -94,6 +94,7 @@ def test_reject_misplaced_object(revision, target, other):
     ("src/linked", "160000"), ("src/data.", "100644"), ("src/NUL.txt", "100644"),
     ("src/CONIN$", "100644"), ("src/ConOut$.txt", "100644"),
     ("src/CALCULATOR.py", "100644"), ("src/NESTED", "100644"),
+    ("src/CALCUL~1.PY", "100644"), ("src/calcu\u200clator.py", "100644"),
 ])
 def test_reject_invalid_tree(revision, path, mode):
     if mode is None:

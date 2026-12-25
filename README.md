@@ -201,7 +201,9 @@ verified = verify(revision, payload, digest)
 `build` reads committed `product/app.py` and `product/src` without executing them. It adds
 `version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
 hand off only its returned bytes. A `PackageError` means stop, including when objects are
-unavailable, names conflict, or either input differs. Neither call deploys or authorizes a release.
+unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
+rejects Windows short-name patterns such as `CALCUL~1.PY`, Unicode format controls and names
+that collide after case folding and Unicode normalization. Neither call deploys or authorizes a release.
 
 ## Check agent releases
 
