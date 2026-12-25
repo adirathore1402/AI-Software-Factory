@@ -119,11 +119,9 @@ def read_agent(path):
     return settings["name"], definition
 
 
-def changed_fields(live, wanted):
-    live, wanted = live.as_dict(), wanted.as_dict()
-    return sorted(
-        key for key in live.keys() | wanted.keys() if live.get(key) != wanted.get(key)
-    )
+def matches(live, wanted):
+    # Use the same exact JSON semantics as the journal, including null vs absent.
+    return json.dumps(live.as_dict(), sort_keys=True) == json.dumps(wanted.as_dict(), sort_keys=True)
 
 
 def check_model(model):
@@ -213,15 +211,24 @@ def version_number(value):
     return version
 
 
+def latest_version(project, name):
+    agent = project.agents.get(name)
+    latest = agent.versions.latest
+    release.require(getattr(agent, "name", name) == name and getattr(agent, "state", "enabled") == "enabled"
+                    and getattr(latest, "name", name) == name and not getattr(latest, "draft", False)
+                    and getattr(latest, "status", None) in (None, "active"))
+    return latest
+
+
 def verify_active(project, wanted, versions):
     for name, definition in wanted.items():
         try:
-            active = project.agents.get(name).versions.latest
+            active = latest_version(project, name)
         except ResourceNotFoundError:
             release.require(definition is None and name not in versions)
             continue
         release.require(definition is not None and version_number(active.version) == versions[name]
-                        and not changed_fields(active.definition, definition))
+                        and matches(active.definition, definition))
         print(f"{name}: verified active version {versions[name]}", flush=True)
 
 
@@ -277,15 +284,14 @@ def deploy(endpoint, gate):
         changes = []
         for name, definition in agents:
             try:
-                latest = project.agents.get(name).versions.latest
+                latest = latest_version(project, name)
             except ResourceNotFoundError:
                 previous[name] = None
                 status = "new agent"
             else:
                 versions[name] = version_number(latest.version)
                 previous[name] = latest.definition
-                fields = changed_fields(latest.definition, definition)
-                if not fields:
+                if matches(latest.definition, definition):
                     print(f"{name}: no changes (version {versions[name]})")
                     continue
                 status = f"changed (now version {versions[name]})"
@@ -327,30 +333,40 @@ def deploy(endpoint, gate):
             }
             predecessor(project, gate.agent_records, baseline)
         gate.remaining = [name for name, _, _ in changes]
+        expected = previous.copy()
         for name, definition, _ in changes:
             release.require(fingerprint(dict(checked_definitions(gate.revision))) == target
                             and fingerprint(wanted) == target)
-            gate.attempting = name
-            print(f"{name}: attempting activation; recovery required if interrupted.", flush=True)
             others = {k: v for k, v in versions.items() if k != name}
-            gate.before(baseline, "d" + state_digest(wanted, others))
+            gate.attempting = name
+            try:
+                gate.before(baseline, "d" + state_digest(wanted, others))
+            finally:
+                # The journal needs the role, but this is not yet a provider attempt.
+                gate.attempting = None
+            verify_active(project, expected, versions)
             release.require(fingerprint(wanted) == target)
+            print(f"{name}: pending activation; recovery required if interrupted.", flush=True)
             gate.check_write()
+            gate.attempting = name
             gate.started = True
             gate.remaining.remove(name)
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)
-            release.require(version != versions.get(name))
+            release.require(getattr(created, "name", name) == name and version != versions.get(name))
             versions[name] = version
             print(f"{name}: acknowledged version {version}; active state not yet verified.", flush=True)
             release.require(fingerprint(wanted) == target)
             gate.seal_versions(state_digest(wanted, versions), name, version)
+            if hasattr(created, "definition"):
+                release.require(matches(created.definition, definition))
             verify_active(project, {name: definition}, versions)
+            if name == "Spec-Validator":
+                check_validator(project, version=version)
+            expected[name] = definition
             gate.changed.append(f"{name} version {version}")
             gate.attempting = None
             gate.record_verified(name, version)
-            if name == "Spec-Validator":
-                check_validator(project, version=created.version)
         release.require(fingerprint(wanted) == target)
         verify_active(project, wanted, versions)
         gate.finish()

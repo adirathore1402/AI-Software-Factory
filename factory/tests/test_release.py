@@ -584,3 +584,83 @@ def test_lost_final_response_requires_settlement_and_complete_intended_definitio
     live["Developer"].version = "2"
     agents.deploy("unused", r.Release("agents"))
     assert host.marker == "ready" and host.receipt is None
+
+
+@pytest.mark.parametrize("conflict", ["agent", "version", "disabled", "draft", "failed", "definition"])
+def test_recovery_rejects_conflicting_final_agent_read(host, monkeypatch, conflict):
+    from azure.ai.projects.models import AgentDetails
+
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    monkeypatch.setenv("RECONCILE", "yes")
+    role = "Developer"
+    wanted = agents.PromptAgentDefinition(model="A", instructions="approved")
+    target = agents.state_digest({role: wanted}, {role: "2"})
+    host.marker = host.receipt = f"pending:agents:123:{A}:{role}-1234567890abcdef:{'a'*64}:{target}"
+    version = dict(name=role, version="2", definition=wanted.as_dict())
+    agent = dict(name=role, state="enabled", versions={"latest": version})
+    first = AgentDetails(agent)
+    if conflict == "agent":
+        agent["name"] = "Reviewer"
+    elif conflict == "version":
+        version["name"] = "Reviewer"
+    elif conflict == "disabled":
+        agent["state"] = "disabled"
+    elif conflict == "definition":
+        version["definition"]["temperature"] = None
+    else:
+        version.update({"draft": True} if conflict == "draft" else {"status": "failed"})
+    client = SimpleNamespace(get=Mock(side_effect=[first, AgentDetails(agent)]))
+    monkeypatch.setattr(agents, "checked_definitions", lambda _: [(role, wanted)])
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("agents", lambda gate: agents.deploy("unused", gate))
+    assert host.marker == host.receipt and client.get.call_count == 2
+
+
+@pytest.mark.parametrize("case", ["head moved", "validator failed", "wrong receipt", "wrong payload", "prior drift"])
+def test_batch_reports_only_attempted_and_fully_verified_roles(host, monkeypatch, capsys, case):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow("release-agents"))
+    old = agents.PromptAgentDefinition(model="A", instructions="old")
+    new = agents.PromptAgentDefinition(model="A", instructions="new")
+    roles = ("Developer", "Spec-Validator")
+    live = {name: SimpleNamespace(name=name, version="1", definition=old) for name in roles}
+
+    def create(name, definition):
+        host.writes.append(name)
+        live[name] = SimpleNamespace(name=name, version="2", definition=definition)
+        if case == "wrong receipt":
+            return SimpleNamespace(name="Reviewer", version="2", definition=definition)
+        if case == "wrong payload":
+            return SimpleNamespace(name=name, version="2", definition=old)
+        if case == "head moved":
+            host.head = B
+        return live[name]
+
+    def checked(_):
+        if case == "prior drift" and host.writes:
+            live["Developer"] = SimpleNamespace(name="Developer", version="3", definition=new)
+        return [(name, new) for name in roles]
+
+    def validate(project, definition=None, *, version=None):
+        if version and case == "validator failed":
+            raise SystemExit("live evaluation failed")
+
+    client = SimpleNamespace(get=lambda name: SimpleNamespace(versions=SimpleNamespace(latest=live[name])),
+                             get_version=lambda name, v: SimpleNamespace(name=name, version=v, definition=old),
+                             create_version=create)
+    monkeypatch.setattr(agents, "checked_definitions", checked)
+    monkeypatch.setattr(agents, "check_model", Mock())
+    monkeypatch.setattr(agents, "check_validator", validate)
+    monkeypatch.setattr(agents, "AzureCliCredential", nullcontext)
+    monkeypatch.setattr(agents, "AIProjectClient", lambda **_: nullcontext(SimpleNamespace(agents=client)))
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("agents", lambda gate: agents.deploy("unused", gate))
+    output = capsys.readouterr().out
+    assert host.marker.startswith("pending:agents:")
+    assert host.writes == (list(roles) if case == "validator failed" else ["Developer"])
+    assert json.loads(host.records["factoryVerified"]) == ({} if case.startswith("wrong") else {"Developer": "2"})
+    if case == "validator failed":
+        assert "Not confirmed: Spec-Validator" in output and "Spec-Validator version 2" not in output
+    else:
+        assert "Not attempted: Spec-Validator" in output and "Not confirmed: Spec-Validator" not in output
