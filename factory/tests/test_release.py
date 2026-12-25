@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import zipfile
 from contextlib import nullcontext
@@ -17,7 +18,8 @@ A, B = "a" * 40, "b" * 40
 
 @pytest.fixture
 def host(monkeypatch):
-    state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None)
+    state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None, observed=None,
+                            active="1" * 32, next_id="2" * 32, complete=True)
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -28,14 +30,16 @@ def host(monkeypatch):
             return json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": state.head}})
         if args[:3] == ("az", "webapp", "show"):
             return json.dumps({"id": "/site", "tags": {
-                r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt}})
+                r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt,
+                "factoryObserved": state.observed}})
         if args[:5] == ("az", "webapp", "log", "deployment", "list"):
-            return json.dumps([{"complete": state.settled, "active": True, "status": 4}])
+            return json.dumps([{"id": state.active, "complete": state.settled, "active": True, "status": 4}])
         if args[:2] == ("az", "rest"):
             tags = json.loads(Path(args[args.index("--body") + 1][1:]).read_text())["tags"]
             assert tags["other"] == "unchanged"
             state.marker = tags[r.TAG]
             state.receipt = tags.get("factorySettled")
+            state.observed = tags.get("factoryObserved")
             return
         if args[:2] == ("git", "ls-tree"):
             assert args[3] == A
@@ -48,6 +52,8 @@ def host(monkeypatch):
             assert package.read("version.txt").decode().strip() == A
             assert package.read("app.py") == b"1" and package.read("src/calculator.py") == b"2"
         state.writes.append("app")
+        state.active, state.settled = state.next_id, state.complete
+        return json.dumps({"id": "2" * 32})
 
     monkeypatch.setattr(r, "command", command)
     monkeypatch.setattr(r.time, "sleep", lambda _: None)
@@ -120,8 +126,20 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
         r.execute("app", r.app)
     assert host.marker.startswith("pending:app:")
     host.settled = True
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("app", r.app)
+    host.active = "1" * 32
     r.execute("app", r.app)
     assert host.marker == "ready"
+
+
+@pytest.mark.parametrize("complete,active", [(False, "2" * 32), (True, "3" * 32)])
+def test_good_smoke_does_not_replace_terminal_operation_evidence(host, monkeypatch, complete, active):
+    host.complete, host.next_id = complete, active
+    monkeypatch.setattr(r, "smoke", Mock(side_effect=[B, A]))
+    with pytest.raises(SystemExit, match="uncertain activation"):
+        r.execute("app", r.app)
+    assert host.marker.startswith("pending:app:")
 
 
 def test_substitution_during_journal_write_never_uploads(host, monkeypatch):
@@ -148,7 +166,12 @@ def test_substitution_during_journal_write_never_uploads(host, monkeypatch):
 def test_checked_definitions_requires_clean_tracked_and_untracked_inputs(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "factory" / "agents"
-    folder.mkdir(parents=True)
+    shutil.copytree(agents.FACTORY / "agents", folder)
+    skill = tmp_path / ".github" / "skills" / "pr-review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    shutil.copyfile(agents.REVIEW_SKILL, skill)
+    monkeypatch.setattr(agents, "FACTORY", folder.parent)
+    monkeypatch.setattr(agents, "REVIEW_SKILL", skill)
     tracked = folder / "github-question.txt"
     tracked.write_text("approved")
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=x",
@@ -356,5 +379,13 @@ def test_lost_final_response_requires_settlement_and_complete_intended_definitio
         agents.deploy("unused", r.Release("agents"))
     assert host.marker.startswith("pending:agents:")
     host.receipt = host.marker
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    host.observed = "2"
+    live["Developer"].version = "3"
+    with pytest.raises(SystemExit):
+        agents.deploy("unused", r.Release("agents"))
+    assert host.marker.startswith("pending:agents:")
+    live["Developer"].version = "2"
     agents.deploy("unused", r.Release("agents"))
     assert host.marker == "ready" and host.receipt is None

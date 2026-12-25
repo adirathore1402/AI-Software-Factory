@@ -215,9 +215,16 @@ def verify_active(project, wanted, versions):
 def checked_definitions(revision):
     from telemetry import AGENTS
 
+    release.require(Path.cwd().resolve() == FACTORY.parent.resolve())
     paths = ["factory/agents", ".github/skills/pr-review/SKILL.md", "factory/*.py"]
     release.require(not release.command("git", "status", "--porcelain", "--untracked-files=all", "--", *paths))
     release.require(not release.command("git", "diff", "--name-only", revision, "--", *paths))
+    sources = [REVIEW_SKILL, FACTORY / "agents" / "github-question.txt",
+               *(FACTORY / "agents").glob("*.md")]
+    for path in sources:
+        relative = path.relative_to(FACTORY.parent).as_posix()
+        release.require(not path.is_symlink() and release.command("git", "show", f"{revision}:{relative}")
+                        .replace(b"\r\n", b"\n") == path.read_bytes().replace(b"\r\n", b"\n"))
     agents = definitions()
     release.require(len(agents) == len(AGENTS) and set(dict(agents)) == AGENTS)
     return agents
@@ -282,12 +289,17 @@ def deploy(endpoint, gate):
             print(f"{name}: {status}", flush=True)
         if gate.recover:
             prior, intended = gate.entry.split(":")[-2:]
-            release.require(baseline in (prior, intended) or intended == "d" + fingerprint(previous))
+            observed = baseline
+            if baseline != prior and len(intended) == 65 and intended.startswith("d"):
+                role = gate.entry.split(":")[4].rsplit("-", 1)[0]
+                release.require(role in versions and versions[role] == gate.settlement())
+                observed = "d" + state_digest(previous, {k: v for k, v in versions.items() if k != role})
+            release.require(observed in (prior, intended))
             if "Spec-Validator" in versions:
                 check_validator(project, version=versions["Spec-Validator"])
             verify_active(project, previous, versions)
             release.require(state_digest(previous, versions) == baseline)
-            return gate.reconcile(baseline, fingerprint(previous))
+            return gate.reconcile(observed)
 
         for model in dict.fromkeys(definition.model for _, definition, _ in changes):
             check_model(model)
@@ -301,7 +313,8 @@ def deploy(endpoint, gate):
                             and fingerprint(wanted) == target)
             gate.attempting = name
             print(f"{name}: attempting activation; recovery required if interrupted.", flush=True)
-            gate.before(baseline, "d" + target)
+            others = {k: v for k, v in versions.items() if k != name}
+            gate.before(baseline, "d" + state_digest(wanted, others))
             gate.started = True
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)

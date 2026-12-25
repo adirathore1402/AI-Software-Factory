@@ -62,6 +62,7 @@ def journal(expected=None, replacement=None):
         return tags[TAG]
     require(tags[TAG] == expected)
     tags.pop("factorySettled", None)
+    tags.pop("factoryObserved", None)
     tags[TAG] = replacement
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "tags.json"
@@ -96,13 +97,14 @@ class Release:
         if self.entry != "ready":
             print("Unresolved activation: recovery required.")
             require(self.recover and self.entry.startswith(f"pending:{kind}:"))
-            self.settlement()
+            self.receipt = self.settlement()
         else:
             require(not self.recover)
 
     def settlement(self):
         _, tags = site_tags()
         require(tags[TAG] == self.entry and tags.get("factorySettled") == self.entry)
+        return tags.get("factoryObserved")
 
     def before(self, previous, target):
         check_revision(self.revision)
@@ -120,18 +122,19 @@ class Release:
         journal(self.pending, sealed)
         self.pending = sealed
 
-    def reconcile(self, observed, definitions=None):
+    def reconcile(self, observed):
         _, _, run, revision, operation, previous, target = self.entry.split(":")
         require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run)
                 and re.fullmatch("[A-Za-z-]+-[0-9a-f]{16}", operation))
         if self.kind == "app":
-            require(SHA.fullmatch(previous) and revision == target)
+            require(re.fullmatch("[a-f0-9]{40}@[a-f0-9]{32}", previous)
+                    and (target == revision or re.fullmatch(revision + "@[a-f0-9]{32}", target)))
         else:
             require(re.fullmatch("[0-9a-f]{64}", previous)
                     and re.fullmatch("d?[0-9a-f]{64}", target))
-        require(observed in (previous, target) or (definitions is not None and target == "d" + definitions))
+        require(observed in (previous, target))
         check_revision(self.revision)
-        self.settlement()
+        require(self.settlement() == self.receipt)
         journal(self.entry, "ready")
         print(f"Recovery verified for run {run} at {revision}: "
               + ("predecessor" if observed == previous else "intended state")
@@ -175,31 +178,45 @@ def package(revision, path):
     return hashlib.sha256(path.read_bytes()).digest()
 
 
+def deployment():
+    history = json.loads(command("az", "webapp", "log", "deployment", "list", *site_args(),
+                                 "--query", "[].{id:id,complete:complete,active:active,status:status}", "-o", "json"))
+    require(isinstance(history, list) and history and all(item["complete"] is True for item in history))
+    active = [item for item in history if item["active"] is True]
+    require(len(active) == 1 and active[0]["status"] == 4)
+    identity = active[0]["id"].replace("-", "")
+    require(re.fullmatch("[0-9a-f]{32}", identity))
+    return identity
+
+
 def app(release):
-    if release.recover:
-        history = json.loads(command("az", "webapp", "log", "deployment", "list", *site_args(),
-                                     "--query", "[].{complete:complete,active:active,status:status}", "-o", "json"))
-        require(isinstance(history, list) and history and all(item["complete"] is True for item in history))
-        active = [item for item in history if item["active"] is True]
-        require(len(active) == 1 and active[0]["status"] == 4)
+    prior_id = deployment()
     previous = smoke()
     require(previous is not None)
     print(f"Verified served app {previous}")
     if release.recover:
-        return release.reconcile(previous)
+        require(prior_id == deployment())
+        if release.entry.endswith(":" + previous):
+            require(prior_id == release.receipt and not release.entry.endswith("@" + prior_id + ":" + previous))
+            return release.reconcile(previous)
+        return release.reconcile(previous + "@" + prior_id)
     if previous != release.revision:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "app.zip"
             digest = package(release.revision, path)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
-            release.before(previous, release.revision)
+            release.before(previous + "@" + prior_id, release.revision)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             print("App: attempting activation; recovery required if interrupted.", flush=True)
             release.started = True
-            command("az", "webapp", "deploy", *site_args(), "--src-path", str(path), "--type", "zip",
-                    "--track-status", "false", "--output", "none")
+            result = json.loads(command("az", "webapp", "deploy", *site_args(), "--src-path", str(path),
+                                        "--type", "zip", "--track-status", "false", "--output", "json"))
+            identity = result["id"].replace("-", "")
+            require(re.fullmatch("[0-9a-f]{32}", identity) and identity != prior_id)
+            release.seal_versions(release.revision + "@" + identity)
             for _ in range(30):
                 if smoke() == release.revision:
+                    require(deployment() == identity)
                     print(f"Verified served app {release.revision}")
                     break
                 time.sleep(10)
