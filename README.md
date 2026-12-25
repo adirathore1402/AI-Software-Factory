@@ -77,6 +77,16 @@ The example describes a synthetic two-step run, not a price list for this reposi
 
 Set `hosted` to true if **any** job in the chain uses hosted runners. Set `runner_confirmed` to true only after separately checking sufficient allowance for the entire chain, including retries. If coverage is unknown or insufficient, keep `hosted` true and set `runner_confirmed` to null or false respectively. Both stop the estimate even when the monetary quote fits. Only runs with **no hosted jobs** use `hosted: false` and `runner_confirmed: null`.
 
+## Check agent release or rollback evidence offline
+
+With `factory` on the Python import path, call [agent_evidence.compare](factory/agent_evidence.py) with two lists of plain records: the intended snapshot (or saved predecessor for rollback) and independently obtained observations. Include every factory role exactly once in each list, even unchanged roles.
+
+- Expected: `{"role": "Planner", "version": 4, "definition": definition}`. Use a positive integer version and the complete prompt definition from `as_dict()`: model, instructions, kind, reasoning with effort, function tools and all other recorded settings. Keep JSON value types and list order; object field order is immaterial.
+- Observed: the same fields plus `enabled=True`, `active=True`, `draft=False`. A different version with identical instructions fails. Do not fill in missing flags or substitute an update receipt.
+- For a previously absent role, pair `{"role": "Planner", "absent": True}` with `{"role": "Planner", "confirmed_absent": True}` only after confirmed absence. A failed lookup is not confirmation. Extra record fields, including pending updates, are refused.
+
+Read the result's `matched` boolean and `reason`. A match is neither deployment evidence on its own nor permission to release. No service calls or changes are made. Run `python -m pytest factory/tests/test_agent_evidence.py` to exercise matches, failed lookups, partial updates and rollback with local definitions.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
