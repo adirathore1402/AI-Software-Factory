@@ -271,6 +271,23 @@ def test_proposed_approver_must_pass_before_any_version_is_created(release, monk
     agents.client.with_options.assert_called_once_with(timeout=60, max_retries=0)
 
 
+@pytest.mark.parametrize("last", [
+    [], [("I", True, True), ("B", True, False)], [("I", "PrivateTrace", True)],
+])
+def test_incomplete_conflicting_or_unverified_batch_stops_release(release, monkeypatch, last, capsys):
+    events, agents, wanted = release
+    wanted["Approver"] = wanted["one"]
+    (deploy_agents.FACTORY / "agents" / "Approver.md").touch()
+    agents.client = Mock()
+    monkeypatch.setattr(deploy_agents, "check_model", lambda _: None)
+    batch = [(key, True, True) for key in "ABCDEFGH"] + last
+    monkeypatch.setattr(deploy_agents, "measure", lambda _: iter(batch))
+    with pytest.raises(SystemExit, match="Approver evaluation"):
+        deploy_agents.main()
+    assert not any(event == "create" for event, _ in events)
+    assert "PrivateTrace" not in str(capsys.readouterr())
+
+
 def test_frozen_inputs_cannot_be_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(review_benchmark, "FOLDER", tmp_path)
     (tmp_path / "reviewer-cases-v2.json").write_text("{}")

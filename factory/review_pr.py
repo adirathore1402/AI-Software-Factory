@@ -18,7 +18,7 @@ from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import verified_issue
 from spec_issues import task_context
-from task_review import AREAS, REASONS, RESULTS, TRIGGERS, InvalidReview, hint, numbered_change
+from task_review import AREAS, REASONS, InvalidReview, findings, hint, numbered_change
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -139,23 +139,26 @@ def previous_rejection(previous, sha, number):
 
 
 def with_prior_findings(assignment, previous):
-    """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    """Rebuild only known examples or legacy IDs from a complete host-formatted rejection."""
     assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
     report = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\nTracked task: CHANGES\n\n") +
         r"((?:- [^\n]+\n)+)\n_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
     if report:
-        ids = []
+        items = []
         for line in report[1].splitlines():
             fields = re.fullmatch(
-                r"- (AC-[0-9]{2}|general) \| (?:file [1-9][0-9]*|description) line [1-9][0-9]* \| "
-                r"([^:]+): expected ([^;]+); (?:observed|predicted) (.+)\.", line)
-            if (not fields or fields[1] not in assigned | {"general"} or fields[2] not in TRIGGERS
-                    or fields[3] not in RESULTS or fields[4] not in RESULTS or fields[3] == fields[4]):
+                r"- (AC-[0-9]{2}|general) \| (?:file ([1-9][0-9]{0,5})|description) line ([1-9][0-9]{0,8}) \| "
+                r"([^:]+): expected ([^;]+); (observed|predicted) (.+)\.", line)
+            if not fields:
                 return assignment
-            if fields[1] not in ids:
-                ids.append(fields[1])
-        return assignment + "\nEarlier findings to recheck: " + ", ".join(ids)
+            items.append(dict(id=fields[1], file=int(fields[2] or 0), line=int(fields[3]), trigger=fields[4],
+                              expected=fields[5], basis=fields[6], result=fields[7]))
+        try:
+            previous_lines = findings(items, assigned, {(item["file"], item["line"]) for item in items})
+        except ValueError:
+            return assignment
+        return assignment + "\nEarlier findings to recheck (old locations):\n" + "\n".join(previous_lines)
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
         r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
@@ -234,7 +237,11 @@ def main():
                                "Product review did not pass. Check the original Issue and the proposed changes.")
     except InvalidReview:
         raise SystemExit("Invalid tracked review. No decision was recorded.") from None
-    except (Stopped, Problem) as reason:
+    except Stopped as reason:
+        if requirement:
+            raise SystemExit("Tracked review unavailable. No decision was recorded.") from None
+        approved, explanation = False, f"The review stopped: {reason}"
+    except Problem as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
         if requirement:

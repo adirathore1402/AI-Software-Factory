@@ -158,7 +158,9 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and all confirmed blockers. Each example gives the assigned ID or `general`, a location and a contrast such as `missing input: expected zero; predicted blank`. The host accepts only fixed vocabulary, never model prose. File numbers start at 1 in the order of `git diff --no-ext-diff --no-textconv -U100000 origin/main...HEAD`; line numbers refer to the resulting file or the PR description. A prediction is not a test run.
 
-Follow-ups recheck verified prior IDs and all proposed work. Unsupported guesses are omitted; a real defect still blocks even if an earlier review missed it. An invalid submission or extra output stops review with an error, not a verdict. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no blockers can pass review. The normal test and merge checks still apply.
+Follow-ups recheck the earlier host-written examples (IDs for older reports) and all proposed work. A prior rejection must belong to a different commit in this PR and have a trusted failure status. Unsupported guesses are omitted; a real defect still blocks even if an earlier review missed it. An invalid submission or extra output stops review with an error, not a verdict. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no blockers can pass review. The normal test and merge checks still apply.
+
+During rollout, only two service responses identifying the incumbent Approver version 21 may use its old rejection format. A version change between calls stops the review. The release benchmark never accepts the incumbent format, even if the candidate replies with old fields.
 
 ## Check agent releases
 
@@ -166,7 +168,7 @@ Run `python factory/deploy_agents.py` to preview changes without calling a model
 
 Each probe has a 45-second deadline and no retries. If readiness fails, verify the configured deployments and the release identity's inference access. No substitute model is selected. This check does not roll back a later error during version creation.
 
-Before creating any versions, a changed Approver must pass nine synthetic tracked reviews using its proposed model, instructions and tools. [Cases](factory/reviewer-cases-v2.json) and [public answers](factory/reviewer-public-v2.json) are frozen separately from the agent instructions. Both the verdict and the complete rendered comment must match. Missing results, unavailable infrastructure or any mismatch stop the release. Preview and unchanged Approvers skip these paid evaluations. A passing fixture suite is not proof of accuracy on unobserved tasks.
+Before creating any versions, a changed Approver must pass nine synthetic tracked reviews using its proposed model, instructions and tools. [Cases](factory/reviewer-cases-v2.json) and [public answers](factory/reviewer-public-v2.json) are frozen separately from the agent instructions. Each case must return exactly one result matching both the verdict and the complete rendered comment. Missing, duplicate or invalid results, unavailable infrastructure or any mismatch stop the release. Preview and unchanged Approvers skip these paid evaluations. A passing fixture suite is not proof of accuracy on unobserved tasks.
 
 When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
 

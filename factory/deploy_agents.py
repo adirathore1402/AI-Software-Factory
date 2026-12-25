@@ -187,9 +187,14 @@ def check_approver(project, definition):
             results = list(measure(request))
     except (Problem, OpenAIError, AzureError, OSError, ValueError) as error:
         raise SystemExit(f"Approver evaluation unavailable ({type(error).__name__}). No versions created.") from None
-    for key, verdict, comment in results:
+    cases = "ABCDEFGHI"
+    if len(results) != len(cases):
+        raise SystemExit("Approver evaluation incomplete or duplicated. No versions created.")
+    for expected, (key, verdict, comment) in zip(cases, results, strict=True):
+        if key != expected or type(verdict) is not bool or type(comment) is not bool:
+            raise SystemExit("Approver evaluation invalid. No versions created.")
         print(f"Approver case {key}: verdict={verdict} comment={comment}")
-    if [key for key, verdict, comment in results if verdict and comment] != list("ABCDEFGHI"):
+    if not all(verdict and comment for _, verdict, comment in results):
         raise SystemExit("Approver evaluation failed. No versions created.")
 
 

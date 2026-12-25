@@ -363,7 +363,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
 
 
 @pytest.mark.parametrize("display,expected", [("0", "success"), ("''", "failure")])
-@pytest.mark.parametrize("follow_up", [True, False, "stale", "unconfirmed", "invalid"])
+@pytest.mark.parametrize("follow_up", [True, False, "stale", "unconfirmed", "invalid", "unavailable", "example"])
 def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected, follow_up):
     import spec_issues
 
@@ -388,29 +388,38 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(review_pr, "api_list", records)
     run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
     prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
+    example = "- AC-07 | file 1 line 2 | missing input: expected zero; predicted blank."
+    if follow_up == "example":
+        prior = review_pr.as_comment(False, "Tracked task: CHANGES\n\n" + example, "b" * 40)
     run_main.comments = [{"viewerDidAuthor": True, "body": prior}]
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
-    create = client.__enter__.return_value.responses.create
+    configured = client.__enter__.return_value.with_options
+    create = configured.return_value.responses.create
     lookup = SimpleNamespace(type="function_call", name="get_task_context", status="completed",
                              call_id="opaque-id", arguments="{}")
 
     def respond(*, input, store, include):
+        if follow_up == "unavailable":
+            raise review_pr.Stopped("PrivateTrace")
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
         assert "Show blank instead" not in prompt and "Earlier findings" not in prompt
         if len(input) == 1:
-            return SimpleNamespace(status="completed", output=[lookup], usage=None, model="m")
+            return SimpleNamespace(status="completed", output=[lookup], usage=None, model="m",
+                                   agent_reference={"name": "Approver", "version": "22"})
         else:
             assert len(input) == 3 and input[1] is lookup
             assert input[2]["type"] == "function_call_output" and input[2]["call_id"] == lookup.call_id
             expected_text = "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero"
             if follow_up is True or follow_up == "invalid":
                 expected_text += "\nEarlier findings to recheck: AC-07"
+            if follow_up == "example":
+                expected_text += "\nEarlier findings to recheck (old locations):\n" + example
             assert input[-1]["output"] == expected_text
             assert "LegacyMarker" not in str(input)
             name = "submit_task_review"
@@ -422,17 +431,21 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
                 args = {"decision": "CHANGES", "failed": []}
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
-        return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
+        return SimpleNamespace(status="completed", output=[call], usage=None, model="m",
+                               agent_reference={"name": "Approver", "version": "22"})
 
     create.side_effect = respond
-    if follow_up == "invalid":
-        with pytest.raises(SystemExit, match="Invalid tracked review"):
+    if follow_up in ("invalid", "unavailable"):
+        with pytest.raises(SystemExit, match="No decision was recorded") as stopped:
             run_main(None)
-        assert create.call_count == 2
+        assert create.call_count == (1 if follow_up == "unavailable" else 2)
+        assert "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
         assert not Path(os.environ["GITHUB_OUTPUT"]).exists()
         assert not Path(os.environ["COMMENT_FILE"]).exists()
         return
     comment, state = run_main(None)
+    assert configured.call_count == 2
+    assert all(call.kwargs == {"timeout": 60, "max_retries": 0} for call in configured.call_args_list)
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("Tracked task: CHANGES" in comment) == (display == "''")
     assert ("AC-07 | file 1 line 2 | missing input: expected zero; predicted blank." in comment) == (display == "''")
@@ -449,11 +462,13 @@ def test_prior_hints_require_host_authorship_and_exact_format():
         body = review_pr.as_comment(False, text, "b" * 40)
         for own in (True, False):
             prior = review_pr.last_review([{"viewerDidAuthor": own, "body": body}])
-            assert review_pr.with_prior_findings(assignment, prior) == (
-                assignment + "\nEarlier findings to recheck: AC-01" if own else assignment)
+            expected = ("\nEarlier findings to recheck (old locations):\n" + current.split("\n\n")[1]
+                        if text == current else "\nEarlier findings to recheck: AC-01")
+            assert review_pr.with_prior_findings(assignment, prior) == (assignment + expected if own else assignment)
     for bad in (report.replace("- AC-01", "- AC-02"), report + "PrivateTrace",
                 report.replace("AC-01", "AC-99"), report.replace("output", "private"),
-                current.replace("blank", "PrivateTrace"), current.replace("AC-01", "AC-99")):
+                current.replace("blank", "PrivateTrace"), current.replace("AC-01", "AC-99"),
+                current.replace("predicted", "observed"), current + "\n" + current.split("\n\n")[1]):
         assert review_pr.with_prior_findings(assignment, review_pr.as_comment(False, bad, "a" * 40)) == assignment
 
 

@@ -90,6 +90,19 @@ FIELDS = {
 }
 
 
+def incumbent_rejection(items, assigned):
+    """Keep the last deployed contract operational until its replacement passes the gate."""
+    hints = {}
+    for item in items:
+        if not isinstance(item, dict) or item.keys() != {"id", "area", "reason"}:
+            raise ValueError("Malformed incumbent finding")
+        rule, area, reason = item["id"], item["area"], item["reason"]
+        if rule not in assigned or rule in hints or area not in AREAS or reason not in REASONS:
+            raise ValueError("Invalid incumbent finding")
+        hints[rule] = hint(rule, area, reason)
+    return f"Tracked task: CHANGES ({', '.join(hints)})\n\n" + "\n".join(hints.values())
+
+
 def findings(items, assigned, locations):
     hints = []
     seen = set()
@@ -108,7 +121,7 @@ def findings(items, assigned, locations):
         if subject in seen:
             raise ValueError("Duplicate or contradictory finding")
         seen.add(subject)
-        if (item["basis"] == "observed" and file and item["result"] not in {
+        if (item["basis"] == "observed" and item["result"] not in {
                 "missing test", "ineffective test", "missing behavior", "unrelated changes",
                 "duplicated logic", "ambiguous naming", "excess access", "misleading description",
                 "verdict instruction", "missing evidence", "unbounded work"}):
@@ -139,24 +152,33 @@ def completed_call(response, name):
     return call.call_id, args
 
 
-def operation(request, history, name):
+def operation(request, history, name, deployed):
     response = request("Approver", history.copy())
-    result = completed_call(response, name)
+    call_id, args = completed_call(response, name)
+    version = None
+    if deployed:
+        ref = getattr(response, "agent_reference", None)
+        if (not isinstance(ref, dict) or ref.get("name") != "Approver"
+                or not isinstance(ref.get("version"), str) or not re.fullmatch("[1-9][0-9]*", ref["version"])):
+            raise ValueError("Unverified Approver")
+        version = ref["version"]
     history.extend(response.output)
-    return result
+    return call_id, args, version
 
 
-def decide(request, change, assignment):
+def decide(request, change, assignment, *, deployed=False):
     history = [{"role": "user", "content": "REVIEW MODE: TRACKED TASK\n" + change.message}]
     step = READ
     try:
-        call_id, args = operation(request, history, READ)
+        call_id, args, first = operation(request, history, READ, deployed)
         if args:
             raise ValueError("Unexpected arguments")
         history.append({"type": "function_call_output", "call_id": call_id, "output": assignment})
         print(f"{READ}: success")
         step = SUBMIT
-        result_id, result = operation(request, history, SUBMIT)
+        result_id, result, second = operation(request, history, SUBMIT, deployed)
+        if first != second:
+            raise ValueError("Approver changed during review")
         if result_id == call_id or result.keys() != {"decision", "failed"}:
             raise ValueError("Invalid submission")
         decision, failed = result["decision"], result["failed"]
@@ -164,7 +186,13 @@ def decide(request, change, assignment):
         if (not assigned or decision not in ("APPROVE", "CHANGES") or not isinstance(failed, list)
                 or (decision == "CHANGES") != bool(failed)):
             raise ValueError("Invalid decision")
-        hints = findings(failed, assigned, change.locations)
+        if first == "21" and failed:
+            report = incumbent_rejection(failed, assigned)
+        else:
+            hints = findings(failed, assigned, change.locations)
+            report = f"Tracked task: {decision}"
+            if hints:
+                report += "\n\n" + "\n".join(hints)
         step = None
     except (ValueError, RecursionError, AttributeError, TypeError):
         raise InvalidReview(f"Invalid tracked task operation: {step}") from None
@@ -172,7 +200,4 @@ def decide(request, change, assignment):
         if step:
             print(f"{step}: failed")
     print(f"{SUBMIT}: {decision}")
-    report = f"Tracked task: {decision}"
-    if hints:
-        report += "\n\n" + "\n".join(hints)
     return decision == "APPROVE", report

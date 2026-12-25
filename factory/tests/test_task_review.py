@@ -76,6 +76,7 @@ def test_separate_hints_for_behavior_and_test_coverage(capsys):
 @pytest.mark.parametrize("decision,failed", [
     ("APPROVE", [WRONG]), ("CHANGES", [WRONG, WRONG]),
     ("CHANGES", [WRONG, dict(WRONG, result="error")]), ("CHANGES", [dict(WRONG, basis="observed")]),
+    ("CHANGES", [dict(WRONG, file=0, basis="observed")]),
     ("CHANGES", [dict(WRONG, id="AC-02")]), ("CHANGES", [dict(WRONG, trigger="PrivateTrace")]),
     ("CHANGES", [dict(WRONG, result="PrivateTrace")]), ("CHANGES", [dict(WRONG, extra="PrivateTrace")]),
     ("CHANGES", [dict(WRONG, file=True)]), ("CHANGES", [dict(WRONG, line=2)]),
@@ -97,3 +98,23 @@ def test_only_real_file_and_description_positions_count():
     assert "1:2 +added" in change.message and "2:1 +diff --git" in change.message
     assert numbered_change("title", "only\n", "").locations == {(0, 1)}
     assert not numbered_change("title", "", "").locations
+
+
+@pytest.mark.parametrize("first, second, deployed, valid", [
+    ("21", "21", True, True), ("21", "21", False, False), ("21", "22", True, False),
+    ("22", "22", True, False), (None, None, True, False),
+])
+def test_legacy_rejection_only_on_verified_incumbent(first, second, deployed, valid):
+    read = turn(READ, "{}")
+    submit = turn(SUBMIT, json.dumps(dict(decision="CHANGES", failed=[
+        dict(id="AC-01", area="output", reason="INCORRECT")])))
+    read.agent_reference = dict(name="Approver", version=first)
+    submit.agent_reference = dict(name="Approver", version=second)
+    ask = Mock(side_effect=[read, submit])
+    if valid:
+        approved, report = decide(ask, CHANGE, ASSIGNMENT, deployed=deployed)
+        assert not approved and "AC-01 (output)" in report
+    else:
+        with pytest.raises(InvalidReview):
+            decide(ask, CHANGE, ASSIGNMENT, deployed=deployed)
+    assert ask.call_count == (1 if first is None else 2)
