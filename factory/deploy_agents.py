@@ -34,8 +34,12 @@ PROBE_DEADLINE = 45
 PROBE = FACTORY / "model_probe.py"
 
 
-def read_instructions(path):
-    text = path.read_text(encoding="utf-8")
+def source_text(path, snapshot):
+    return path.read_text(encoding="utf-8") if snapshot is None else snapshot[path]
+
+
+def read_instructions(path, snapshot=None):
+    text = source_text(path, snapshot)
     settings, separator, body = text.removeprefix("---\n").partition("\n---\n")
     if not text.startswith("---\n") or not separator:
         raise SystemExit(f"{path.name}: settings must sit between two --- lines")
@@ -51,15 +55,15 @@ def question_tool(name, field, description):
     })
 
 
-def read_agent(path):
-    settings, instructions = read_instructions(path)
+def read_agent(path, snapshot=None):
+    settings, instructions = read_instructions(path, snapshot)
     if not isinstance(settings, dict) or set(settings) != SETTINGS:
         raise SystemExit(f"{path.name}: settings must be exactly {sorted(SETTINGS)}")
     if settings["tools"] != []:
         raise SystemExit(f"{path.name}: tools are not supported yet, use []")
 
     if settings["name"] in ("Reviewer", "Approver"):
-        metadata, skill = read_instructions(REVIEW_SKILL)
+        metadata, skill = read_instructions(REVIEW_SKILL, snapshot)
         if not isinstance(metadata, dict) or metadata.get("name") != "pr-review":
             raise SystemExit("SKILL.md: expected the pr-review skill")
         description = metadata.get("description")
@@ -67,7 +71,7 @@ def read_agent(path):
             raise SystemExit("SKILL.md: expected a description")
         instructions = f"{skill}\n\n{instructions}"
 
-    question = (FACTORY / "agents" / "github-question.txt").read_text(encoding="utf-8").strip()
+    question = source_text(FACTORY / "agents" / "github-question.txt", snapshot).strip()
     if not question:
         raise SystemExit("Missing shared GitHub question instructions")
     if settings["name"] == "Approver":
@@ -239,13 +243,14 @@ def checked_definitions(revision):
     paths = ["factory/agents", ".github/skills/pr-review/SKILL.md", "factory/*.py"]
     release.require(not release.command("git", "status", "--porcelain", "--untracked-files=all", "--", *paths))
     release.require(not release.command("git", "diff", "--name-only", revision, "--", *paths))
-    sources = [REVIEW_SKILL, FACTORY / "agents" / "github-question.txt",
-               *(FACTORY / "agents").glob("*.md")]
-    for path in sources:
+    roles = sorted((FACTORY / "agents").glob("*.md"))
+    snapshot = {}
+    for path in [REVIEW_SKILL, FACTORY / "agents" / "github-question.txt", *roles]:
         relative = path.relative_to(FACTORY.parent).as_posix()
-        release.require(not path.is_symlink() and release.command("git", "show", f"{revision}:{relative}")
-                        .replace(b"\r\n", b"\n") == path.read_bytes().replace(b"\r\n", b"\n"))
-    agents = definitions()
+        blob = release.command("git", "cat-file", "blob", f"{revision}:{relative}").replace(b"\r\n", b"\n")
+        release.require(not path.is_symlink() and blob == path.read_bytes().replace(b"\r\n", b"\n"))
+        snapshot[path] = blob.decode("utf-8")
+    agents = [read_agent(path, snapshot) for path in roles]
     release.require(len(agents) == len(AGENTS) and set(dict(agents)) == AGENTS)
     return agents
 

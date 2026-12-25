@@ -238,6 +238,12 @@ def record_hash(record):
     return hashlib.sha256(record.encode("ascii")).hexdigest()
 
 
+def archive_identity(path):
+    info = path.lstat()
+    require(not path.is_symlink() and path.is_file())
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def recover_app(release, baseline, served, active):
     _, _, _, revision, _, prior, target = release.entry.split(":")
     require(prior == record_hash(baseline))
@@ -283,14 +289,16 @@ def app(release):
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             release.before(record_hash(baseline), "d" + digest.hex())
             require(site_tags()[1]["factoryApp"] == baseline and deployment() == prior_id)
+            identity = archive_identity(path)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             print("App: attempting activation; recovery required if interrupted.", flush=True)
             release.check_write()
-            # The remote head lookup can take minutes. Check the upload again on return.
-            require(hashlib.sha256(path.read_bytes()).digest() == digest)
+            # No further archive reads between checking main and handing off to the CLI.
+            require(archive_identity(path) == identity)
             release.started = True
             result = json.loads(command("az", "webapp", "deploy", *site_args(), "--src-path", str(path),
                                         "--type", "zip", "--track-status", "false", "--output", "json"))
+            require(archive_identity(path) == identity and hashlib.sha256(path.read_bytes()).digest() == digest)
             identity = result["id"].replace("-", "")
             require(re.fullmatch("[0-9a-f]{32}", identity) and identity != prior_id)
             release.app_record = f"{release.revision}@{identity}@{digest.hex()}"

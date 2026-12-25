@@ -216,6 +216,22 @@ def test_package_replaced_while_rechecking_main_never_reaches_uploader(host, mon
     assert not host.writes
 
 
+def test_archive_changes_while_cli_owns_upload_keep_recovery_blocked(host, monkeypatch):
+    monkeypatch.setattr(r, "smoke", Mock(side_effect=[B, A]))
+    command = r.command
+
+    def replace(*args):
+        result = command(*args)
+        if "--src-path" in args:
+            Path(args[args.index("--src-path") + 1]).write_bytes(b"replacement")
+        return result
+
+    monkeypatch.setattr(r, "command", replace)
+    with pytest.raises(SystemExit, match="uncertain activation"):
+        r.execute("app", r.app)
+    assert host.writes == ["app"] and host.marker.startswith("pending:app:") and host.app == PRIOR
+
+
 @pytest.mark.parametrize("record", [None, PRIOR.replace(B, A), PRIOR.replace("1" * 32, "3" * 32)])
 def test_mismatched_baseline_stops_before_upload(host, monkeypatch, record):
     host.app = record
@@ -354,7 +370,16 @@ def test_checked_definitions_requires_clean_tracked_and_untracked_inputs(tmp_pat
                                                "commit", "-qm", "fixture"]):
         subprocess.run(["git", *args], check=True)
     revision = r.command("git", "rev-parse", "HEAD").decode().strip()
-    assert len(agents.checked_definitions(revision)) == 6
+    expected = dict(agents.checked_definitions(revision))
+    assert len(expected) == 6
+    read = Path.read_text
+    with monkeypatch.context() as changed:
+        def substitute(path, *args, **kwargs):
+            text = read(path, *args, **kwargs)
+            return text + "\nUnverified instructions" if path in (tracked, skill, folder / "developer.md") else text
+
+        changed.setattr(Path, "read_text", substitute)
+        assert agents.fingerprint(dict(agents.checked_definitions(revision))) == agents.fingerprint(expected)
     tracked.write_text("substitution")
     with pytest.raises(SystemExit):
         agents.checked_definitions(revision)
