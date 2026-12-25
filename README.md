@@ -8,9 +8,17 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
-The reusable [GitHub](factory/mcp_clients/github.py), [Microsoft Learn](factory/mcp_clients/learn.py) and [Azure](factory/mcp_clients/azure.py) clients live in the `mcp_clients` package under `factory/`. [The question command](factory/ask_agent.py) selects the source. The standalone [GitHub check](factory/github_mcp.py) imports only the GitHub client. Run **Actions > Check GitHub MCP** on `main` to compare the pinned root and README with the checkout. This check uses the GitHub MCP server and `factory/mcp-requirements.txt`, not Azure packages or credentials.
+The reusable clients are in [factory/mcp_clients/](factory/mcp_clients/). Run them through the commands below, not as standalone modules. The [question command](factory/ask_agent.py) selects one source. For the offline tests, install the factory dependencies and run the listed commands from the repository root. They simulate responses without a model, credentials or a live server.
 
-To test all three clients offline from the repository root with the factory dependencies installed, run `python -m pytest factory/tests/test_github_mcp.py factory/tests/test_ask_agent.py`. The tests simulate responses; they do not need a live agent or MCP server.
+| Client | Run | Test offline |
+| --- | --- | --- |
+| [GitHub](factory/mcp_clients/github.py) | Run **Actions > Check GitHub MCP** on `main` for the pinned README check, or choose **GitHub** in **Ask a factory agent** for a question. | `python -m pytest factory/tests/test_github_mcp.py` |
+| [Microsoft Learn](factory/mcp_clients/learn.py) | Run **Actions > Ask a factory agent** on `main`, select **managed-identities** as the source, leave records blank and ask what managed identities are. | `python -m pytest factory/tests/test_ask_agent.py -k learn` |
+| [Azure](factory/mcp_clients/azure.py) | With the [local setup below](#ask-for-a-live-foundry-version-locally), run `python factory/ask_agent.py --azure-version Developer` and ask for the latest version. | `python -m pytest factory/tests/test_ask_agent.py -k "azure or local"` |
+
+The GitHub check runs `python factory/github_mcp.py` at the checkout root with `github-mcp-server` on PATH, the Python packages in `factory/mcp-requirements.txt`, and the workflow's `GITHUB_REPOSITORY`, `GITHUB_SHA` and `GITHUB_PERSONAL_ACCESS_TOKEN` environment variables. It needs no Azure packages or Azure credentials. It exits successfully only if the pinned root lists README.md and the pinned file matches the checkout.
+
+Run `python -m pytest factory/tests/test_github_mcp.py factory/tests/test_ask_agent.py` for all three clients, including question routing and project selection.
 
 Learn answers display short excerpts from the public pages chosen by the agent, rather than model prose that could repeat a private question.
 
