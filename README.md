@@ -108,6 +108,8 @@ Evidence must independently identify that same kind, run, revision and operation
 
 `stopped` means no attempt; `unchanged` means the intended state was already verified. `partial` and `uncertain` block both activation paths. Only settlement and a complete match establish `activated` or `restored`. The summary lists affected, verified and unresolved targets and the next action. A cleared recovery block is not permission to deploy.
 
+An incomplete stop record stays blocked. For a partial update, a draft, unavailable or incomplete observation leaves that role unresolved without losing other confirmed changes. When every affected role matches, a missing or different unchanged role still blocks recovery and is named separately. A complete match lists every verified target, even when nothing changed.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.

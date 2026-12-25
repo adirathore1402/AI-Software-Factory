@@ -24,6 +24,27 @@ def _app(state, observed):
     return {"app": (state["deployment"], state["package"], state["revision"])}
 
 
+_UNVERIFIED = object()
+
+
+def _agent(row, observed):
+    absent = "confirmed_absent" if observed else "absent"
+    if row.keys() == {"role", absent} and row[absent] is True:
+        return None
+    fields = {"role", "version", "definition"}
+    if observed:
+        fields |= {"active", "enabled", "draft"}
+        if row.get("active") is not True or row.get("enabled") is not True or row.get("draft") is not False:
+            return _UNVERIFIED
+    if row.keys() != fields or type(row["version"]) is not int or row["version"] <= 0:
+        return _UNVERIFIED
+    try:
+        definition = agent_evidence._definition(row["definition"])
+    except (ValueError, RecursionError):
+        return _UNVERIFIED
+    return _UNVERIFIED if definition is None else (row["version"], definition)
+
+
 def _agents(rows, observed):
     if type(rows) is not list:
         return None
@@ -34,28 +55,10 @@ def _agents(rows, observed):
         role = row["role"]
         if role not in AGENTS or role in states:
             return None
-        if observed and row.keys() == {"role", "acknowledged"} and row["acknowledged"] is True:
-            # Keep the role in the index for duplicate detection, but never match it.
-            states[role] = "unverified"
-            continue
-        absent = "confirmed_absent" if observed else "absent"
-        if row.keys() == {"role", absent} and row[absent] is True:
-            states[role] = None
-            continue
-        fields = {"role", "version", "definition"}
-        if observed:
-            fields |= {"active", "enabled", "draft"}
-            if row.get("active") is not True or row.get("enabled") is not True or row.get("draft") is not False:
-                return None
-        if row.keys() != fields or type(row["version"]) is not int or row["version"] <= 0:
+        # A failed lookup for one role cannot invalidate another role's observation.
+        states[role] = _agent(row, observed)
+        if not observed and states[role] is _UNVERIFIED:
             return None
-        try:
-            definition = agent_evidence._definition(row["definition"])
-        except (ValueError, RecursionError):
-            return None
-        if definition is None:
-            return None
-        states[role] = (row["version"], definition)
     if not observed and states.keys() != AGENTS:
         return None
     return states
@@ -67,7 +70,11 @@ def replay(record, evidence=None):
                   affected=[], verified=[], unresolved=[], next_action="Check the release record.")
     fields = {"kind", "run", "revision", "operation", "attempted", "affected",
               "previous", "previous_verified", "intended"}
-    if type(record) is not dict or record.keys() != fields:
+    if type(record) is not dict:
+        return report
+    if record.get("attempted") is False:
+        report.update(outcome="stopped", next_action="Review the stopped run and incomplete evidence.")
+    if record.keys() != fields:
         return report
     kind, run, revision = record["kind"], record["run"], record["revision"]
     if (type(kind) is not str or kind not in ("app", "agents") or type(run) is not int or not 0 < run < 10**20
@@ -99,7 +106,6 @@ def replay(record, evidence=None):
         return report
 
     if not record["attempted"]:
-        report.update(outcome="stopped", next_action="Review the stopped run and incomplete evidence.")
         if evidence is None:
             return dict(report, blocked=False, unresolved=[], next_action="Review the stopped run.")
     else:
@@ -124,8 +130,15 @@ def replay(record, evidence=None):
         outcome = "activated"
     else:
         confirmed = {t for t in changed if t in current and current[t] == intended[t]}
-        if confirmed and confirmed != changed:
-            report.update(outcome="partial", verified=sorted(confirmed), unresolved=sorted(changed - confirmed))
+        if confirmed:
+            missing = changed - confirmed
+            if missing:
+                report.update(outcome="partial", verified=sorted(confirmed), unresolved=sorted(missing))
+            else:
+                # All changes were seen, but a different role or settlement is still outstanding.
+                outstanding = {t for t in valid - changed if t not in current or current[t] != intended[t]}
+                if outstanding:
+                    report.update(verified=sorted(confirmed), unresolved=sorted(outstanding))
         return report
-    return dict(report, outcome=outcome, blocked=False, verified=sorted(targets),
+    return dict(report, outcome=outcome, blocked=False, verified=sorted(valid),
                 unresolved=[], next_action="Review verified state; no activation performed.")

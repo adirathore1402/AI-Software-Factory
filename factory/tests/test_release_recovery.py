@@ -26,6 +26,10 @@ def test_stop_no_change_activation_and_restoration_are_distinct():
     assert replay(stopped, {"acknowledged": True})["outcome"] == "stopped"
     assert replay(stopped, {"acknowledged": True})["blocked"]
     assert replay(stopped, current)["outcome"] == "unchanged"
+    unchanged = replay(dict(stopped, previous=record["intended"], affected=[]), current)
+    assert unchanged["outcome"] == "unchanged" and unchanged["verified"] == ["app"]
+    del stopped["operation"]
+    assert replay(stopped)["outcome"] == "stopped" and replay(stopped)["blocked"]
     assert replay(record, current)["outcome"] == "activated"
     previous = record["previous"]
     restored = receipt(record, dict(previous, served=previous["revision"], smoke=True))
@@ -84,6 +88,9 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     pending = dict(partial, settled=False, observed=[observed[0], dict(role=second, acknowledged=True)])
     assert replay(record, pending) == result
     assert replay(record, dict(pending, settled=True)) == result
+    for other in (dict(role=second, unavailable=True), dict(observed[1], draft=True),
+                  dict(observed[1], active=False), dict(observed[1], definition={})):
+        assert replay(record, dict(pending, observed=[observed[0], other])) == result
     duplicate = dict(pending, observed=pending["observed"] + observed[1:])
     assert replay(record, duplicate)["outcome"] == "uncertain"
     full = receipt(record, observed)
@@ -93,7 +100,10 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     assert replay(dict(record, previous=conflict), full)["blocked"]
     assert replay(record, dict(full, settled=False))["blocked"]
     observed[-1]["definition"]["instructions"] = "different"
-    assert replay(record, full)["blocked"]
+    mismatch = replay(record, full)
+    assert mismatch["blocked"] and mismatch["outcome"] == "uncertain"
+    assert mismatch["verified"] == [first, second]
+    assert mismatch["unresolved"] == [observed[-1]["role"]]
     observed[-1]["definition"]["instructions"] = "private"
     observed[1]["version"] = 1
     assert replay(record, full)["outcome"] == "partial"
@@ -101,3 +111,17 @@ def test_partial_agent_release_requires_all_versions_and_settings_to_settle():
     assert replay(record, full)["outcome"] == "restored"
     observed[0]["draft"] = True
     assert replay(record, full)["blocked"]
+
+
+def test_unavailable_is_not_confirmed_absence():
+    old = [dict(role=r, absent=True) for r in sorted(AGENTS)]
+    definition = dict(kind="prompt", instructions="private", model="test", tools=[], reasoning={"effort": "low"})
+    role = old[0]["role"]
+    new = [dict(role=role, version=1, definition=definition), *old[1:]]
+    record = dict(app(), kind="agents", previous=old, intended=new, affected=[role])
+    observed = [dict(role=r["role"], confirmed_absent=True) for r in old]
+    assert replay(record, receipt(record, observed))["outcome"] == "restored"
+    observed[0] = dict(role=role, unavailable=True)
+    result = replay(record, receipt(record, observed))
+    assert result["blocked"] and result["unresolved"] == [role]
+    assert replay(dict(record, previous=observed), receipt(record, observed))["blocked"]
