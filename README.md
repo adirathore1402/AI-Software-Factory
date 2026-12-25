@@ -65,6 +65,30 @@ The example describes a synthetic two-step run, not a price list for this reposi
 
 Set `hosted` to true if **any** job in the chain uses hosted runners. Set `runner_confirmed` to true only after separately checking sufficient allowance for the entire chain, including retries. If coverage is unknown or insufficient, keep `hosted` true and set `runner_confirmed` to null or false respectively. Both stop the estimate even when the monetary quote fits. Only runs with **no hosted jobs** use `hosted: false` and `runner_confirmed: null`.
 
+## Rehearse app promotion and rollback offline
+
+This [local rehearsal](specs/SPEC-045-r1.md) is **not deployment evidence or permission to release**. It calls the calculator's WSGI entry point directly, without a listener, credentials, external services or spending. Use Python 3.12+ in a trusted checkout and a private local working directory. Do not share or edit its `scratch/rehearsal/` packages or SQLite journal.
+
+The reviewed offline records are Release **51253573716** at `f4700663a69b3b07aa6c81d2dc5cda422f16ca27`, then **51419482839** at `8509b81a7cb59b0ca25de62f9bfe2928cd02b43a`. Each merged `main` revision passed Build, deployment and smoke at that revision. Docs run **51259456180** skipped deployment and does not qualify. These are fixed inputs, not a live status lookup.
+
+Both revisions used `product/app.py` blob `eb3d63daa2726e039f94f9facc6cc647bcd7406d` and `product/src/calculator.py` blob `bcaf0bfdbe3813d68cd7b995ea654b77768208de`. A shallow checkout supplies the bytes, **not** the trust decision. The first run stages two local packages once. Each pinned SHA-256 covers the revision plus LF (`version.txt`), app and calculator, in order, separated by NUL, with source CRLF normalized to LF. These are not historical ZIP hashes. A different checkout payload cannot initialize a new rehearsal. Only verified source bytes execute; the same staged package is checked again before switching.
+
+From the repository root with no prior rehearsal, run each command separately. A positive run number up to 999999 identifies one attempt. Exit 0 means local promotion only; **exit 1 is expected** for failures, interruptions and blocks.
+
+```text
+python -I -S -B factory/rehearsal.py 1 rollback
+python -I -S -B factory/rehearsal.py 2 interrupt
+python -I -S -B factory/rehearsal.py 2
+python -I -S -B factory/rehearsal.py 3
+python -I -S -B factory/rehearsal.py 3
+```
+
+With passing measurements, run 1 injects a wrong revision after switching. Expect `failed`, the predecessor's `served` revision, `smoke_result` of `5` for 2 + 3 and two switches. Run 2 stops after the committed route change. Restart observes the candidate (`restart_observed`) before restoring and verifying the predecessor. Run 3 promotes and verifies the candidate. Its replay returns the same record with five cumulative switches. A completed ID always replays its historical result, not current status. A new ID requires the healthy predecessor. An exclusive SQLite lock serializes trials; a new request during unfinished work reconciles that work instead.
+
+For a separate incident trial, run `1 incident` instead of `1 rollback` in a fresh private working directory using the absolute script path. This also injects a wrong revision with a correct answer after restoration. Expect `incident`, no confirmed recovery time and a persistent block on new switches. Stop and investigate uncertain state; do not delete the journal to retry. After a completed exercise, archive the entire rehearsal directory privately before starting an independent one.
+
+Each version gets two identical passes over 100 synthetic additions. Inspect `healthy` and `candidate`: 200 measurements each, no wrong successes, at most two failures each. `p95_ns` is the 190th shortest including failures (timeouts count at the one-second deadline, assessed on return). Candidate p95 must be at most 1.5 times the positive predecessor p95. Real local timings vary; a failed gate never switches. `recovery_ns` measures failure detection through verified restoration using the local wall clock across restarts; `slow_recovery` flags five minutes or more. Run `python -B -m pytest factory/tests/test_rehearsal.py -q -p no:cacheprovider --tb=short` for deterministic boundaries and restart tests.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
