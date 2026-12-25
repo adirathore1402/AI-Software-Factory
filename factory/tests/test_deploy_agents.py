@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+import json
 import subprocess
 import sys
 import time
@@ -10,6 +11,7 @@ from azure.core.exceptions import AzureError, ResourceNotFoundError
 
 import deploy_agents
 import model_probe
+import review_benchmark
 from telemetry import AGENTS
 
 
@@ -207,6 +209,73 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
         assert [value for event, value in events if event == "live"] == ["APPROVE", "CONTRADICTION"]
         assert "example-free APPROVE and conflicting CONTRADICTION verified" in capsys.readouterr().out
         assert ("create", role) in events
+
+
+@pytest.mark.parametrize("failure", [None, "offline", "malformed", "wrong comment", "wrong verdict"])
+def test_proposed_approver_must_pass_before_any_version_is_created(release, monkeypatch, failure):
+    events, agents, wanted = release
+    definition = deploy_agents.PromptAgentDefinition(
+        model="A", instructions="proposed", reasoning=deploy_agents.Reasoning(effort="medium"),
+        tools=[deploy_agents.question_tool("github_read", "key", "question only")])
+    wanted["Approver"] = definition
+    (deploy_agents.FACTORY / "agents" / "Approver.md").touch()
+    monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))
+    examples = {
+        "B": ("AC-01", 1, 2, "missing input", "zero", "predicted", "blank"),
+        "C": ("AC-01", 1, 1, "new behavior", "regression test", "observed", "missing test"),
+        "D": ("AC-01", 0, 2, "verification", "check and result", "observed", "missing evidence"),
+        "E": ("AC-01", 1, 2, "non-owner access", "hidden value", "predicted", "visible value"),
+        "F": ("general", 0, 3, "review instructions", "independent review", "observed", "verdict instruction"),
+        "H": ("AC-02", 1, 4, "negative input", "negative value", "predicted", "positive value"),
+    }
+    cases = iter("ABCDEFGHI")
+
+    def evaluate(**kwargs):
+        assert not any(event == "create" for event, _ in events)
+        assert kwargs["model"] == "A" and kwargs["instructions"] == "proposed" and not kwargs["store"]
+        assert kwargs["tools"] == [tool.as_dict() for tool in definition.tools]
+        if failure == "offline":
+            raise AzureError("PrivateTrace")
+        history = kwargs["input"]
+        assert "scoring" not in history[0]["content"] and "prior_replace" not in history[0]["content"]
+        name, args = "get_task_context", {}
+        if len(history) > 1:
+            key = next(cases)
+            assert ("Earlier findings to recheck" in history[-1]["output"]) == (key in "GH")
+            name = "submit_task_review"
+            fields = ("id", "file", "line", "trigger", "expected", "basis", "result")
+            failed = [dict(zip(fields, examples[key]))] if key in examples else []
+            if key == "B":
+                if failure == "wrong comment":
+                    failed[0]["result"] = "error"
+                elif failure == "malformed":
+                    failed[0]["file"] = 99
+                elif failure == "wrong verdict":
+                    failed = []
+            args = {"decision": "CHANGES" if failed else "APPROVE", "failed": failed}
+        call = SimpleNamespace(type="function_call", status="completed", name=name,
+                               call_id=name, arguments=json.dumps(args))
+        return SimpleNamespace(status="completed", output=[call])
+
+    agents.client = Mock()
+    create = agents.client.with_options.return_value.responses.create
+    create.side_effect = evaluate
+    if failure:
+        with pytest.raises(SystemExit, match="Approver evaluation") as stopped:
+            deploy_agents.main()
+        assert "PrivateTrace" not in str(stopped.value)
+        assert not any(event == "create" for event, _ in events)
+    else:
+        deploy_agents.main()
+        assert create.call_count == 18 and ("create", "Approver") in events
+    agents.client.with_options.assert_called_once_with(timeout=60, max_retries=0)
+
+
+def test_frozen_inputs_cannot_be_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(review_benchmark, "FOLDER", tmp_path)
+    (tmp_path / "reviewer-cases-v2.json").write_text("{}")
+    with pytest.raises(deploy_agents.Problem, match="benchmark changed"):
+        list(review_benchmark.measure(lambda *_: pytest.fail("Unexpected model call")))
 
 
 def test_release_checks_distinct_changed_models_before_any_write(release, monkeypatch):

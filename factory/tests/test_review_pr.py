@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -352,7 +354,7 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
 
 
 @pytest.mark.parametrize("display,expected", [("0", "success"), ("''", "failure")])
-@pytest.mark.parametrize("follow_up", [True, False])
+@pytest.mark.parametrize("follow_up", [True, False, "stale", "invalid"])
 def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected, follow_up):
     import spec_issues
 
@@ -365,7 +367,9 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
     monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
     monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
-    run_main.diff = f"+def report(items):\n+    return sum(items) if items else {display}\n"
+    run_main.diff = ("diff --git a/x b/x\n@@ -0,0 +1,2 @@\n+def report(items):\n"
+                     f"+    return sum(items) if items else {display}\n")
+    monkeypatch.setattr(review_pr.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=int(follow_up == "stale")))
     run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
     prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
     run_main.comments = [{"viewerDidAuthor": True, "body": prior}]
@@ -389,23 +393,33 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
             assert len(input) == 3 and input[1] is lookup
             assert input[2]["type"] == "function_call_output" and input[2]["call_id"] == lookup.call_id
             expected_text = "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero"
-            if follow_up:
+            if follow_up is True or follow_up == "invalid":
                 expected_text += "\nEarlier findings to recheck: AC-07"
             assert input[-1]["output"] == expected_text
             assert "LegacyMarker" not in str(input)
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
             args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else [
-                {"id": "AC-07", "area": "output", "reason": "INCORRECT"}]}
+                dict(id="AC-07", file=1, line=2, trigger="missing input", expected="zero",
+                     basis="predicted", result="blank")]}
+            if follow_up == "invalid":
+                args = {"decision": "CHANGES", "failed": []}
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
 
     create.side_effect = respond
+    if follow_up == "invalid":
+        with pytest.raises(SystemExit, match="Invalid tracked review"):
+            run_main(None)
+        assert create.call_count == 2
+        assert not Path(os.environ["GITHUB_OUTPUT"]).exists()
+        assert not Path(os.environ["COMMENT_FILE"]).exists()
+        return
     comment, state = run_main(None)
     assert create.call_count == 2 and state == f"state={expected}\n"
-    assert ("CHANGES (AC-07)" in comment) == (display == "''")
-    assert ("AC-07 (output): Correct the behavior" in comment) == (display == "''")
+    assert ("Tracked task: CHANGES" in comment) == (display == "''")
+    assert ("AC-07 | file 1 line 2 | missing input: expected zero; predicted blank." in comment) == (display == "''")
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "submit_task_review:" in logs
     assert "Marker" not in logs + comment
@@ -414,14 +428,16 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
 def test_prior_hints_require_host_authorship_and_exact_format():
     assignment = "AC-01: First\nAC-02: Second"
     report = "Tracked task: CHANGES (AC-01)\n\n- AC-01 (output): Implement the missing behavior."
-    for text in (report, "Tracked task: CHANGES (AC-01)"):
+    current = "Tracked task: CHANGES\n\n- AC-01 | file 1 line 2 | missing input: expected zero; predicted blank."
+    for text in (report, "Tracked task: CHANGES (AC-01)", current):
         body = review_pr.as_comment(False, text, "b" * 40)
         for own in (True, False):
             prior = review_pr.last_review([{"viewerDidAuthor": own, "body": body}])
             assert review_pr.with_prior_findings(assignment, prior) == (
                 assignment + "\nEarlier findings to recheck: AC-01" if own else assignment)
     for bad in (report.replace("- AC-01", "- AC-02"), report + "PrivateTrace",
-                report.replace("AC-01", "AC-99"), report.replace("output", "private")):
+                report.replace("AC-01", "AC-99"), report.replace("output", "private"),
+                current.replace("blank", "PrivateTrace"), current.replace("AC-01", "AC-99")):
         assert review_pr.with_prior_findings(assignment, review_pr.as_comment(False, bad, "a" * 40)) == assignment
 
 

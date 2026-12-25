@@ -156,13 +156,17 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
-On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
+On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and all confirmed blockers. Each example gives the assigned ID or `general`, a location and a contrast such as `missing input: expected zero; predicted blank`. The host accepts only fixed vocabulary, never model prose. File numbers start at 1 in the order of `git diff --no-ext-diff --no-textconv -U100000 origin/main...HEAD`; line numbers refer to the resulting file or the PR description. A prediction is not a test run.
+
+Follow-ups recheck verified prior IDs and all proposed work. Unsupported guesses are omitted; a real defect still blocks even if an earlier review missed it. An invalid submission or extra output stops review with an error, not a verdict. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no blockers can pass review. The normal test and merge checks still apply.
 
 ## Check agent releases
 
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
 
 Each probe has a 45-second deadline and no retries. If readiness fails, verify the configured deployments and the release identity's inference access. No substitute model is selected. This check does not roll back a later error during version creation.
+
+Before creating any versions, a changed Approver must pass nine synthetic tracked reviews using its proposed model, instructions and tools. [Cases](factory/reviewer-cases-v2.json) and [public answers](factory/reviewer-public-v2.json) are frozen separately from the agent instructions. Both the verdict and the complete rendered comment must match. Missing results, unavailable infrastructure or any mismatch stop the release. Preview and unchanged Approvers skip these paid evaluations. A passing fixture suite is not proof of accuracy on unobserved tasks.
 
 When applying a changed or new Spec Validator, the release also tests its proposed model, instructions and tools before creating any versions. A complete spec without examples must pass, contradictory criteria must return `CONTRADICTION`, and an omitted outcome must return `COVERAGE`. A mismatch or unavailable evaluation stops the release. Preview and unchanged validators skip these evaluations.
 

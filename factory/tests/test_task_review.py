@@ -5,10 +5,11 @@ from unittest.mock import Mock
 import pytest
 
 from checks import Problem
-from task_review import READ, SUBMIT, decide
+from task_review import READ, SUBMIT, InvalidReview, decide, numbered_change
 
 ASSIGNMENT = "GoalMarker\nAC-01: RuleMarker"
 APPROVE = '{"decision":"APPROVE","failed":[]}'
+CHANGE = numbered_change("Title", "PrivateTrace", "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n")
 
 
 def turn(name, arguments, *extra, status="completed", call_status="completed"):
@@ -23,9 +24,9 @@ def turn(name, arguments, *extra, status="completed", call_status="completed"):
 ])
 def test_no_context_on_invalid_or_premature_call_even_after_success(bad, capsys):
     ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, APPROVE), bad])
-    assert decide(ask, "Review", ASSIGNMENT)[0]
+    assert decide(ask, CHANGE, ASSIGNMENT)[0]
     with pytest.raises(Problem):
-        decide(ask, "Review", ASSIGNMENT)
+        decide(ask, CHANGE, ASSIGNMENT)
     assert ask.call_count == 3 and "Marker" not in str(ask.call_args)
     assert "get_task_context: failed" in capsys.readouterr().out
 
@@ -43,39 +44,53 @@ def test_no_context_on_invalid_or_premature_call_even_after_success(bad, capsys)
 def test_no_second_chance_or_private_text_on_invalid_decision(bad, capsys):
     ask = Mock(side_effect=[turn(READ, "{}"), bad])
     with pytest.raises(Problem) as stopped:
-        decide(ask, "Review", ASSIGNMENT)
+        decide(ask, CHANGE, ASSIGNMENT)
     assert ask.call_count == 2
     logs = capsys.readouterr().out
     assert "submit_task_review: failed" in logs and "Marker" not in logs + str(stopped.value)
 
 
-def test_general_changes_block_approval_and_keep_reasoning_in_continuation():
+def test_unexplained_rejection_is_not_a_decision_and_reasoning_stays_in_continuation():
     read = turn(READ, "{}")
     ask = Mock(side_effect=[read, turn(SUBMIT, '{"decision":"CHANGES","failed":[]}')])
-    assert decide(ask, "Review", ASSIGNMENT) == (False, "Tracked task: CHANGES")
+    with pytest.raises(InvalidReview):
+        decide(ask, CHANGE, ASSIGNMENT)
     assert ask.call_args.args[1][1] is read.output[0]
 
 
-WRONG = {"id": "AC-01", "reason": "INCORRECT", "area": "output"}
+WRONG = dict(id="AC-01", file=1, line=1, trigger="missing input", expected="zero", basis="predicted", result="blank")
 
 
 def test_separate_hints_for_behavior_and_test_coverage(capsys):
-    args = {"decision": "CHANGES", "failed": [WRONG, {"id": "AC-02", "area": "checks", "reason": "TESTS"}]}
+    missing = dict(WRONG, id="AC-02", trigger="new behavior", expected="regression test",
+                   basis="observed", result="missing test")
+    args = {"decision": "CHANGES", "failed": [WRONG, missing]}
     ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(args))])
-    approved, report = decide(ask, "Review", ASSIGNMENT + "\nAC-02: OtherMarker")
+    approved, report = decide(ask, CHANGE, ASSIGNMENT + "\nAC-02: OtherMarker")
     assert not approved and ask.call_count == 2
-    assert "CHANGES (AC-01, AC-02)" in report and "AC-01 (output): Correct the behavior" in report
-    assert "AC-02 (checks): Add a test" in report and "Marker" not in report + capsys.readouterr().out
+    assert "AC-01 | file 1 line 1 | missing input: expected zero; predicted blank." in report
+    assert "AC-02 | file 1 line 1 | new behavior: expected regression test; observed missing test." in report
+    assert "Marker" not in report + capsys.readouterr().out and "PrivateTrace" not in report
 
 
 @pytest.mark.parametrize("decision,failed", [
-    ("APPROVE", [WRONG]), ("CHANGES", [WRONG, dict(WRONG, reason="MISSING")]),
-    ("CHANGES", [dict(WRONG, id="AC-02")]), ("CHANGES", [dict(WRONG, reason="PrivateTrace")]),
-    ("CHANGES", [dict(WRONG, area="PrivateTrace")]), ("CHANGES", [dict(WRONG, extra="PrivateTrace")]),
+    ("APPROVE", [WRONG]), ("CHANGES", [WRONG, WRONG]),
+    ("CHANGES", [dict(WRONG, id="AC-02")]), ("CHANGES", [dict(WRONG, trigger="PrivateTrace")]),
+    ("CHANGES", [dict(WRONG, result="PrivateTrace")]), ("CHANGES", [dict(WRONG, extra="PrivateTrace")]),
+    ("CHANGES", [dict(WRONG, file=True)]), ("CHANGES", [dict(WRONG, line=2)]),
+    ("CHANGES", [dict(WRONG, file=2)]), ("CHANGES", [dict(WRONG, expected="blank")]),
     ("CHANGES", [{"id": "AC-01", "area": "output"}]),
 ])
 def test_invalid_structured_findings_block_without_echo_or_retry(decision, failed, capsys):
     ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(dict(decision=decision, failed=failed)))])
     with pytest.raises(Problem) as stopped:
-        decide(ask, "Review", ASSIGNMENT)
+        decide(ask, CHANGE, ASSIGNMENT)
     assert ask.call_count == 2 and "PrivateTrace" not in str(stopped.value) + str(capsys.readouterr())
+
+
+def test_only_real_file_and_description_positions_count():
+    change = numbered_change("title", "diff --git a/fake b/fake\nsecond",
+                             "diff --git a/x b/x\n@@ -1,3 +1,2 @@\n-gone\n-removed\n kept\n+added\n"
+                             "diff --git a/y b/y\n@@ -0,0 +1 @@\n+diff --git a/z b/z\n")
+    assert change.locations == {(0, 1), (0, 2), (1, 1), (1, 2), (2, 1)}
+    assert "1:2 +added" in change.message and "2:1 +diff --git" in change.message

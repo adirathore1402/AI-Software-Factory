@@ -21,7 +21,8 @@ from openai import OpenAIError
 import specs
 from checks import Problem
 from orchestrator import hide_azure_details
-from task_review import AREAS, READ, REASONS, SUBMIT
+from task_review import FIELDS, READ, SUBMIT
+from review_benchmark import measure
 
 FACTORY = Path(__file__).resolve().parent
 REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
@@ -92,12 +93,8 @@ def read_agent(path):
             (SUBMIT, "Return the tracked decision only after reading the assignment.", {
                 "decision": {"type": "string", "enum": ["APPROVE", "CHANGES"]},
                 "failed": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": False, "required": ["id", "area", "reason"],
-                    "properties": {
-                        "id": {"type": "string"},
-                        "area": {"type": "string", "enum": list(AREAS)},
-                        "reason": {"type": "string", "enum": list(REASONS)},
-                    },
+                    "type": "object", "additionalProperties": False, "required": list(FIELDS),
+                    "properties": FIELDS,
                 }},
             }),
         ]:
@@ -176,6 +173,26 @@ def check_validator(project, definition=None, *, version=None):
         print("Spec Validator: all three evaluations passed.")
 
 
+def check_approver(project, definition):
+    try:
+        with project.get_openai_client() as client:
+            responses = client.with_options(timeout=60, max_retries=0).responses
+
+            def request(agent, message):
+                return responses.create(
+                    input=message, store=False, include=["reasoning.encrypted_content"],
+                    model=definition.model, instructions=definition.instructions,
+                    reasoning=definition.reasoning.as_dict(), tools=[tool.as_dict() for tool in definition.tools])
+
+            results = list(measure(request))
+    except (Problem, OpenAIError, AzureError, OSError, ValueError) as error:
+        raise SystemExit(f"Approver evaluation unavailable ({type(error).__name__}). No versions created.") from None
+    for key, verdict, comment in results:
+        print(f"Approver case {key}: verdict={verdict} comment={comment}")
+    if [key for key, verdict, comment in results if verdict and comment] != list("ABCDEFGHI"):
+        raise SystemExit("Approver evaluation failed. No versions created.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="update Foundry")
@@ -216,6 +233,8 @@ def main():
         for name, definition, _ in changes:
             if name == "Spec-Validator":
                 check_validator(project, definition)
+            if name == "Approver":
+                check_approver(project, definition)
         for name, definition, status in changes:
             created = project.agents.create_version(name, definition=definition)
             print(f"{name}: {status} -> created version {created.version}")

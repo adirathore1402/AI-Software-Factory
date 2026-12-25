@@ -17,7 +17,7 @@ from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import verified_issue
 from spec_issues import task_context
-from task_review import AREAS, REASONS, hint
+from task_review import AREAS, REASONS, RESULTS, TRIGGERS, InvalidReview, hint, numbered_change
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -68,7 +68,7 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
     if assignment:
-        return ask("Approver", message)
+        return ask("Approver", numbered_change(title, description, diff))
     if previous:
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
     if product:
@@ -121,6 +121,22 @@ def last_review(comments):
 
 def with_prior_findings(assignment, previous):
     """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
+    report = re.fullmatch(
+        re.escape(f"### {CHANGES_HEADING}\n\nTracked task: CHANGES\n\n") +
+        r"((?:- [^\n]+\n)+)\n_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
+    if report:
+        ids = []
+        for line in report[1].splitlines():
+            fields = re.fullmatch(
+                r"- (AC-[0-9]{2}|general) \| (?:file [1-9][0-9]*|description) line [1-9][0-9]* \| "
+                r"([^:]+): expected ([^;]+); (?:observed|predicted) (.+)\.", line)
+            if (not fields or fields[1] not in assigned | {"general"} or fields[2] not in TRIGGERS
+                    or fields[3] not in RESULTS or fields[4] not in RESULTS or fields[3] == fields[4]):
+                return assignment
+            if fields[1] not in ids:
+                ids.append(fields[1])
+        return assignment + "\nEarlier findings to recheck: " + ", ".join(ids)
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
         r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
@@ -129,7 +145,6 @@ def with_prior_findings(assignment, previous):
     if not match:
         return assignment
     failed = match[1].split(", ")
-    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
     if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
         return assignment
     if match[2]:
@@ -178,7 +193,12 @@ def main():
                 "Do not quote the Issue text:\n" + request
             )
         previous = last_review(pr["comments"])
-        if requirement:
+        if requirement and previous:
+            revision = re.search(r"_Reviewed commit ([a-f0-9]{7})\. Every new commit is reviewed again\._\n?$", previous)
+            if not revision or subprocess.run(
+                ["git", "merge-base", "--is-ancestor", revision[1], sha], capture_output=True
+            ).returncode:
+                previous = ""
             requirement = with_prior_findings(requirement, previous)
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:
@@ -198,6 +218,8 @@ def main():
                 # Free-form replies can quote even a fragment of a private requirement.
                 explanation = ("Product review passed." if approved else
                                "Product review did not pass. Check the original Issue and the proposed changes.")
+    except InvalidReview:
+        raise SystemExit("Invalid tracked review. No decision was recorded.") from None
     except (Stopped, Problem) as reason:
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
