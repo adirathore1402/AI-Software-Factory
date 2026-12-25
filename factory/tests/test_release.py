@@ -99,6 +99,16 @@ def test_push_uses_exact_after_commit(host, monkeypatch):
         r.Release("app")
 
 
+@pytest.mark.parametrize("revision", [None, "private invalid input"])
+def test_invalid_intent_reports_run_without_echoing_input(host, capsys, revision):
+    host.event.write_text(json.dumps({"inputs": {"revision": revision}}))
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    report = capsys.readouterr().out
+    assert "app | intended invalid | run 123" in report and "private" not in report
+    assert not host.writes
+
+
 @pytest.mark.parametrize("case", ["moved", "tampered", "stale", "healthy", "unchanged", "stale digest"])
 def test_app_switch_and_recovery(host, case, monkeypatch, tmp_path):
     package = r.package
@@ -178,6 +188,34 @@ def test_head_moves_while_hashing_final_archive(host, monkeypatch):
     assert not host.writes
 
 
+def test_package_replaced_while_rechecking_main_never_reaches_uploader(host, monkeypatch):
+    package, check, read = r.package, r.Release.check_write, Path.read_bytes
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    host.checked = False
+
+    def prepare(revision, path):
+        host.path = path
+        return package(revision, path)
+
+    def observe(path):
+        data = read(path)
+        if path.name == "app.zip" and host.marker != "ready":
+            host.checked = True
+        return data
+
+    def swap(gate):
+        check(gate)
+        if host.checked:
+            host.path.write_bytes(b"replacement")
+
+    monkeypatch.setattr(Path, "read_bytes", observe)
+    monkeypatch.setattr(r, "package", prepare)
+    monkeypatch.setattr(r.Release, "check_write", swap)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    assert not host.writes
+
+
 @pytest.mark.parametrize("record", [None, PRIOR.replace(B, A), PRIOR.replace("1" * 32, "3" * 32)])
 def test_mismatched_baseline_stops_before_upload(host, monkeypatch, record):
     host.app = record
@@ -203,6 +241,19 @@ def test_restore_under_new_deployment_needs_exact_package_and_operation(host, mo
     host.observed = restored
     r.execute("app", r.app)
     assert host.marker == "ready" and host.app == restored and host.receipt is None
+
+
+def test_original_deployment_cannot_override_conflicting_recovery_receipt(host, monkeypatch):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("app", r.app)
+    monkeypatch.setenv("RECONCILE", "yes")
+    host.active = "1" * 32
+    host.receipt = host.marker
+    host.observed = PRIOR[:-1] + "0"
+    with pytest.raises(SystemExit, match="recovery NOT verified"):
+        r.execute("app", r.app)
+    assert host.marker == host.receipt
 
 
 def test_reconcile_redeployed_candidate_only_with_original_zip(host, monkeypatch, tmp_path):

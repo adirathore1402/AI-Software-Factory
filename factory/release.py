@@ -88,8 +88,8 @@ def journal(expected=None, replacement=None, *, app_record=None, agent_records=N
 def intended_revision():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     if os.environ["GITHUB_EVENT_NAME"] == "push":
-        return event["after"]
-    return event["inputs"]["revision"]
+        return event.get("after")
+    return event.get("inputs", {}).get("revision")
 
 
 class Release:
@@ -109,8 +109,10 @@ class Release:
         self.agent_records = {}
         self.acknowledged = {}
         self.verified = {}
-        require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
-        print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
+        require(re.fullmatch("[1-9][0-9]*", self.run))
+        valid = isinstance(self.revision, str) and SHA.fullmatch(self.revision)
+        print(f"{kind} | intended {self.revision if valid else 'invalid'} | run {self.run}", flush=True)
+        require(valid)
         require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
                 and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/.github/workflows/{workflow}@refs/heads/main"
                 and env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch")
@@ -242,6 +244,7 @@ def recover_app(release, baseline, served, active):
     old, old_id, old_digest = baseline.split("@")
     prefix = f"{served}@{active}@"
     if baseline.startswith(prefix):
+        require(release.receipt is None or release.receipt == baseline)
         record = baseline
         observed = prior
     else:
@@ -283,6 +286,8 @@ def app(release):
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             print("App: attempting activation; recovery required if interrupted.", flush=True)
             release.check_write()
+            # The remote head lookup can take minutes. Check the upload again on return.
+            require(hashlib.sha256(path.read_bytes()).digest() == digest)
             release.started = True
             result = json.loads(command("az", "webapp", "deploy", *site_args(), "--src-path", str(path),
                                         "--type", "zip", "--track-status", "false", "--output", "json"))
