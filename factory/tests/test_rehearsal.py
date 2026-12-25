@@ -98,6 +98,33 @@ def test_unapproved_checkout_never_loaded(local, monkeypatch):
     assert not (r.HOME / r.NEW).exists()
 
 
+def test_stamp_changed_while_loading_cannot_be_served(local, monkeypatch):
+    r.HOME.mkdir(parents=True)
+    r.stage()
+    package = r.package
+
+    def change_stamp(revision):
+        parts = package(revision)
+        (r.HOME / revision / "version.txt").write_text(r.OLD + "\n")
+        return parts
+
+    monkeypatch.setattr(r, "package", change_stamp)
+    with pytest.raises(ValueError):
+        r.application(r.NEW)
+
+
+def test_package_replaced_during_route_update_cannot_commit(local):
+    assert r.rehearse(1, "rollback")["outcome"] == "failed"
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        def replace_at_update(statement):
+            if statement.startswith("UPDATE service"):
+                (r.HOME / r.NEW / "app.py").write_bytes(b"replacement")
+
+        db.set_trace_callback(replace_at_update)
+        report = r.promote(db, 2, "promote")
+        assert report["outcome"] == "failed" and r.service(db) == (r.OLD, 2)
+
+
 def samples(revision, ns):
     return [[r.Sample(query, ns, "ok", revision, answer) for query, answer in r.CASES]
             for _ in range(2)]
@@ -257,6 +284,18 @@ def test_restart_observes_before_recovery_and_never_starts_second_run(local):
     assert result["run"] == 1 and result["restart_observed"] == r.NEW
     assert result["outcome"] == "failed" and result == cli("1")
     assert router() == ((r.OLD, 2), (r.OLD, True))
+
+
+@pytest.mark.parametrize("field,value", [("run", 2), ("outcome", "promoted"), ("releases", [])])
+def test_conflicting_interrupted_record_cannot_switch(local, field, value):
+    assert r.rehearse(1, "interrupt")["outcome"] == "switching"
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        report = json.loads(db.execute("SELECT report FROM runs WHERE run=1").fetchone()[0])
+        report[field] = value
+        db.execute("UPDATE runs SET report=? WHERE run=1", (json.dumps(report),))
+        db.commit()
+    assert cli("2")["outcome"] == "blocked"
+    assert router()[0] == (r.NEW, 1)
 
 
 def test_unavailable_restoration_after_restart_blocks_more_switches(local):

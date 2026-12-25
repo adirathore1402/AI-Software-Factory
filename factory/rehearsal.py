@@ -118,6 +118,8 @@ def application(revision):
     namespace = {"__file__": str(HOME / revision / "app.py"),
                  "__builtins__": dict(vars(builtins), __import__=load)}
     exec(page, namespace)
+    if namespace["VERSION"] != revision:
+        raise ValueError("served stamp changed during load")
     return namespace["app"]
 
 
@@ -205,6 +207,8 @@ def observe(db):
 def switch(db, revision):
     package(revision)
     db.execute("UPDATE service SET revision=?, switches=switches+1", (revision,))
+    # Still inside the transaction: a changed package must not commit the route.
+    package(revision)
     db.commit()
 
 
@@ -246,25 +250,37 @@ def recover(db, report, observed):
                 else "Predecessor verified; review failed promotion.")
 
 
+def release_records():
+    return [dict(run=r.run, revision=r.revision, sha256=DIGEST[r.revision]) for r in EVIDENCE]
+
+
+def recorded(run, outcome, payload):
+    report = json.loads(payload)
+    if (not isinstance(report, dict) or type(report.get("run")) is not int or report["run"] != run
+            or report.get("outcome") != outcome or report.get("notice") != NOTICE
+            or report.get("releases") != release_records()):
+        raise ValueError("conflicting local rehearsal record")
+    return report
+
+
 def promote(db, run, trial):
     if db.execute("SELECT 1 FROM runs WHERE outcome IS NULL OR outcome NOT IN "
                   "('promoted','failed','blocked','incident','switching','recovering')").fetchone():
         raise ValueError("unknown state")
     previous = db.execute("SELECT outcome, report FROM runs WHERE run=?", (run,)).fetchone()
     if previous and previous[0] not in ("switching", "recovering"):
-        return json.loads(previous[1])
-    pending = db.execute("SELECT report FROM runs WHERE outcome IN ('switching', 'recovering')").fetchall()
+        return recorded(run, *previous)
+    pending = db.execute("SELECT run, outcome, report FROM runs WHERE outcome IN ('switching', 'recovering')").fetchall()
     if pending:
-        ((record,),) = pending
-        report = json.loads(record)
+        (record,) = pending
+        report = recorded(*record)
         observed = observe(db)
         report["restart_observed"] = observed[0]
         return recover(db, report, observed)
 
     report = dict(notice=NOTICE, run=run, trial=trial, detected_ns=None, recovery_ns=None,
                   slow_recovery=None, healthy=None, candidate=None, served=None, smoke_ok=False,
-                  releases=[dict(run=r.run, revision=r.revision, sha256=DIGEST[r.revision])
-                            for r in EVIDENCE])
+                  releases=release_records())
     if db.execute("SELECT 1 FROM runs WHERE outcome='incident'").fetchone():
         return save(db, report, "blocked", "Resolve local incident first.")
     report["served"], report["smoke_ok"] = observe(db)
