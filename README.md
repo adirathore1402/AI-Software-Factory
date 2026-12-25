@@ -185,6 +185,24 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
 
+## Verify an app package offline
+
+From the repository root, use Python with a local Git installation supporting `--no-lazy-fetch`.
+Use a full lowercase commit ID, not a branch or a short ID:
+
+```python
+from factory.app_package import build, verify
+
+revision = input("Local commit ID: ")
+payload, digest = build(revision)
+verified = verify(revision, payload, digest)
+```
+
+`build` reads committed `product/app.py` and `product/src` without executing them. It adds
+`version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
+hand off only its returned bytes. A `PackageError` means stop, including when objects are
+unavailable, names conflict, or either input differs. Neither call deploys or authorizes a release.
+
 ## Check agent releases
 
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.

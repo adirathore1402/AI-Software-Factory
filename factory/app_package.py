@@ -1,0 +1,96 @@
+"""Build and verify app bytes from local Git objects. No checkout or deployment."""
+
+import hashlib
+import io
+import os
+import re
+import subprocess
+import time
+import unicodedata
+import zipfile
+
+
+class PackageError(ValueError):
+    """A safe failure message for the caller; never include paths or Git output."""
+
+
+def _git(*args, data=None):
+    try:
+        return subprocess.run(
+            ["git", "--no-pager", "--no-lazy-fetch", "--no-replace-objects", *args],
+            env={**os.environ, "GIT_ALLOW_PROTOCOL": ""}, input=data,
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise PackageError("Local package input unavailable.") from None
+
+
+def _key(name):
+    for part in name.split("/"):
+        if (not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
+                or re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", part.split(".")[0].rstrip())):
+            raise PackageError("Unsafe package path.")
+    return unicodedata.normalize("NFC", name.casefold())
+
+
+def _sources(revision):
+    tree = _git("ls-tree", "-rtz", "--full-tree", revision, "--", "product/app.py", "product/src")
+    seen = set()
+    files = {}
+    for entry in tree.rstrip(b"\0").split(b"\0"):
+        meta, path = entry.decode("utf-8").split("\t", 1)
+        mode, kind, oid = meta.split()
+        if path == "product" and mode == "040000" and kind == "tree":
+            continue
+        if path not in ("product/app.py", "product/src") and not path.startswith("product/src/"):
+            raise PackageError("Unexpected package input.")
+        name = path.removeprefix("product/")
+        key = _key(name)
+        if key in seen:
+            raise PackageError("Conflicting package paths.")
+        seen.add(key)
+        if mode == "040000" and kind == "tree" and name != "app.py":
+            continue
+        if mode not in ("100644", "100755") or kind != "blob" or name == "src":
+            raise PackageError("Expected a regular file.")
+        files[name] = oid
+    if not {"app.py", "src/calculator.py"} <= files.keys():
+        raise PackageError("Missing app or calculator.")
+    return files
+
+
+def build(revision: str) -> tuple[bytes, str]:
+    """Return a ZIP and its lowercase SHA-256 hex digest."""
+    if type(revision) is not str or not re.fullmatch("[0-9a-f]{40}", revision):
+        raise PackageError("Expected a full commit ID.")
+    # Check the resolved ID too: a ref can have a 40-character hexadecimal name.
+    identity = _git("cat-file", "--batch-check=%(objectname) %(objecttype)", data=f"{revision}\n".encode())
+    if identity != f"{revision} commit\n".encode():
+        raise PackageError("Expected a local commit.")
+
+    try:
+        files = _sources(revision)
+        seconds = int(_git("show", "-s", "--no-show-signature", "--format=%ct", revision, "--"))
+        stamp = time.gmtime(min(max(seconds, 315532800), 4354819198))[:6]  # ZIP years 1980-2107
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for name in [*sorted(files), "version.txt"]:
+                data = (revision + "\n").encode() if name == "version.txt" else _git("cat-file", "blob", files[name])
+                info = zipfile.ZipInfo(name, stamp)
+                info.create_system = 3  # Fixed Unix metadata, including when built on Windows.
+                info.external_attr = 0o100644 << 16
+                archive.writestr(info, data)
+    except PackageError:
+        raise
+    except (ValueError, OverflowError, OSError, zipfile.LargeZipFile):
+        raise PackageError("Could not package committed files.") from None
+    payload = buffer.getvalue()
+    return payload, hashlib.sha256(payload).hexdigest()
+
+
+def verify(revision: str, payload: bytes, digest: str) -> bytes:
+    """Return only the immutable bytes of a fresh, exactly matching build."""
+    expected, checksum = build(revision)
+    if type(payload) is not bytes or type(digest) is not str or payload != expected or digest != checksum:
+        raise PackageError("Package verification failed.")
+    return expected
