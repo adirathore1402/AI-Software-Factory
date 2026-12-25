@@ -315,6 +315,8 @@ def deploy(endpoint, gate):
             print(f"{name}: attempting activation; recovery required if interrupted.", flush=True)
             others = {k: v for k, v in versions.items() if k != name}
             gate.before(baseline, "d" + state_digest(wanted, others))
+            release.require(fingerprint(wanted) == target)
+            gate.check_write()
             gate.started = True
             created = project.agents.create_version(name, definition=definition)
             version = version_number(created.version)

@@ -14,12 +14,13 @@ import deploy_agents as agents
 import release as r
 
 A, B = "a" * 40, "b" * 40
+PRIOR = B + "@" + "1" * 32 + "@" + "f" * 64
 
 
 @pytest.fixture
 def host(monkeypatch):
     state = SimpleNamespace(marker="ready", head=A, writes=[], settled=True, receipt=None, observed=None,
-                            active="1" * 32, next_id="2" * 32, complete=True)
+                            active="1" * 32, next_id="2" * 32, complete=True, app=PRIOR)
 
     def command(*args):
         if args[:2] == ("git", "rev-parse"):
@@ -31,7 +32,7 @@ def host(monkeypatch):
         if args[:3] == ("az", "webapp", "show"):
             return json.dumps({"id": "/site", "tags": {
                 r.TAG: state.marker, "other": "unchanged", "factorySettled": state.receipt,
-                "factoryObserved": state.observed}})
+                "factoryObserved": state.observed, "factoryApp": state.app}})
         if args[:5] == ("az", "webapp", "log", "deployment", "list"):
             return json.dumps([{"id": state.active, "complete": state.settled, "active": True, "status": 4}])
         if args[:2] == ("az", "rest"):
@@ -40,6 +41,7 @@ def host(monkeypatch):
             state.marker = tags[r.TAG]
             state.receipt = tags.get("factorySettled")
             state.observed = tags.get("factoryObserved")
+            state.app = tags.get("factoryApp")
             return
         if args[:2] == ("git", "ls-tree"):
             assert args[3] == A
@@ -96,9 +98,12 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
     smoke = Mock(return_value=B)
     monkeypatch.setattr(r, "smoke", smoke)
     if case in ("healthy", "unchanged"):
+        if case == "unchanged":
+            host.app = PRIOR.replace(B, A)
         smoke.side_effect = [B, A] if case == "healthy" else [A]
         r.execute("app", r.app)
         assert host.marker == "ready" and host.writes == (["app"] if case == "healthy" else [])
+        assert host.app.startswith(A + "@" + host.active + "@")
         return
     if case in ("moved", "tampered"):
         with pytest.raises(SystemExit, match="before activation"):
@@ -131,6 +136,49 @@ def test_app_switch_and_recovery(host, case, monkeypatch):
     host.active = "1" * 32
     r.execute("app", r.app)
     assert host.marker == "ready"
+
+
+def test_head_moves_while_hashing_final_archive(host, monkeypatch):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    read = Path.read_bytes
+
+    def move(path):
+        data = read(path)
+        if path.name == "app.zip" and host.marker != "ready":
+            host.head = B
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", move)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    assert not host.writes
+
+
+@pytest.mark.parametrize("record", [None, PRIOR.replace(B, A), PRIOR.replace("1" * 32, "3" * 32)])
+def test_mismatched_baseline_stops_before_upload(host, monkeypatch, record):
+    host.app = record
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    with pytest.raises(SystemExit, match="before activation"):
+        r.execute("app", r.app)
+    assert not host.writes and host.marker == "ready"
+
+
+def test_restore_under_new_deployment_needs_exact_package_and_operation(host, monkeypatch):
+    monkeypatch.setattr(r, "smoke", lambda: B)
+    with pytest.raises(SystemExit, match="recovery required"):
+        r.execute("app", r.app)
+    monkeypatch.setenv("RECONCILE", "yes")
+    host.receipt = host.marker
+    host.active = "3" * 32
+    restored = PRIOR.replace("1" * 32, host.active)
+    for wrong in (None, PRIOR, restored.replace("f" * 64, "e" * 64)):
+        host.observed = wrong
+        with pytest.raises(SystemExit):
+            r.execute("app", r.app)
+        assert host.marker == host.receipt
+    host.observed = restored
+    r.execute("app", r.app)
+    assert host.marker == "ready" and host.app == restored and host.receipt is None
 
 
 @pytest.mark.parametrize("complete,active", [(False, "2" * 32), (True, "3" * 32)])

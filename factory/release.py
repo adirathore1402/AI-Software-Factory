@@ -15,6 +15,7 @@ from pathlib import Path
 REPO = "adirathore1402/AI-Software-Factory"
 TAG = "factoryRelease"
 SHA = re.compile("[0-9a-f]{40}")
+APP_RECORD = re.compile("([0-9a-f]{40})@([0-9a-f]{32})@([0-9a-f]{64})")
 
 
 def require(condition):
@@ -56,13 +57,16 @@ def site_tags():
     return site["id"], tags
 
 
-def journal(expected=None, replacement=None):
+def journal(expected=None, replacement=None, *, app_record=None):
     site, tags = site_tags()
     if expected is None:
         return tags[TAG]
     require(tags[TAG] == expected)
     tags.pop("factorySettled", None)
     tags.pop("factoryObserved", None)
+    if app_record is not None:
+        require(APP_RECORD.fullmatch(app_record))
+        tags["factoryApp"] = app_record
     tags[TAG] = replacement
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "tags.json"
@@ -70,6 +74,8 @@ def journal(expected=None, replacement=None):
         command("az", "rest", "--method", "patch", "--url", site + "?api-version=2024-04-01",
                 "--body", "@" + str(path), "--output", "none")
     require(journal() == replacement)
+    if app_record is not None:
+        require(site_tags()[1].get("factoryApp") == app_record)
 
 
 class Release:
@@ -83,6 +89,7 @@ class Release:
         self.changed = []
         self.started = False
         self.attempting = None
+        self.app_record = None
         require(SHA.fullmatch(self.revision) and re.fullmatch("[1-9][0-9]*", self.run))
         print(f"{kind} | intended {self.revision} | run {self.run}", flush=True)
         require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
@@ -114,6 +121,11 @@ class Release:
         require(len(self.pending) <= 256)
         journal(last, self.pending)
         require(journal() == self.pending)
+        self.check_write()
+
+    def check_write(self):
+        require(self.revision == os.environ["EXPECTED_REVISION"] == os.environ["GITHUB_SHA"]
+                == os.environ["BUILT_REVISION"])
         check_revision(self.revision)
 
     def seal_versions(self, target):
@@ -126,16 +138,12 @@ class Release:
         _, _, run, revision, operation, previous, target = self.entry.split(":")
         require(SHA.fullmatch(revision) and re.fullmatch("[1-9][0-9]*", run)
                 and re.fullmatch("[A-Za-z-]+-[0-9a-f]{16}", operation))
-        if self.kind == "app":
-            require(re.fullmatch("[a-f0-9]{40}@[a-f0-9]{32}", previous)
-                    and (target == revision or re.fullmatch(revision + "@[a-f0-9]{32}", target)))
-        else:
-            require(re.fullmatch("[0-9a-f]{64}", previous)
-                    and re.fullmatch("d?[0-9a-f]{64}", target))
+        require(re.fullmatch("[0-9a-f]{64}", previous)
+                and re.fullmatch("d?[0-9a-f]{64}", target))
         require(observed in (previous, target))
         check_revision(self.revision)
         require(self.settlement() == self.receipt)
-        journal(self.entry, "ready")
+        journal(self.entry, "ready", app_record=self.app_record)
         print(f"Recovery verified for run {run} at {revision}: "
               + ("predecessor" if observed == previous else "intended state")
               + ". Activation unblocked; no new deployment.")
@@ -143,7 +151,7 @@ class Release:
     def finish(self):
         check_revision(self.revision)
         if self.pending:
-            journal(self.pending, "ready")
+            journal(self.pending, "ready", app_record=self.app_record)
             print("Verified activation. Recovery not required.")
         else:
             print("Verified no change. Recovery not required.")
@@ -189,31 +197,60 @@ def deployment():
     return identity
 
 
+def record_hash(record):
+    return hashlib.sha256(record.encode("ascii")).hexdigest()
+
+
+def recover_app(release, baseline, served, active):
+    _, _, _, revision, _, prior, target = release.entry.split(":")
+    require(prior == record_hash(baseline))
+    old, old_id, old_digest = baseline.split("@")
+    prefix = f"{served}@{active}@"
+    if baseline.startswith(prefix):
+        record = baseline
+        observed = prior
+    else:
+        record = release.receipt
+        require(isinstance(record, str) and APP_RECORD.fullmatch(record) and record.startswith(prefix))
+        digest = record.split("@")[2]
+        require(active != old_id)
+        if served == old:
+            require(digest == old_digest)
+            observed = prior
+        else:
+            require(served == revision)
+            observed = "d" + digest if len(target) == 65 else record_hash(record)
+    release.app_record = record
+    release.reconcile(observed)
+
+
 def app(release):
+    baseline = site_tags()[1]["factoryApp"]
+    require(APP_RECORD.fullmatch(baseline))
     prior_id = deployment()
     previous = smoke()
-    require(previous is not None)
+    require(previous is not None and prior_id == deployment())
     print(f"Verified served app {previous}")
     if release.recover:
-        require(prior_id == deployment())
-        if release.entry.endswith(":" + previous):
-            require(prior_id == release.receipt and not release.entry.endswith("@" + prior_id + ":" + previous))
-            return release.reconcile(previous)
-        return release.reconcile(previous + "@" + prior_id)
+        return recover_app(release, baseline, previous, prior_id)
+    require(baseline.startswith(f"{previous}@{prior_id}@"))
     if previous != release.revision:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "app.zip"
             digest = package(release.revision, path)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
-            release.before(previous + "@" + prior_id, release.revision)
+            release.before(record_hash(baseline), "d" + digest.hex())
+            require(site_tags()[1]["factoryApp"] == baseline and deployment() == prior_id)
             require(hashlib.sha256(path.read_bytes()).digest() == digest)
             print("App: attempting activation; recovery required if interrupted.", flush=True)
+            release.check_write()
             release.started = True
             result = json.loads(command("az", "webapp", "deploy", *site_args(), "--src-path", str(path),
                                         "--type", "zip", "--track-status", "false", "--output", "json"))
             identity = result["id"].replace("-", "")
             require(re.fullmatch("[0-9a-f]{32}", identity) and identity != prior_id)
-            release.seal_versions(release.revision + "@" + identity)
+            release.app_record = f"{release.revision}@{identity}@{digest.hex()}"
+            release.seal_versions(record_hash(release.app_record))
             for _ in range(30):
                 if smoke() == release.revision:
                     require(deployment() == identity)
