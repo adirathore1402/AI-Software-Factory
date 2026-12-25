@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -157,6 +158,25 @@ def test_deadline_and_both_passes(local, monkeypatch):
     assert r.request(timeout, query) == r.Sample(query, r.DEADLINE_NS, "timeout")
     monkeypatch.setattr(r.time, "perf_counter_ns", iter([5, 5 + r.DEADLINE_NS]).__next__)
     assert r.request(r.application(r.OLD), query) == r.Sample(query, r.DEADLINE_NS, "timeout")
+
+
+def test_stalled_request_returns_before_the_app_finishes(monkeypatch):
+    released = Event()
+    finished = Event()
+
+    def stalled(environ, headers):
+        released.wait(2)
+        finished.set()
+        return []
+
+    monkeypatch.setattr(r, "DEADLINE_NS", 100_000_000)
+    query = r.SMOKE[0]
+    try:
+        assert r.request(stalled, query) == r.Sample(query, r.DEADLINE_NS, "timeout")
+        assert not finished.is_set()
+    finally:
+        released.set()
+    assert finished.wait(2)
 
 
 @pytest.mark.parametrize("duration,expected", [(15, "promoted"), (16, "failed")])
@@ -369,6 +389,40 @@ def test_interrupt_after_restoration_preserves_failure_clock(local, monkeypatch)
     assert result["restart_observed"] == r.OLD and result["slow_recovery"]
     assert result["recovery_ns"] == 300_000_000_000 and result["outcome"] == "failed"
     assert router() == ((r.OLD, 2), (r.OLD, True))
+
+
+def test_interrupt_before_restoration_preserves_failure_clock(local, monkeypatch):
+    def crash(db, report, observed):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(r, "recover", crash)
+        patch.setattr(r.time, "time_ns", lambda: 10)
+        with pytest.raises(KeyboardInterrupt):
+            r.rehearse(1, "rollback")
+    monkeypatch.setattr(r.time, "time_ns", lambda: 300_000_000_010)
+    result = r.rehearse(2)
+    assert result["recovery_ns"] == 300_000_000_000 and result["slow_recovery"]
+    assert result["failed_revision"] == r.OLD and result["restart_observed"] == r.NEW
+    assert result["outcome"] == "failed" and cli("1") == result
+    assert router() == ((r.OLD, 2), (r.OLD, True))
+
+
+def test_unavailable_router_after_interruption_latches_incident(local):
+    assert r.rehearse(1, "interrupt")["switches"] == 1
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        db.execute("DELETE FROM service")
+        db.commit()
+    result = cli("2")
+    assert result["outcome"] == "incident" and result["run"] == 1
+    assert result["served"] is None and not result["smoke_ok"] and result["switches"] is None
+    assert result["candidate"]["total"] == 200 and result["recovery_ns"] is None
+    assert cli("1") == result
+    with closing(sqlite3.connect(r.HOME / "state.db")) as db:
+        db.execute("INSERT INTO service VALUES (?, 1)", (r.NEW,))
+        db.commit()
+    assert cli("3")["outcome"] == "blocked"
+    assert router() == ((r.NEW, 1), (r.NEW, True))
 
 
 def test_exclusive_even_across_route_commit(local, monkeypatch):

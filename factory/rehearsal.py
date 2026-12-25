@@ -10,6 +10,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from threading import BoundedSemaphore, Thread
 from types import ModuleType
 
 
@@ -24,6 +25,7 @@ DIGEST = {
 }
 FILES = ("version.txt", "app.py", "src/calculator.py")
 DEADLINE_NS = 1_000_000_000
+_WORKERS = BoundedSemaphore(3)
 CASES = tuple((f"operation=add&a={i}&b=3", str(i + 3)) for i in range(100))
 SMOKE = CASES[2]
 
@@ -133,6 +135,30 @@ class Sample:
 
 
 def request(app, query):
+    # Bound both the waiter and the number of stalled, read-only WSGI calls.
+    result = []
+
+    def run():
+        try:
+            result.append(_sample(app, query))
+        finally:
+            _WORKERS.release()
+
+    if not _WORKERS.acquire(blocking=False):
+        return Sample(query, DEADLINE_NS, "timeout")
+    worker = Thread(target=run, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        _WORKERS.release()
+        return Sample(query, DEADLINE_NS, "error")
+    worker.join(DEADLINE_NS / 1_000_000_000)
+    if worker.is_alive():
+        return Sample(query, DEADLINE_NS, "timeout")
+    return result[0]
+
+
+def _sample(app, query):
     response = {}
 
     def headers(status, fields):
@@ -215,7 +241,13 @@ def switch(db, revision):
 
 
 def save(db, report, outcome, action):
-    report.update(outcome=outcome, next_action=action, switches=service(db)[1],
+    try:
+        switches = service(db)[1]
+    except (ValueError, sqlite3.Error):
+        if outcome != "incident":
+            raise
+        switches = None
+    report.update(outcome=outcome, next_action=action, switches=switches,
                   smoke_result=SMOKE[1] if report["smoke_ok"] else None)
     payload = json.dumps(report)
     db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)",
@@ -235,10 +267,13 @@ def failed_trial(db, report, action):
     return save(db, report, "failed", action)
 
 
-def recover(db, report, observed):
+def mark_failure(db, report):
     if report["detected_ns"] is None:
         report["detected_ns"] = time.time_ns()
         save(db, report, "recovering", "Verify predecessor.")
+
+
+def recover(db, report, observed):
     route, _ = service(db)
     if route == NEW:
         try:
@@ -287,7 +322,8 @@ def promote(db, run, trial):
                 raise ValueError("multiple unfinished switches")
             pending = record
         elif outcome in ("promoted", "failed", "blocked", "incident"):
-            completed_switches = max(completed_switches, record["switches"])
+            if outcome != "incident" or record["switches"] is not None:
+                completed_switches = max(completed_switches, record["switches"])
             unresolved |= outcome == "incident"
             if record["run"] == run:
                 previous = record
@@ -295,11 +331,18 @@ def promote(db, run, trial):
             raise ValueError("unknown state")
     if previous is not None:
         return previous
-    route, switches = service(db)
+    try:
+        route, switches = service(db)
+    except (sqlite3.Error, ValueError):
+        if pending is None:
+            raise
+        pending.update(restart_observed=None, served=None, smoke_ok=False)
+        return incident(db, pending)
     if pending is not None:
         report = pending
         observed = observe(db)
         report["restart_observed"] = observed[0]
+        report["served"], report["smoke_ok"] = observed
         # Between durable intent and the next report, at most one route update can commit.
         saved = report["switches"]
         allowed = set()
@@ -311,6 +354,7 @@ def promote(db, run, trial):
             allowed = {(NEW, saved), (OLD, saved + 1)}
         if unresolved or completed_switches % 2 or (route, switches) not in allowed:
             return incident(db, report)
+        mark_failure(db, report)
         return recover(db, report, observed)
 
     if switches != completed_switches or route != (NEW if switches % 2 else OLD):
@@ -351,6 +395,7 @@ def promote(db, run, trial):
     if service(db)[0] == NEW and observed == (NEW, True):
         return save(db, report, "promoted", "Review local results only.")
     report.update(failed_revision=observed[0], failed_smoke_ok=observed[1])
+    mark_failure(db, report)
     return recover(db, report, observed)
 
 
