@@ -3,7 +3,16 @@
 import json
 import sys
 
-from scorecard import count, unique_object
+
+def count(n):
+    return type(n) is int and 0 <= n <= 10**15
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate field")
+    return value
 
 
 def fields(value, names):
@@ -34,13 +43,14 @@ def headroom(balances, commitments):
 
 
 def worst_case(steps, quote):
-    if not (isinstance(steps, list) and steps and all(label(step) for step in steps)
-            and isinstance(quote, dict) and len(steps) == len(quote) and set(steps) == quote.keys()):
+    if not (isinstance(steps, dict) and steps and isinstance(quote, dict) and steps.keys() == quote.keys()):
         return None
     total = 0
-    for price in quote.values():
-        if not (fields(price, "maximum attempts") and count(price["maximum"])
-                and count(price["attempts"]) and price["attempts"] > 0):
+    for name, attempts in steps.items():
+        price = quote[name]
+        if not (label(name) and count(attempts) and attempts > 0
+                and fields(price, "maximum attempts") and count(price["maximum"])
+                and count(price["attempts"]) and price["attempts"] == attempts):
             return None
         total += price["maximum"] * price["attempts"]
     return total
@@ -49,24 +59,26 @@ def worst_case(steps, quote):
 def report(data):
     result = dict(fit=False, maximum=None, available=None, reason="invalid snapshot",
                   notice="Point-in-time estimate only, not authorization, reservation or concurrency protection.")
-    if not fields(data, "now start end max_age as_of currency balances commitments complete hosted runner_confirmed "
-                        "steps quote"):
+    allowed = "now start end max_age as_of currency balances commitments complete hosted runner_confirmed steps quote"
+    if not isinstance(data, dict) or data.keys() - set(allowed.split()):
         return result
-    if not (data["currency"] in ("INR", "USD") and type(data["hosted"]) is bool
-            and all(count(data[k]) for k in ("now", "start", "end", "as_of", "max_age"))):
+    if not (data.get("currency") in ("INR", "USD")
+            and all(count(data.get(k)) for k in ("now", "start", "end", "as_of", "max_age"))):
         return result
     if not (data["start"] <= data["as_of"] <= data["now"] < data["end"]
             and data["now"] - data["as_of"] <= data["max_age"]):
         result["reason"] = "stale, future or out-of-period snapshot"
         return result
-    result["available"] = headroom(data["balances"], data["commitments"])
-    if data["complete"] is True:
-        result["maximum"] = worst_case(data["steps"], data["quote"])
-    runner = data["runner_confirmed"]
+    result["available"] = headroom(data.get("balances"), data.get("commitments"))
+    if data.get("complete") is True:
+        result["maximum"] = worst_case(data.get("steps"), data.get("quote"))
+    runner = data.get("runner_confirmed")
     if result["available"] is None:
         result["reason"] = "invalid balances or unbounded commitments"
     elif result["maximum"] is None:
         result["reason"] = "incomplete steps, prices or attempt bounds"
+    elif type(data.get("hosted")) is not bool or "runner_confirmed" not in data:
+        result["reason"] = "missing or invalid runner evidence"
     elif data["hosted"] and runner is not True:
         result["reason"] = "hosted runner allowance not confirmed"
     elif not data["hosted"] and runner is not None:

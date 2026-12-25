@@ -50,14 +50,14 @@ Pipe one UTF-8 JSON snapshot to `python -B factory/budget.py`. The example fits 
                "factory_limit": 800, "factory_used": 100},
   "commitments": {"previous": {"scope": "factory", "maximum": 200}},
   "complete": true, "hosted": true, "runner_confirmed": true,
-  "steps": ["review", "release"],
+  "steps": {"review": 2, "release": 1},
   "quote": {"review": {"attempts": 2, "maximum": 150}, "release": {"attempts": 1, "maximum": 200}}
 }
 ```
 
 Use UTC Unix seconds, inclusive start and exclusive end. `as_of` dates the entire snapshot; `max_age` is in seconds. Use one currency (INR or USD) in integer minor units throughout. Supply nonnegative integers up to 10^15. Factory usage is included in subscription usage. Credit is the remaining balance before unbilled commitments. List each outstanding commitment once with scope `factory` or `other`. Do not combine evidence from different periods, times or currencies.
 
-List every possible paid step independently of the quote, including automatic reviews, probes and evaluations. Use unique labels of 1-64 characters. Quote the maximum per attempt and the total possible attempts including retries. Use `complete: true` only after checking the entire chain and outstanding costs. For hosted jobs separately confirm coverage of the entire runner allowance; otherwise set `hosted` to false and `runner_confirmed` to null.
+List every possible paid step and its total attempt count independently of the quote, including retries, automatic reviews, probes and evaluations. Use unique labels of 1-64 characters. Quote the maximum per attempt and the matching attempt count for each step. Use `complete: true` only after checking the entire chain and outstanding costs. For hosted jobs separately confirm coverage of the entire runner allowance; otherwise set `hosted` to false and `runner_confirmed` to null.
 
 ## Run the tests
 

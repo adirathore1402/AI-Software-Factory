@@ -14,7 +14,7 @@ def sample():
                      "factory_limit": 800, "factory_used": 100},
         "commitments": {"private": {"scope": "factory", "maximum": 200}},
         "complete": True, "hosted": True, "runner_confirmed": True,
-        "steps": ["review", "release"],
+        "steps": {"review": 2, "release": 1},
         "quote": {"review": {"attempts": 2, "maximum": 150}, "release": {"attempts": 1, "maximum": 200}},
     }
 
@@ -65,11 +65,29 @@ def test_price_every_automatic_step_and_require_runner_evidence():
         assert stopped["maximum"] == 500 and "runner" in stopped["reason"]
     run(dict(data, hosted=False, runner_confirmed=None), True)
     assert run(dict(data, complete=False))["maximum"] is None
-    data["steps"].extend(["probe", "evaluation"])
+    data["steps"].update(probe=1, evaluation=2)
     assert run(data)["maximum"] is None
     data["quote"]["probe"] = {"maximum": 2, "attempts": 1}
     data["quote"]["evaluation"] = {"maximum": 3, "attempts": 2}
     assert run(data)["maximum"] == 508
+
+
+def test_unrelated_commitment_does_not_consume_factory_limit():
+    data = sample()
+    data["commitments"]["other"] = {"scope": "other", "maximum": 75}
+    assert run(data, True)["available"] == 500
+
+
+def test_independent_attempt_counts_and_missing_evidence():
+    data = sample()
+    for missing, expected in (("runner_confirmed", (500, 500)), ("balances", (500, None)),
+                              ("quote", (None, 500))):
+        stopped = run({k: v for k, v in data.items() if k != missing})
+        assert (stopped["maximum"], stopped["available"]) == expected
+    data["quote"]["review"]["attempts"] = 1
+    assert run(data)["maximum"] is None
+    data["steps"]["review"] = True
+    run(data)
 
 
 @pytest.mark.parametrize("invalid", [True, -1, None, 0.5, "private"])
@@ -114,7 +132,7 @@ runpy.run_path(sys.argv[2], run_name='__main__')
 """
     for _ in range(2):
         result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", probe, str(script.parent), str(script)],
+            [sys.executable, "-I", "-c", probe, str(script.parent), str(script)],
             input=json.dumps(sample()).encode(), cwd=tmp_path, capture_output=True, timeout=10, check=True,
         )
         assert json.loads(result.stdout)["available"] == 500 and not result.stderr
