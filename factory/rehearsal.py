@@ -53,7 +53,7 @@ def verified(records):
         return False
     selected = []
     for record in records:
-        if not isinstance(record, Release):
+        if not isinstance(record, Release) or type(record.run) is not int:
             return False
         if (record.branch != "main" and record.run not in (51253573716, 51419482839)
                 and record.revision not in (OLD, NEW)):
@@ -145,17 +145,17 @@ def request(app, query):
             _WORKERS.release()
 
     if not _WORKERS.acquire(blocking=False):
-        return Sample(query, DEADLINE_NS, "timeout")
+        return Sample(query, 0, "not_started")
     worker = Thread(target=run, daemon=True)
     try:
         worker.start()
     except RuntimeError:
         _WORKERS.release()
-        return Sample(query, DEADLINE_NS, "error")
+        return Sample(query, 0, "not_started")
     worker.join(DEADLINE_NS / 1_000_000_000)
     if worker.is_alive():
         return Sample(query, DEADLINE_NS, "timeout")
-    return result[0]
+    return result[0] if result else Sample(query, 0, "incomplete")
 
 
 def _sample(app, query):
@@ -202,7 +202,7 @@ def summarize(runs, revision):
             durations.append(DEADLINE_NS if timeout else sample.ns)
             if timeout or sample.status == "error":
                 failures += 1
-            elif (sample.version, sample.answer) != (revision, expected):
+            if sample.status == "ok" and (sample.version, sample.answer) != (revision, expected):
                 wrong += 1
     return {"total": len(durations), "failed": failures, "wrong": wrong,
             "p95_ns": sorted(durations)[189] if complete else None}
@@ -260,6 +260,14 @@ def incident(db, report):
     return save(db, report, "incident", "Stop switches; investigate local service.")
 
 
+def observed_route(db, report):
+    try:
+        return service(db)[0]
+    except (ValueError, sqlite3.Error):
+        report.update(served=None, smoke_ok=False)
+        return None
+
+
 def failed_trial(db, report, action):
     report["served"], report["smoke_ok"] = observe(db)
     if report["served"] != OLD or not report["smoke_ok"]:
@@ -274,7 +282,9 @@ def mark_failure(db, report):
 
 
 def recover(db, report, observed):
-    route, _ = service(db)
+    route = observed_route(db, report)
+    if route not in (OLD, NEW):
+        return incident(db, report)
     if route == NEW:
         try:
             switch(db, OLD)
@@ -285,7 +295,7 @@ def recover(db, report, observed):
     if report["trial"] == "incident":
         observed = NEW, observed[1]
     report["served"], report["smoke_ok"] = observed
-    if service(db)[0] != OLD or observed != (OLD, True):
+    if observed_route(db, report) != OLD or observed != (OLD, True):
         return incident(db, report)
     elapsed = time.time_ns() - report["detected_ns"]
     if elapsed < 0:
@@ -352,7 +362,8 @@ def promote(db, run, trial):
                 allowed.add((NEW, saved + 1))
         elif report["outcome"] == "recovering" and saved == completed_switches + 1:
             allowed = {(NEW, saved), (OLD, saved + 1)}
-        if unresolved or completed_switches % 2 or (route, switches) not in allowed:
+        if (unresolved or completed_switches % 2 or (route, switches) not in allowed
+                or observed[0] != route):
             return incident(db, report)
         mark_failure(db, report)
         return recover(db, report, observed)
@@ -374,8 +385,10 @@ def promote(db, run, trial):
             return failed_trial(db, report, "Review trial measurements.")
         report.update(served=None, smoke_ok=False)
         save(db, report, "switching", "Observe service before resuming.")
-        if observe(db) != (OLD, True):
+        report["served"], report["smoke_ok"] = observe(db)
+        if report["served"] != OLD or not report["smoke_ok"]:
             return incident(db, report)
+        report.update(served=None, smoke_ok=False)
     except (ValueError, OSError):
         return failed_trial(db, report, "Check pinned packages.")
     try:
@@ -384,15 +397,20 @@ def promote(db, run, trial):
         # A missing acknowledgement does not tell us whether the route committed.
         report.update(detected_ns=time.time_ns(), switch_acknowledged=False)
         db.rollback()
+        if observed_route(db, report) not in (OLD, NEW):
+            return incident(db, report)
         save(db, report, "recovering", "Verify predecessor.")
         return recover(db, report, observe(db))
+    route = observed_route(db, report)
+    if route not in (OLD, NEW):
+        return incident(db, report)
     if trial == "interrupt":
         return dict(report, switches=service(db)[1])
     observed = observe(db)
     if trial in ("rollback", "incident"):
         observed = OLD, observed[1]
     report["served"], report["smoke_ok"] = observed
-    if service(db)[0] == NEW and observed == (NEW, True):
+    if observed_route(db, report) == NEW and observed == (NEW, True):
         return save(db, report, "promoted", "Review local results only.")
     report.update(failed_revision=observed[0], failed_smoke_ok=observed[1])
     mark_failure(db, report)

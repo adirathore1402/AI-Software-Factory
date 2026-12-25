@@ -51,6 +51,7 @@ def test_only_ordered_exact_merged_main_releases(local):
         (), (first, docs), (second, first), (first, first), (first, second, first),
         (first, replace(second, merged=False)), (first, replace(second, branch="docs")),
         (first, replace(second, run=docs.run)), (first, replace(second, build=first.build)),
+        (first, replace(second, run=float(second.run))),
         (replace(first, deployment=(r.OLD, "skipped")), second),
         (first, replace(second, smoke=None)), (first, replace(second, smoke=first.smoke)),
         (first, second, replace(first, smoke=(r.OLD, "failure"))),
@@ -177,6 +178,25 @@ def test_stalled_request_returns_before_the_app_finishes(monkeypatch):
     finally:
         released.set()
     assert finished.wait(2)
+
+
+def test_unstarted_call_does_not_supply_a_measurement(monkeypatch):
+    from threading import BoundedSemaphore
+
+    monkeypatch.setattr(r, "_WORKERS", BoundedSemaphore(0))
+    runs = samples(r.NEW, 10)
+    runs[0][0] = r.request(None, r.CASES[0][0])
+    summary = r.summarize(runs, r.NEW)
+    assert summary["total"] == 199 and summary["p95_ns"] is None
+    assert not r.passes(r.summarize(samples(r.OLD, 10), r.OLD), summary)
+
+
+def test_incorrect_success_at_deadline_is_not_an_acceptable_timeout():
+    runs = samples(r.NEW, 10)
+    runs[1][-1] = replace(runs[1][-1], ns=r.DEADLINE_NS, answer="wrong")
+    summary = r.summarize(runs, r.NEW)
+    assert summary["failed"] == 1 and summary["wrong"] == 1
+    assert not r.passes(r.summarize(samples(r.OLD, 10), r.OLD), summary)
 
 
 @pytest.mark.parametrize("duration,expected", [(15, "promoted"), (16, "failed")])
@@ -423,6 +443,34 @@ def test_unavailable_router_after_interruption_latches_incident(local):
         db.commit()
     assert cli("3")["outcome"] == "blocked"
     assert router() == ((r.NEW, 1), (r.NEW, True))
+
+
+@pytest.mark.parametrize("revision", [r.OLD, r.NEW])
+def test_route_lost_on_commit_immediately_records_incident(local, monkeypatch, revision):
+    original = r.switch
+
+    def lose_route(db, target):
+        original(db, target)
+        if target == revision:
+            db.execute("DELETE FROM service")
+            db.commit()
+
+    monkeypatch.setattr(r, "switch", lose_route)
+    result = r.rehearse(1, "rollback")
+    assert result["outcome"] == "incident" and result["run"] == 1
+    assert result["switches"] is None and result["served"] is None and not result["smoke_ok"]
+    assert result["candidate"]["total"] == 200 and result["recovery_ns"] is None
+    assert cli("1") == result and cli("2")["outcome"] == "blocked"
+
+
+def test_restart_cannot_switch_on_unavailable_observation(local):
+    assert r.rehearse(1, "interrupt")["switches"] == 1
+    (r.HOME / r.NEW / "version.txt").unlink()
+    result = cli("2")
+    assert result["outcome"] == "incident" and result["restart_observed"] is None
+    assert result["switches"] == 1 and result["recovery_ns"] is None
+    assert cli("1") == result and cli("3")["outcome"] == "blocked"
+    assert router()[0] == (r.NEW, 1)
 
 
 def test_exclusive_even_across_route_commit(local, monkeypatch):
