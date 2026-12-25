@@ -1,6 +1,10 @@
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,9 +12,84 @@ import httpx
 import pytest
 
 import ask_agent as questions
-import azure_mcp
 from checks import Problem
-from github_mcp import ReadError
+from mcp_clients import azure as azure_mcp
+from mcp_clients.github import ReadError
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_version_command_output_and_exit_status(tmp_path, available):
+    script = Path(questions.__file__).resolve()
+    driver = """
+import runpy, sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace as Item
+from unittest.mock import AsyncMock, Mock
+
+_, script, available = sys.argv
+sys.path.insert(0, str(Path(script).parent))
+import dotenv, orchestrator
+from mcp_clients import azure
+
+dotenv.load_dotenv = Mock()
+azure.project_endpoint = Mock()
+azure.lookup = AsyncMock(return_value="Developer version 8",
+                         side_effect=None if available == "True" else azure.Unavailable())
+read = Item(type="function_call", name="azure_read", arguments='{"key":"version"}', call_id="1")
+reply = Item(type="message", phase="final_answer", content=[Item(type="output_text", text='{"version":true}')])
+ask = Mock(side_effect=[Item(output=[read]), Item(output=[reply])])
+orchestrator.connect = Mock(return_value=nullcontext(ask))
+sys.argv = [script, "--azure-version", "Developer"]
+runpy.run_path(script, run_name="__main__")
+"""
+    env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "RECORDS", "LEARN_TOPIC"}}
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", driver, script, str(available)],
+        cwd=tmp_path, env=env, input="Latest version?\n", capture_output=True, text=True, timeout=30,
+    )
+    if available:
+        assert (result.returncode, result.stdout, result.stderr) == (
+            0, "Question: Developer version 8 (live Azure MCP)\n", "",
+        )
+    else:
+        assert (result.returncode, result.stdout, result.stderr) == (
+            1, "Question: ", "Azure version unavailable. No fallback used.\n",
+        )
+
+
+def test_connected_project_uses_trusted_clients_and_its_own_product_scope(tmp_path):
+    factory = Path(questions.__file__).resolve().parent
+    (tmp_path / "factory.toml").write_text('source="lib/app"\ntests="checks"\n', encoding="utf-8")
+    allowed = ["lib/app/add.py", "checks/test_add.py"]
+    excluded = ["checks/web/test_app.py", "factory/ask_agent.py", "product/src/calculator.py"]
+    for name in allowed + excluded:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    # Project settings are loaded at import time, before any question is asked.
+    probe = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ask_agent, orchestrator, project
+clients = (ask_agent.azure_mcp, ask_agent.github_mcp, ask_agent.learn_mcp)
+print(json.dumps({
+    "roots": [str(Path(c.__file__).resolve().parent) for c in clients],
+    "read": sorted(orchestrator.read_files()),
+    "write": sorted(p for p in sys.argv[2:] if project.PROJECT.allows(p)),
+}))
+"""
+    output = subprocess.check_output(
+        [sys.executable, "-I", "-B", "-c", probe, factory, *allowed, *excluded],
+        cwd=tmp_path, env={**os.environ, "PROJECT_DIR": str(tmp_path)}, timeout=30,
+    )
+    assert json.loads(output) == {
+        "roots": [str(factory / "mcp_clients")] * 3,
+        "read": sorted(allowed),
+        "write": sorted(allowed),
+    }
 
 
 @pytest.fixture
