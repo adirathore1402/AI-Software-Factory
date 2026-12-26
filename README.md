@@ -128,6 +128,20 @@ Call [release_identity.matches](factory/release_identity.py) with the expected `
 
 Only identical full lowercase commit IDs qualify. `False` means stop; `True` means the supplied evidence matches, not permission to deploy. The caller must supply trusted records and advance the checkpoint. This check cannot independently observe live state. Run `python -m pytest factory/tests/test_release_identity.py` for both targets.
 
+## Replay an interrupted release offline
+
+Use [release_recovery.replay](factory/release_recovery.py) with a trusted run record and an optional independent observation. See the [simulated examples](factory/tests/test_release_recovery.py) or run `python -m pytest factory/tests/test_release_recovery.py`. Replay never starts an activation, contacts a provider or writes a journal.
+
+The record identifies `kind` (`app` or `agents`), positive integer `run`, intended commit `revision`, unique 32-character lowercase hex `operation`, whether a change was `attempted`, and the exact `affected` targets that differ between `previous` and `intended`. Supply `previous_verified=True` only for a verified predecessor. For the app, record the deployment identity, package SHA-256 and revision. For agents, use the full expected snapshots described above, including unchanged roles.
+
+Evidence must independently identify that same kind, run, revision and operation. Include `settled` and the `observed` state: the exact app state plus `served` revision and passing `smoke`, or active agent observations. A role with only `{"role": "Planner", "acknowledged": True}` remains unresolved without discarding other verified roles. Neither an acknowledgement nor workflow status confirms activation.
+
+`stopped` means no attempt; `unchanged` means the intended state was already verified. `partial` and `uncertain` block both activation paths. Only settlement and a complete match establish `activated` or `restored`. The summary lists affected, verified and unresolved targets and the next action. A cleared recovery block is not permission to deploy.
+
+An incomplete stop record stays blocked. `affected` lists planned changes only. For an observation, `verified` and `unresolved` cover the app or all six roles, including unchanged ones. A complete predecessor match verifies the predecessor. Otherwise each target is compared with the intended state. Missing, unavailable, draft and mismatched roles remain unresolved. When any planned change is confirmed but the full snapshot does not match, the outcome is `partial`.
+
+`verified` and `unresolved` describe targets, not settlement. Settlement applies only after a change was attempted; a stopped run with an exact predecessor or intended snapshot does not wait for it. A pending attempted operation with an exact snapshot can have no unresolved targets and still be `uncertain` and `blocked`. Wait for settlement and observe again. Never decide whether to proceed from the target lists alone.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
