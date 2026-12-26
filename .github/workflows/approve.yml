@@ -134,7 +134,12 @@ jobs:
           STATE: ${{ steps.review.outputs.state }}
         run: |
           gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body-file "$RUNNER_TEMP/comment.md"
-          if [ "$STATE" = success ]; then text="Approved"; else text="Changes needed, see the comment"; fi
+          case "$STATE" in
+            success) text="Approved" ;;
+            failure) text="Changes needed, see the comment" ;;
+            error) text="Review paused, see the Issue" ;;
+            *) exit 1 ;;
+          esac
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
             -f state="$STATE" -f description="$text" -f target_url="$RUN_URL"
       - name: Fail the check if the review broke
@@ -231,7 +236,7 @@ jobs:
           ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
           REPAIR: ${{ needs.review.outputs.repair }}
           # An approval counts, and starts the merge job, only once it is published on the commit.
-          REVIEW: ${{ (needs.review.result == 'success' || needs.review.outputs.state == 'failure') && needs.review.outputs.state || '' }}
+          REVIEW: ${{ (needs.review.result == 'success' || needs.review.outputs.state != 'success') && needs.review.outputs.state || '' }}
           SHA: ${{ needs.review.outputs.sha }}
           STARTED: ${{ needs.review.outputs.started }}
         # A factory pinned before the progress comment has no such script.

@@ -139,8 +139,11 @@ def test_waits_then_squash_merges_the_checked_commit(github):
     assert "sha=new" in command
 
 
-@pytest.mark.parametrize("change, reason", [("edit", "requirements changed"), ("hidden", "Closes #7")])
-def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, change, reason):
+@pytest.mark.parametrize("change, reason", [
+    ("edit", "requirements changed"), ("close", "open product Issue"), ("hidden", "Closes #7"),
+    ("malformed", "request record"), ("ancestry", "descend"),
+])
+def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys, tmp_path, change, reason):
     head = "a" * 40
     github.head.update(ref="agent/issue-7", sha=head)
     github.body = "Closes #7"
@@ -157,12 +160,24 @@ def test_changed_request_after_approval_stops_merge(github, monkeypatch, capsys,
     assert capsys.readouterr().out.startswith("merge:")
     if change == "edit":
         issue["body"] = "Return 200"
+    elif change == "close":
+        issue["state"] = "closed"
+    elif change == "malformed":
+        records[f"git/commits/{head}"]["message"] += "x"
+    elif change == "ancestry":
+        original = "b" * 40
+        records["git/ref/tags/factory-request/issue-7"]["object"]["sha"] = original
+        records[f"compare/{original}...{head}"] = {"status": "diverged"}
     else:
         github.body = "<!-- Closes #7 -->"
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
     with pytest.raises(SystemExit, match=reason):
         merge_pr.main()
     assert not github.merges
+    pause = change in ("edit", "close")
+    assert output.read_text(encoding="utf-8") == ("blocked=request\n" if pause else "blocked=other\n")
 
 
 def test_reads_comments_right_before_merging(github):

@@ -15,7 +15,7 @@ import time
 
 from checks import Problem
 from github_api import BOT_LOGIN, api, api_list
-from product_request import closing_issues, verified_issue
+from product_request import RequestPaused, closing_issues, verified_issue
 from project import PROJECT
 from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
@@ -91,6 +91,10 @@ def leave_reason(reason, checks, waited):
     name, test = name_reason(reason), newest_test(checks)
     if name == "other" and waited and (not test or test["status"] != "completed"):
         name = "waiting"
+    report_block(name)
+
+
+def report_block(name):
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as results:
             print(f"blocked={name}", file=results)
@@ -208,6 +212,9 @@ def main():
             if os.environ.get("SHA", sha) != sha:
                 raise Problem("The pull request has another commit now")
             verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
+        except RequestPaused as reason:
+            report_block("request")
+            raise SystemExit(f"Not merged. {reason}") from None
         except Problem as reason:
             leave_reason(decide(pr, *comments(number), statuses, checks)[1], checks, time.monotonic() > deadline)
             raise SystemExit(f"Not merged. {reason}") from None

@@ -200,6 +200,7 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
 | Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
+| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and restart the linked approval workflow with the PR number. |
 | Merged | The PR was merged. | Nothing. |
 | Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
 
@@ -235,6 +236,8 @@ The waiting state needs the `opened` event and the others need `labeled`, so the
 With the [Issue binding runtime](specs/SPEC-011-r1.md), the writer publishes `agent/issue-N` and the permanent `factory-request/issue-N` tag together. The tag points to the first commit, which records a fingerprint instead of the Issue body. Restrict tag writes to trusted automation. Never delete or move these tags. Finish any older generated PRs before adopting this runtime.
 
 Review and merge each require an open Issue with the original identity, title and body, exactly one matching `Closes #N` outside HTML comments, and a head at or descended from the tagged commit. The Approver compares the code with those requirements. Generated product reviews publish the verdict without the model's free-form explanation, which could quote the Issue. Restore an accidental edit or use a new Issue for changed requirements. A rejected commit still needs a correction commit.
+
+If the Issue is closed or changed, review pauses with an `error` before calling the Approver. The merge also checks the Issue, even after approval. Restoring the original request does not start a review or merge anything. Restart the approval workflow to review the same commit. This does not clear an earlier rejection or skip any checks.
 
 If publication fails or the result is unclear, inspect the remote branch, tag and existing PRs before doing anything else. Do not repeat the push blindly. If both refs match the initial commit, recover the existing work through normal review. If only one exists or they conflict, stop and reconcile with the repository owner.
 
