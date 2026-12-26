@@ -258,6 +258,10 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
+                if agent == "Approver":
+                    tokens = getattr(getattr(response, "usage", None), "output_tokens", None)
+                    if type(tokens) is int and tokens >= APPROVER_OUTPUT_LIMIT:
+                        raise Stopped("Approver reached its output limit", "output-limit")
                 if agent == "Approver" and (
                     response.status != "completed" or getattr(response, "error", None) is not None
                     or getattr(response, "incomplete_details", None) is not None

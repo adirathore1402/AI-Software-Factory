@@ -407,17 +407,21 @@ def test_incomplete_approval_never_counts(foundry, partial):
     foundry.client.responses.create.assert_called_once()
 
 
-@pytest.mark.parametrize("tokens,incomplete", [(8_193, False), (16_384, False), (16_384, True)])
-def test_approver_output_boundary_does_not_retry(foundry, tokens, incomplete):
+@pytest.mark.parametrize("tokens,incomplete,allowed", [
+    (8_193, False, True), (16_383, False, True), (16_384, False, False),
+    (16_384, True, False), (16_385, False, False),
+])
+def test_approver_output_boundary_does_not_retry(foundry, tokens, incomplete, allowed):
     result = response((None, "DECISION: APPROVE"))
     result.usage = ResponseUsage.construct(input_tokens=28_000, output_tokens=tokens, total_tokens=28_000 + tokens)
     if incomplete:
         result.status = "incomplete"
     foundry.client.responses.create.return_value = result
     with orchestrator.connect(verbatim=True) as ask:
-        if incomplete:
-            with pytest.raises(orchestrator.Stopped, match="Incomplete"):
+        if not allowed:
+            with pytest.raises(orchestrator.Stopped) as stopped:
                 ask("Approver", "Review")
+            assert stopped.value.code == "output-limit"
         else:
             assert ask("Approver", "Review") == "DECISION: APPROVE"
     foundry.client.with_options.assert_called_once_with(max_retries=0)
