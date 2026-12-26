@@ -32,20 +32,23 @@ def rejected(statuses):
     )
 
 
-def decide(pr, reviews, threads, statuses, checks):
-    """Return ("merge", "wait" or "stop", reason)."""
-    if pr["state"] != "open" or pr["draft"]:
-        return "stop", "The pull request is closed or a draft"
-    if pr["base"]["ref"] != pr["base"]["repo"].get("default_branch"):
-        return "stop", "The pull request does not go to the default branch"
-    if not pr["head"]["repo"] or pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
-        return "stop", "The pull request comes from another copy of the repo"
+def newest_test(checks):
+    """Only the newest run counts, so tests that failed can be run again."""
+    tests = [c for c in checks if c["name"] == "test" and c["app"]["slug"] == "github-actions"]
+    return max(tests, key=lambda c: c["id"], default=None)
 
-    if any(review["state"] == "CHANGES_REQUESTED" for review in reviews):
+
+def decide(pr, reviews, threads, statuses, checks):
+    """Return ("merge", "wait" or "stop", reason). What the owner can act on is checked first."""
+    requests = [review for review in reviews if review["state"] == "CHANGES_REQUESTED"]
+    if any((review["author"] or {}).get("__typename") != "Bot" for review in requests):
         return "stop", "Someone asked for changes and has not approved since"
     unresolved = sum(not thread["isResolved"] for thread in threads)
     if unresolved:
         return "stop", f"Unresolved comments: {unresolved}"
+    test = newest_test(checks)
+    if test and test["conclusion"] in ("failure", "timed_out"):
+        return "stop", "The tests did not pass"
 
     if rejected(statuses):
         return "stop", REJECTION
@@ -57,38 +60,62 @@ def decide(pr, reviews, threads, statuses, checks):
     if bot and bot["state"] in ("failure", "error"):
         return "stop", "The Approval bot's comments are not resolved"
 
-    # Only the newest run counts, so tests that failed can be run again.
-    tests = [c for c in checks if c["name"] == "test" and c["app"]["slug"] == "github-actions"]
-    newest = max(tests, key=lambda c: c["id"], default=None)
-    if newest and newest["status"] == "completed" and newest["conclusion"] != "success":
-        return "stop", "The tests did not pass"
+    if test and test["status"] == "completed" and test["conclusion"] != "success":
+        return "stop", "The tests were skipped or cancelled"
 
+    if requests:
+        return "stop", "A bot asked for changes and has not approved since"
+    if pr["state"] != "open" or pr["draft"]:
+        return "stop", "The pull request is closed or a draft"
+    if pr["base"]["ref"] != pr["base"]["repo"].get("default_branch"):
+        return "stop", "The pull request does not go to the default branch"
+    if not pr["head"]["repo"] or pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
+        return "stop", "The pull request comes from another copy of the repo"
+
+    if not test or test["status"] != "completed":
+        return "wait", "Waiting for the tests"
     if not bot or bot["state"] != "success":
         return "wait", "Waiting for the Approval bot"
-    if not newest or newest["status"] != "completed":
-        return "wait", "Waiting for the tests"
     return "merge", "The Approval bot approved, the tests passed and no comment is unresolved"
+
+
+def name_reason(reason):
+    """Return a fixed name for a reason of decide(), for the progress comment on the Issue."""
+    names = {"Someone asked for changes": "person", "Unresolved comments": "comment",
+             "The tests did not pass": "tests"}
+    return next((name for start, name in names.items() if reason.startswith(start)), "other")
+
+
+def leave_reason(reason, checks, waited):
+    """Pass on what stopped the attempt, because the PR can change before the Issue is updated."""
+    name, test = name_reason(reason), newest_test(checks)
+    if name == "other" and waited and (not test or test["status"] != "completed"):
+        name = "waiting"
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as results:
+            print(f"blocked={name}", file=results)
 
 
 def comments(number):
     """Return each reviewer's latest decision and every conversation on the changed lines."""
-    query = """query($owner: String!, $name: String!, $number: Int!) {
-      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-        latestOpinionatedReviews(first: 100) { nodes { state } pageInfo { hasNextPage } }
-        reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
-      } }
-    }"""
     owner, name = os.environ["GH_REPO"].split("/")
-    done = subprocess.run(
-        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
-         "-F", f"number={number}"],
-        check=True, capture_output=True, encoding="utf-8",
-    )
-    found = json.loads(done.stdout)["data"]["repository"]["pullRequest"]
-    parts = found["latestOpinionatedReviews"], found["reviewThreads"]
-    if any(part["pageInfo"]["hasNextPage"] for part in parts):
-        raise SystemExit("::error::Not merged. There are too many comments to check")
-    return tuple(part["nodes"] for part in parts)
+
+    def read(items):
+        query = """query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+            found: %s pageInfo { hasNextPage endCursor } }
+          } }
+        }""" % items
+        done = subprocess.run(
+            ["gh", "api", "graphql", "--paginate", "--slurp", "-f", f"query={query}", "-f", f"owner={owner}",
+             "-f", f"name={name}", "-F", f"number={number}"],
+            check=True, capture_output=True, encoding="utf-8",
+        )
+        return [node for page in json.loads(done.stdout)
+                for node in page["data"]["repository"]["pullRequest"]["found"]["nodes"]]
+
+    return (read("latestOpinionatedReviews(first: 100, after: $endCursor) { nodes { state author { __typename } }"),
+            read("reviewThreads(first: 100, after: $endCursor) { nodes { isResolved }"))
 
 
 def needed_releases(paths):
@@ -177,8 +204,12 @@ def main():
         if os.environ["GH_REPO"] == FACTORY_REPO:
             task_context(pr["head"]["ref"], pr["body"] or "", paths)
         try:
+            # An attempt is only for the commit that was approved. A newer commit gets its own review.
+            if os.environ.get("SHA", sha) != sha:
+                raise Problem("The pull request has another commit now")
             verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
         except Problem as reason:
+            leave_reason(decide(pr, *comments(number), statuses, checks)[1], checks, time.monotonic() > deadline)
             raise SystemExit(f"Not merged. {reason}") from None
         # Read last, because GitHub's merge request cannot refuse a comment added after this.
         # Only the branch rule "Require conversation resolution" closes that last moment.
@@ -199,7 +230,9 @@ def main():
             return
         if action == "merge":
             break
-        if action == "stop" or time.monotonic() > deadline:
+        waited = time.monotonic() > deadline
+        if action == "stop" or waited:
+            leave_reason(reason, checks, waited)
             raise SystemExit(f"::error::Not merged. {reason}")
         time.sleep(15)
 
