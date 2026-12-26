@@ -285,7 +285,7 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
-On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
+On tracked factory tasks the Approver calls `get_task_context` without arguments before `submit_task_review`. The host checks the assigned criteria and current locations, then lists blockers by severity with fixed wording, not model prose. Files are numbered from one in diff order; line numbers refer to the resulting files. Missing evidence points to the description entry, entirely absent work to its criterion. A successful read is not approval. Only `APPROVE` with no findings passes. An invalid submission stops review without a verdict. Follow-ups recheck prior concerns on the new revision. The normal test and merge checks still apply.
 
 ## Preview linked work
 
