@@ -2,7 +2,7 @@
 
 ## Product ask
 
-When a factory run stops after its code was approved but before its PR is in review, let me re-run its failed jobs to finish the same PR, without checking the branch, tag and PR by hand.
+If a factory run stops while it opens its PR, let me finish that PR by re-running the failed jobs. A re-run must never open a second PR or overwrite work that does not match.
 
 ## Tests
 
@@ -13,6 +13,7 @@ When a factory run stops after its code was approved but before its PR is in rev
 
 ## Acceptance criteria
 
+- When I re-run the failed jobs of a run that stopped while opening its PR, the run continues from what is already on GitHub. It ends with one open PR for the Issue, or it stops as described below.
 - Before saving, compare the Issue's branch and request tag on GitHub with this run's work. If neither exists, save both together as today. If both point to one commit that has exactly the approved files, the same starting version of the project and the same record of the Issue as this run, do not save them again. In every other case, stop.
 - After that, look for PRs from that branch. If there is none, open one. If there is exactly one, and it is open, targets the main branch and closes this Issue, use it. In every other case, such as a closed PR or a second PR, stop.
 - When the run stops for one of these reasons, it changes no branch, tag or PR. The run log says which of the three does not match, in fixed wording without Issue text. A re-run never deletes, moves or overwrites a branch or tag.
