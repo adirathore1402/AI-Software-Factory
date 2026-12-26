@@ -6,7 +6,7 @@ When the Approver asks for changes on a tracked task, each blocker must prove wh
 
 ## Tests
 
-- `client.py:42` catches only `OSError` and `ValueError`. AC-04 says private error text must never reach the log. Expect a blocker that quotes line 42 and says that a `KeyError` from the service would put its text in the log. The fix must cover every unlisted error, not only `KeyError`.
+- `client.py:42` catches only `OSError` and `ValueError`. The service can also raise a `KeyError` whose text is private, and `main.py:18` writes the full text of any uncaught error to the log. AC-04 says private error text must never reach the log. Expect a blocker that quotes both lines and says that this `KeyError` would put its private text in the log. The fix must cover every unlisted error, not only `KeyError`.
 - A discount starts at 10 items, but `pricing.py:18` and `cart.py:42` both check for more than 10. Expect one blocker that quotes both lines and says that exactly 10 items pay full price.
 - The code gives the right discount of 5, but the test checks only that the result is a number. Expect a blocker that says a discount of 0 would also pass. It asks for a check that the result is 5 and does not ask to change the code.
 - The description lists a check for AC-03 but no result. Expect a request for the result on that line. The comment must not say that the code is wrong.
