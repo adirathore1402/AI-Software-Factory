@@ -21,6 +21,7 @@ from openai import OpenAIError
 import specs
 from checks import Problem
 from orchestrator import hide_azure_details
+from review_findings import CODE_TOOL, code_schema
 from task_review import AREAS, READ, REASONS, SUBMIT
 
 FACTORY = Path(__file__).resolve().parent
@@ -68,6 +69,8 @@ def read_agent(path):
         raise SystemExit("Missing shared GitHub question instructions")
     if settings["name"] == "Approver":
         question += "\n\nOutside questions, use tools only in tracked task mode as described below."
+    elif settings["name"] == "Reviewer":
+        question += "\n\nOutside questions use submit_code_review only in proposal mode."
     elif settings["name"] == "Spec-Validator":
         question += "\n\nOutside questions, use only submit_spec_review for specification review."
     else:
@@ -86,6 +89,9 @@ def read_agent(path):
                           "a listed path at the pinned commit. Empty string lists root. List each parent first."),
         ],
     )
+    if settings["name"] == "Reviewer":
+        definition.tools.append(FunctionTool(name=CODE_TOOL, strict=True, parameters=code_schema(),
+                                              description="Submit the proposal review with current evidence."))
     if settings["name"] == "Approver":
         for name, description, fields in [
             (READ, "Read this tracked task's verified assignment.", {}),

@@ -12,6 +12,7 @@ import checks
 import orchestrator
 import progress
 from checks import Problem
+from review_replies import code, finding
 
 SRC = "product/src/calculator.py"
 TEST = "product/tests/test_calculator.py"
@@ -21,9 +22,10 @@ GOOD = {
 }
 BROKEN = {**GOOD, SRC: "def add(a, b):\n    return a - b\n"}
 ALLOW, BLOCK = "DECISION: ALLOW\nREASON: ok", "DECISION: BLOCK\nREASON: no"
-APPROVE = "DECISION: APPROVE\nREASON: ok\nPROBLEMS: none"
-CHANGES = "DECISION: CHANGES\nREASON: no\nPROBLEMS: 1. Fix it"
-REJECT = "DECISION: REJECT\nREASON: wrong feature\nPROBLEMS: 1. All of it"
+APPROVE = code()
+ISSUE = finding(locations=[dict(file=1, line=2, quote="a + b")], impact="private feedback")
+CHANGES = code(ISSUE)
+REJECT = code(ISSUE, decision="REJECT")
 
 
 def as_reply(files):
@@ -103,6 +105,51 @@ def test_reject_stops_without_a_retry():
     with pytest.raises(orchestrator.Stopped, match="rejected"):
         team.build()
     assert team.count("Developer") == 1
+
+
+def test_private_feedback_shows_weak_check_and_counterexample_only_to_developer(monkeypatch, capsys):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, "private diagnostics"))
+    path = "product/tests/test_cart.py"
+    weak = "\n" * 26 + "assert isinstance(discount, int)"
+    issue = finding(locations=[dict(file=2, line=27, quote="isinstance(discount, int)")],
+                    rule="Discount", situation="10 items", expected="5", predicted="zero would pass",
+                    cause="Checks only the type", impact="Wrong discount goes unnoticed",
+                    correction="Check the amount", verification="10 items give 5")
+    team = Team(developer=[as_reply({SRC: "discount = 5", path: weak}), as_reply({path: "assert discount == 5"})],
+                reviewer=[code(issue), code()])
+    assert team.build()[path] == "assert discount == 5"
+    feedback = [message for name, message in team.calls if name == "Developer"][1]
+    for text in ("CHANGES: 1 blocker", "test_cart.py:27", "isinstance(discount, int)", "zero would pass",
+                 "10 items give 5"):
+        assert text in feedback
+    assert "private diagnostics" not in feedback and "zero would pass" not in capsys.readouterr().out
+    assert "Earlier findings" in team.calls[-1][1] and "assert discount == 5" in team.calls[-1][1]
+
+
+@pytest.mark.parametrize("reply", [
+    code(decision="CHANGES"), code(decision="REJECT"), code(ISSUE, decision="APPROVE"),
+    code(finding()), code(finding(locations=[])), code(finding(locations=[dict(file=9, line=1, quote="def")])),
+    code(finding(locations=[dict(file=1, line=12, quote="def")])), code(finding(verification="")),
+    code(finding(locations=[dict(file=1, line=2, quote="")])), "DECISION: CHANGES",
+])
+def test_bad_review_stops_before_retry(monkeypatch, reply):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    team = Team(reviewer=[reply])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Developer") == team.count("Reviewer") == 1
+
+
+def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    missing = finding(cause="Missing requested behavior", severity="High",
+                      locations=[dict(file=0, line=1, quote="")])
+    repeated = dict(ISSUE, locations=[*ISSUE["locations"], dict(file=2, line=5, quote="add(2, 3)")])
+    team = Team(reviewer=[code(repeated, missing), APPROVE])
+    team.build()
+    feedback = [message for name, message in team.calls if name == "Developer"][1]
+    assert "CHANGES: 2 blockers" in feedback and "1. [High] Request line 1" in feedback
+    assert "2. [Medium]" in feedback and "calculator.py:2" in feedback and "test_calculator.py:5" in feedback
 
 
 def test_unclear_decision_is_asked_again_then_stops():
@@ -528,9 +575,10 @@ def test_failed_call_propagates_without_logging_exception_details(foundry, capsy
 
 
 def test_trace_counts_only_actual_retries(foundry, capsys, monkeypatch):
-    answers = [ALLOW, "unclear", "1. Plan", as_reply(GOOD), ALLOW, CHANGES + " private feedback",
+    answers = [ALLOW, "unclear", "1. Plan", as_reply(GOOD), ALLOW, CHANGES,
                as_reply(GOOD), ALLOW, APPROVE]
-    foundry.client.responses.create.side_effect = [response((None, text)) for text in answers]
+    foundry.client.responses.create.side_effect = [response((None, text)) if isinstance(text, str) else text
+                                                  for text in answers]
     monkeypatch.setattr(orchestrator, "run_tests", lambda files: (True, "private test output"))
     with orchestrator.connect() as ask:
         assert orchestrator.build(ask, "Add add", {}) == GOOD

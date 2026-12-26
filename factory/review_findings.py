@@ -1,0 +1,174 @@
+"""Review tools and host-verified citations. No repository or network access."""
+
+import json
+import re
+from dataclasses import dataclass
+
+from checks import Problem, check_secrets
+
+
+class InvalidReview(Problem):
+    """A bad submission is not a decision about the submitted work."""
+
+
+def require(condition):
+    if not condition:
+        raise InvalidReview("Review evidence is invalid. No decision was recorded.")
+
+
+def fields(**properties):
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+def choice(values):
+    return {"type": "string", "enum": list(values)}
+
+
+def many(item):
+    return {"type": "array", "items": item}
+
+
+def validate(value, schema):
+    """Enforce the same closed shapes locally, even for a stale agent definition."""
+    kind = schema["type"]
+    if kind == "object":
+        require(isinstance(value, dict) and value.keys() == schema["properties"].keys())
+        for key, field in schema["properties"].items():
+            validate(value[key], field)
+    elif kind == "array":
+        require(isinstance(value, list))
+        for item in value:
+            validate(item, schema["items"])
+    elif kind == "integer":
+        require(type(value) is int)
+    else:
+        require(kind == "string" and isinstance(value, str) and value.isprintable() and len(value) <= 400)
+        if "enum" in schema:
+            require(value in schema["enum"])
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def completed_call(response, name, schema):
+    try:
+        require(response.status == "completed" and getattr(response, "error", None) is None
+                and getattr(response, "incomplete_details", None) is None)
+        calls = [item for item in response.output if item.type != "reasoning"]
+        require(len(calls) == 1 and all(getattr(item, "status", None) in (None, "completed")
+                                       for item in response.output))
+        call = calls[0]
+        require(call.type == "function_call" and call.status == "completed" and call.name == name
+                and isinstance(call.call_id, str) and call.call_id.strip() and isinstance(call.arguments, str))
+        data = json.loads(call.arguments, object_pairs_hook=unique_fields)
+        validate(data, schema)
+        return call.call_id, data
+    except (ValueError, RecursionError, TypeError, AttributeError, InvalidReview):
+        raise InvalidReview("Reviewer returned an invalid decision. No decision was recorded.") from None
+
+
+SEVERITIES = ("High", "Medium", "Low")
+TEXT = {"type": "string"}
+NUMBER = {"type": "integer"}
+CODE_TOOL = "submit_code_review"
+CODE_FINDING = fields(
+    severity=choice(SEVERITIES), rule=TEXT, situation=TEXT, expected=TEXT, predicted=TEXT,
+    cause=TEXT, impact=TEXT, correction=TEXT, verification=TEXT,
+    locations=many(fields(file=NUMBER, line=NUMBER, quote=TEXT)),
+)
+
+
+def code_schema():
+    return fields(decision=choice(("APPROVE", "CHANGES", "REJECT")), findings=many(CODE_FINDING))
+
+
+def report(decision, findings, render):
+    require(bool(findings) == (decision != "APPROVE"))
+    if not findings:
+        return "APPROVE: 0 blockers"
+    ordered = sorted(findings, key=lambda item: SEVERITIES.index(item["severity"]))
+    entries = [render(item) for item in ordered]
+    require(len(set(entries)) == len(entries))
+    lines = [f"{decision}: {len(entries)} blocker{'s' if len(entries) != 1 else ''}"]
+    for number, (item, entry) in enumerate(zip(ordered, entries), 1):
+        lines.append(f"{number}. [{item['severity']}] {entry}")
+    result = "\n\n".join(lines)
+    require(len(result) < 64000)
+    return result
+
+
+def numbered(text):
+    return "\n".join(f"{i}: {line}" for i, line in enumerate(text.split("\n"), 1))
+
+
+@dataclass
+class Evidence:
+    prompt: str
+    paths: dict
+    lines: dict
+
+    @classmethod
+    def proposal(cls, request, files):
+        paths = {0: "Request"}
+        lines = {(0, i): text for i, text in enumerate(request.split("\n"), 1)}
+        prompt = [f"Request:\n{numbered(request)}"]
+        for file, (path, content) in enumerate(sorted(files.items()), 1):
+            paths[file] = path
+            prompt.append(f"File {file}: {path}\n{numbered(content)}")
+            lines.update({(file, i): text for i, text in enumerate(content.split("\n"), 1)})
+        return cls("\n\n".join(prompt), paths, lines)
+
+    def references(self, locations):
+        require(locations)
+        seen = set()
+        for ref in locations:
+            key = ref["file"], ref["line"]
+            require(key not in seen and key in self.lines and self.lines[key].strip())
+            seen.add(key)
+            yield key, self.lines[key]
+
+
+def safe_text(text):
+    try:
+        check_secrets({"Review": text})
+    except Problem:
+        return False
+    return not re.search(r"@|`|https?://|\.azure[\w.-]*\b|\.windows\.net|\bTraceback\b", text, re.I)
+
+
+def code_review(response, evidence):
+    _, data = completed_call(response, CODE_TOOL, code_schema())
+    causes = set()
+
+    def render(item):
+        details = [v for k, v in item.items() if k not in ("locations", "severity")]
+        require(all(v.strip() and safe_text(v) for v in details))
+        require(not any(re.search(r"\b(?:tests? (?:ran|passed|failed)|I ran|observed result)\b", v, re.I)
+                        for v in details))
+        require(item["expected"].strip() != item["predicted"].strip() and item["cause"] not in causes)
+        causes.add(item["cause"])
+        locations = item["locations"]
+        checked = list(evidence.references(locations))
+        labels = []
+        for ref, ((file, line), source) in zip(locations, checked):
+            path, quote = evidence.paths[file], ref["quote"]
+            if file <= 0:
+                require(not quote)
+                labels.append(f"{path} line {line}")
+                continue
+            require(not quote or (quote.strip() and quote in source))
+            if not safe_text(path + "\n" + source):
+                labels.append(f"file {file} line {line}")
+                continue
+            require(quote.strip())
+            labels.append(f"`{path}:{line}` `{quote}`")
+        # User-facing prose is plain text, not agent-supplied Markdown.
+        clean = {k: re.sub(r"([\\<>\[\]*_])", r"\\\1", v) for k, v in item.items() if k != "locations"}
+        return (", ".join(labels) + " - {rule}. {situation}: expected {expected}; predicted {predicted}. "
+                "Cause: {cause}. Impact: {impact}. Fix: {correction}. Verify: {verification}.".format(**clean))
+
+    return data["decision"], report(data["decision"], data["findings"], render)

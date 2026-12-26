@@ -20,6 +20,7 @@ from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
 from project import FACTORY, PROJECT, ROOT, real_path
+from review_findings import Evidence, InvalidReview, code_review
 
 MAX_RETRIES = 3
 RETRY = ContextVar("retry", default=0)
@@ -69,7 +70,7 @@ def build(ask, request, existing, note=lambda event: None):
     plan = ask_for_plan(ask, request)
     note("plan")
 
-    current, problems = dict(existing), ""
+    current, problems, previous = dict(existing), "", ""
     for attempt in range(MAX_RETRIES + 1):
         reply = ask_attempt(ask, "Developer", developer_message(request, plan, current, problems), attempt)
         try:
@@ -103,15 +104,24 @@ def build(ask, request, existing, note=lambda event: None):
             continue
         note("tested")
 
-        verdict, reply = ask_for_decision(
-            ask, "Reviewer", f"{review}\n\nTest results: all passed", ["APPROVE", "CHANGES", "REJECT"]
-        )
+        evidence = Evidence.proposal(request, changes)
+        prompt = "REVIEW MODE: PROPOSAL\n" + evidence.prompt
+        if existing:
+            prompt += f"\n\nFiles before the change (not citable):\n{show(existing)}"
+        if previous:
+            prompt += f"\n\nEarlier findings (old locations, recheck independently):\n{previous}"
+        try:
+            response = ask("Reviewer", prompt + "\n\nTest results: all passed")
+            verdict, reply = code_review(response, evidence)
+        except InvalidReview:
+            raise Stopped("The Reviewer returned invalid evidence", "unclear") from None
         if verdict == "APPROVE":
             note("approved")
             return changes
         if verdict == "REJECT":
             raise Stopped("The Reviewer rejected this change", "refused")
         problems = f"The Reviewer asked for changes:\n{reply}"
+        previous = reply
         note("changes")
 
     raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}", "retries")
@@ -270,7 +280,7 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
 
                 return decide(request, message, assignment)
             response = request(agent, message)
-            if question:
+            if question or (agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n")):
                 return response
             if any(item.type == "function_call" for item in response.output):
                 raise Stopped("Unexpected tool request outside question mode")

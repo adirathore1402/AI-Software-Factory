@@ -28,6 +28,8 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
             expected.update(get_task_context=[], submit_task_review=["decision", "failed"])
         if name == "Spec-Validator":
             expected.update(submit_spec_review=["result"])
+        if name == "Reviewer":
+            expected.update(submit_code_review=["decision", "findings"])
         assert {tool.name: tool.parameters["required"] for tool in agent.tools} == expected
         assert all(tool.strict and not tool.parameters["additionalProperties"] for tool in agent.tools)
     assert roles == AGENTS
@@ -41,7 +43,10 @@ def test_only_the_two_review_agents_receive_the_skill():
     for name in ("Approver", "Reviewer"):
         instructions = agents[name].instructions
         assert instructions.count(body) == 1
-        assert "DECISION:" in instructions and "PROBLEMS:" in instructions
+        if name == "Reviewer":
+            assert "submit_code_review" in instructions
+        else:
+            assert "DECISION:" in instructions and "PROBLEMS:" in instructions
 
 
 @pytest.mark.parametrize("text", [
