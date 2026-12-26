@@ -161,6 +161,33 @@ def test_deadline_and_both_passes(local, monkeypatch):
     assert r.request(r.application(r.OLD), query) == r.Sample(query, r.DEADLINE_NS, "timeout")
 
 
+def test_worker_scheduling_time_counts_toward_deadline(monkeypatch):
+    clock = [0]
+
+    class CompletesAtDeadline:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            clock[0] = r.DEADLINE_NS
+            self.target()
+
+        def is_alive(self):
+            return False
+
+    def app(environ, headers):
+        headers("200 OK", [("X-Version", r.NEW)])
+        return [b"<output>3</output>"]
+
+    monkeypatch.setattr(r, "Thread", CompletesAtDeadline)
+    monkeypatch.setattr(r.time, "perf_counter_ns", lambda: clock[0])
+    query = r.CASES[0][0]
+    assert r.request(app, query) == r.Sample(query, r.DEADLINE_NS, "timeout")
+
+
 def test_stalled_request_returns_before_the_app_finishes(monkeypatch):
     released = Event()
     finished = Event()

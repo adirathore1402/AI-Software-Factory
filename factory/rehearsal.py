@@ -140,12 +140,13 @@ def request(app, query):
 
     def run():
         try:
-            result.append(_sample(app, query))
+            result.append(_sample(app, query, started))
         finally:
             _WORKERS.release()
 
     if not _WORKERS.acquire(blocking=False):
         return Sample(query, 0, "not_started")
+    started = time.perf_counter_ns()
     worker = Thread(target=run, daemon=True)
     try:
         worker.start()
@@ -158,20 +159,19 @@ def request(app, query):
     return result[0] if result else Sample(query, 0, "incomplete")
 
 
-def _sample(app, query):
+def _sample(app, query, started):
     response = {}
 
     def headers(status, fields):
         response.update(status=status, version=dict(fields).get("X-Version", ""))
 
-    start = time.perf_counter_ns()
     try:
         body = b"".join(app({"QUERY_STRING": query}, headers))
     except TimeoutError:
         return Sample(query, DEADLINE_NS, "timeout")
     except Exception:
-        return Sample(query, min(DEADLINE_NS, time.perf_counter_ns() - start), "error")
-    elapsed = time.perf_counter_ns() - start
+        return Sample(query, min(DEADLINE_NS, time.perf_counter_ns() - started), "error")
+    elapsed = time.perf_counter_ns() - started
     if elapsed >= DEADLINE_NS:
         return Sample(query, DEADLINE_NS, "timeout")
     if not response.get("status", "").startswith("2"):
