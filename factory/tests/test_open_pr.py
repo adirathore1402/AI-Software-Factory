@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from checks import Problem
 from open_pr import description
@@ -46,61 +47,210 @@ def test_wrong_request_stops_before_publication(ready, field, tmp_path, monkeypa
         ready_request(7)
 
 
-@pytest.mark.parametrize("conflict", [False, True])
-def test_the_change_goes_to_the_repo_in_project_dir(tmp_path, ready, conflict):
-    """Runs the real script with real git. Only `gh`, which would call GitHub, is replaced."""
-    project, remote = tmp_path / "project", tmp_path / "remote.git"
-    event = tmp_path / "event.json"
-    event.write_text(json.dumps(ready), encoding="utf-8")
-    env = {
-        **os.environ, "PROJECT_DIR": str(project), "ISSUE_NUMBER": "7", "ISSUE_TITLE": "Add double",
-        "GH_REPO": "owner/project", "GITHUB_EVENT_PATH": str(event),
-        "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "x", "GIT_COMMITTER_NAME": "x", "GIT_COMMITTER_EMAIL": "x",
-    }
+# Stands in for `gh`, which would call GitHub. The pull requests are kept in a file.
+FAKE_GH = """
+import json, os, sys
+from pathlib import Path
+import open_pr
 
-    def git(*command):
-        done = subprocess.run(["git", *command], check=True, capture_output=True, encoding="utf-8", env=env)
+store = Path(os.environ["FAKE_PULLS"])
+real_run, real_read = open_pr.run, open_pr.read
+
+def read(*command):
+    if command[0] != "gh":
+        return real_read(*command)
+    assert command[:3] == ("gh", "pr", "list")
+    options = dict(zip(command[3::2], command[4::2]))
+    return json.dumps([
+        pull for pull in json.loads(store.read_text())
+        if options.get("--state") in ("all", pull["state"].lower())
+        and options.get("--head", pull["headRefName"]) == pull["headRefName"]
+        and options.get("--base", pull["baseRefName"]) == pull["baseRefName"]])
+
+def run(*command):
+    if command[0] != "gh":
+        return real_run(*command)
+    print(*command[:-1], file=sys.stderr)
+    if os.environ.get("FAIL"):
+        raise SystemExit("GitHub is not available")
+    pulls = json.loads(store.read_text())
+    pulls.append(json.loads(os.environ["NEW_PULL"]))
+    store.write_text(json.dumps(pulls))
+    print(pulls[-1]["url"])
+
+open_pr.run, open_pr.read = run, read
+sys.argv = ["open_pr.py", sys.argv[1]]
+open_pr.main()
+"""
+BRANCH, TAG = "refs/heads/agent/issue-7", "refs/tags/factory-request/issue-7"
+CODE = "def double(x):\n    return x * 2\n"
+
+
+def pull(number=21, state="OPEN", base="trunk", head="agent/issue-7", closes=7, fork=False, linked=False):
+    """GitHub records closing links only for pull requests that a person opened."""
+    return {"number": number, "url": f"https://github.com/owner/project/pull/{number}", "state": state,
+            "baseRefName": base, "headRefName": head, "isCrossRepository": fork,
+            "body": "Text" if linked else f"Closes #{closes}. More",
+            "closingIssuesReferences": [{"url": f"https://github.com/owner/project/issues/{closes}"}] if linked else []}
+
+
+class Remote:
+    """A real git remote. Every attempt starts from a new clone, as a new runner does."""
+
+    def __init__(self, folder, event):
+        self.folder, self.path, self.attempts = folder, folder / "remote.git", 0
+        event["repository"]["default_branch"] = "trunk"
+        self.event, self.pulls, self.result = (folder / name for name in ("event.json", "pulls.json", "result.json"))
+        self.event.write_text(json.dumps(event), encoding="utf-8")
+        self.pulls.write_text("[]")
+        self.approve(CODE)
+        self.env = {
+            **os.environ, "ISSUE_NUMBER": "7", "GH_REPO": "owner/project", "GITHUB_EVENT_PATH": str(self.event),
+            "FAKE_PULLS": str(self.pulls), "NEW_PULL": json.dumps(pull()),
+            "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "x", "GIT_COMMITTER_NAME": "x", "GIT_COMMITTER_EMAIL": "x",
+        }
+        self.git("init", "--quiet", "--bare", "--initial-branch=trunk", str(self.path))
+        self.git("init", "--quiet", "--initial-branch=trunk", str(folder / "seed"))
+        (folder / "seed" / "factory.toml").write_text('source = "lib"\ntests = "checks"\n', encoding="utf-8")
+        self.commit("Start", "trunk", folder / "seed")
+        self.start = self.refs()["refs/heads/trunk"]
+
+    def git(self, *command):
+        done = subprocess.run(["git", *command], check=True, capture_output=True, encoding="utf-8", env=self.env)
         return done.stdout.strip()
 
-    git("init", "--quiet", "--bare", str(remote))
-    git("init", "--quiet", str(project))
-    git("-C", str(project), "remote", "add", "origin", str(remote))
-    tag = "refs/tags/factory-request/issue-7"
-    if conflict:
-        git("-C", str(project), "commit", "--allow-empty", "-m", "Earlier publication")
-        git("-C", str(project), "push", "origin", f"HEAD:{tag}")
-        original = git("-C", str(project), "rev-parse", "HEAD")
-    (project / "factory.toml").write_text('source = "lib"\ntests = "checks"\n', encoding="utf-8")
-    code = "def double(x):\n    return x * 2\n"
-    result = tmp_path / "result.json"
-    result.write_text(json.dumps({"files": [{"path": "lib/double.py", "content": code}]}), encoding="utf-8")
+    def approve(self, code):
+        self.result.write_text(json.dumps({"files": [{"path": "lib/double.py", "content": code}]}), encoding="utf-8")
 
-    script = (
-        "import sys, open_pr\n"
-        "real = open_pr.run\n"
-        "open_pr.run = lambda *command: print(*command[:-1]) if command[0] == 'gh' else real(*command)\n"
-        "sys.argv = ['open_pr.py', sys.argv[1]]\n"
-        "open_pr.main()\n"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", script, str(result)], cwd=FACTORY, env=env, capture_output=True, encoding="utf-8",
-    )
-    if conflict:
-        assert done.returncode != 0 and "gh pr create" not in done.stdout
-        assert git("--git-dir", str(remote), "show-ref") == f"{original} {tag}"
-        return
+    def commit(self, message, ref, project):
+        self.git("-C", str(project), "add", "-A")
+        self.git("-C", str(project), "commit", "--quiet", "--allow-empty", "-m", message)
+        self.git("-C", str(project), "push", "--quiet", str(self.path), f"HEAD:{ref}")
+
+    def refs(self):
+        lines = self.git("--git-dir", str(self.path), "show-ref").splitlines()
+        return {ref: commit for commit, ref in (line.split() for line in lines)}
+
+    def listed(self):
+        return json.loads(self.pulls.read_text())
+
+    def attempt(self, **env):
+        self.attempts += 1
+        self.project = self.folder / f"attempt-{self.attempts}"
+        self.git("clone", "--quiet", "--depth=1", self.path.as_uri(), str(self.project))
+        self.git("-C", str(self.project), "checkout", "--quiet", self.start)
+        # A later commit has another date, so an attempt never repeats a commit exactly.
+        dates = {f"GIT_{who}_DATE": f"2026-01-01T00:00:{self.attempts:02} +0000" for who in ("AUTHOR", "COMMITTER")}
+        return subprocess.run(
+            [sys.executable, "-c", FAKE_GH, str(self.result)], cwd=FACTORY, capture_output=True, encoding="utf-8",
+            env={**self.env, "PROJECT_DIR": str(self.project), **dates, **env})
+
+
+@pytest.fixture
+def remote(tmp_path, ready):
+    return Remote(tmp_path, ready)
+
+
+def test_a_first_run_saves_the_branch_and_tag_and_opens_the_pr(remote):
+    done = remote.attempt()
     assert done.returncode == 0, done.stderr
-    head = git("--git-dir", str(remote), "rev-parse", "agent/issue-7")
-    assert git("--git-dir", str(remote), "rev-parse", tag) == head
-    message = git("--git-dir", str(remote), "log", "-1", "--format=%B", head)
+    refs = remote.refs()
+    assert refs[BRANCH] == refs[TAG]
+    message = remote.git("--git-dir", str(remote.path), "log", "-1", "--format=%B", BRANCH)
     expected = hashlib.sha256('[32,7,9,"Add double","Double \u00e9\\r\\n"]'.encode()).hexdigest()
     assert message.endswith(f"Factory-request: {expected}") and "Double " not in message
     # No --base, so the pull request goes to the project's default branch, whatever its name is.
-    assert "gh pr create --head agent/issue-7 --title Add double --body\n" in done.stdout
-    assert git("--git-dir", str(remote), "show", "agent/issue-7:lib/double.py") == code.strip()
-    assert git("--git-dir", str(remote), "show", "--format=%s", "--name-only", "agent/issue-7").split("\n\n") == [
+    assert "gh pr create --head agent/issue-7 --title Add double --body\n" in done.stderr
+    assert done.stdout.splitlines()[-1] == pull()["url"]
+    assert remote.git("--git-dir", str(remote.path), "show", f"{BRANCH}:lib/double.py") == CODE.strip()
+    assert remote.git("--git-dir", str(remote.path), "show", "--format=%s", "--name-only", BRANCH).split("\n\n") == [
         "Add double", "lib/double.py",
     ]
+
+
+def test_a_second_attempt_opens_the_missing_pr_and_a_third_keeps_it(remote):
+    assert remote.attempt(FAIL="1").returncode != 0
+    saved = remote.refs()
+    assert saved[BRANCH] == saved[TAG] and remote.listed() == []
+    for _ in range(2):
+        done = remote.attempt()
+        assert done.returncode == 0, done.stderr
+        # The workflow reads the number of the pull request from the last line.
+        assert done.stdout.splitlines()[-1] == pull()["url"]
+        assert remote.refs() == saved and remote.listed() == [pull()]
+
+
+@pytest.mark.parametrize("change, wrong", [
+    ("new commit", ["branch"]), ("no branch", ["branch"]), ("no tag", ["request tag"]),
+    ("tag moved", ["request tag"]), ("other files", ["branch", "request tag"]),
+    ("other start", ["branch", "request tag"]), ("other Issue text", ["branch", "request tag"]),
+    ("same work twice", ["request tag"]),
+])
+def test_a_branch_or_tag_that_does_not_match_stops_the_run(remote, ready, change, wrong):
+    remote.attempt(FAIL="1")
+    if change == "new commit":
+        remote.commit("Later", BRANCH, remote.project)
+    elif change in ("no branch", "no tag"):
+        remote.git("--git-dir", str(remote.path), "update-ref", "-d", BRANCH if change == "no branch" else TAG)
+    elif change == "tag moved":
+        remote.git("--git-dir", str(remote.path), "update-ref", TAG, remote.start)
+    elif change == "other files":
+        remote.approve("def double(x):\n    return x + x\n")
+    elif change == "other start":
+        remote.commit("Next", "trunk", remote.folder / "seed")
+        remote.start = remote.refs()["refs/heads/trunk"]
+    elif change == "other Issue text":
+        ready["issue"]["body"] = "PrivateText"
+        remote.event.write_text(json.dumps(ready), encoding="utf-8")
+    else:
+        first = remote.refs()[BRANCH]
+        for ref in (BRANCH, TAG):
+            remote.git("--git-dir", str(remote.path), "update-ref", "-d", ref)
+        remote.attempt(FAIL="1")
+        remote.git("-C", str(remote.folder / "attempt-1"), "push", "--quiet", str(remote.path), f"+{first}:{TAG}")
+    before = remote.refs()
+    done = remote.attempt()
+    stopped = [f"The {name} does not match this run." for name in wrong] + ["Nothing was changed."]
+    assert done.returncode != 0 and done.stderr.splitlines()[-len(stopped):] == stopped
+    assert "gh pr create" not in done.stderr and remote.refs() == before and remote.listed() == []
+
+
+@pytest.mark.parametrize("saved, found", [
+    (False, [pull(head="other")]), (False, [pull(head="other", linked=True)]), (False, [pull(fork=True)]), (False, [pull(state="CLOSED")]),
+    (True, [pull(state="MERGED")]), (True, [pull(base="other")]), (True, [pull(closes=8)]),
+    (True, [pull(), pull(22, state="CLOSED")]), (True, [pull(), pull(22, head="other")]),
+], ids=["other branch", "linked", "fork", "closed", "merged", "other base", "other Issue", "extra closed", "extra other branch"])
+def test_a_pr_that_does_not_match_stops_the_run_before_it_saves_anything(remote, found, saved):
+    if saved:
+        remote.attempt(FAIL="1")
+    remote.pulls.write_text(json.dumps(found))
+    before = remote.refs()
+    done = remote.attempt()
+    assert done.returncode != 0
+    assert done.stderr.splitlines()[-2:] == ["The pull request does not match this run.", "Nothing was changed."]
+    assert "gh pr create" not in done.stderr and remote.refs() == before and remote.listed() == found
+
+
+def test_other_prs_do_not_stop_the_run(remote):
+    other = [pull(30, head="other", closes=70), pull(33, head="other", closes=70, linked=True), pull(31, state="CLOSED", head="other"), pull(32, fork=True, closes=8)]
+    remote.pulls.write_text(json.dumps(other))
+    assert remote.attempt().returncode == 0
+    assert remote.listed() == [*other, pull()]
+
+
+def test_every_attempt_checks_the_approved_files_first(remote):
+    remote.attempt(FAIL="1")
+    before = remote.refs()
+    remote.approve('KEY = "AKIA' + 'ABCDEFGHIJKLMNOP"\n')
+    done = remote.attempt()
+    assert done.returncode != 0 and "seems to contain" in done.stderr and remote.refs() == before
+
+
+def test_an_opened_pr_moves_the_issue_from_blocked_to_in_review():
+    workflow = yaml.safe_load((FACTORY.parent / ".github" / "workflows" / "factory.yml").read_text(encoding="utf-8"))
+    step = workflow["jobs"]["open-pr"]["steps"][-1]["run"]
+    assert "--remove-label in-progress --remove-label blocked --add-label in-review" in step
+    assert step.index("build.yml") < step.index("approve.yml") < step.index("gh issue edit")
 
 
 def test_description_uses_the_template_headings_and_closes_the_issue():

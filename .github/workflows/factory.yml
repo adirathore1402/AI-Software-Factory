@@ -215,7 +215,8 @@ jobs:
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
           gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$PR_NUMBER"
-          gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
+          # An earlier attempt of this run may have marked the Issue as blocked.
+          gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --remove-label blocked --add-label in-review
 
   stopped:
     needs: [start, build, open-pr]
