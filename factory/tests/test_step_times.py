@@ -68,14 +68,16 @@ class GitHub:
     def runs(self, commit, *runs):
         self.data[f"actions/runs?head_sha={sha(commit)}&per_page=100"] = {"workflow_runs": [
             dict(id=number, path=f".github/workflows/{name}", head_branch="main", status=status, run_attempt=2,
-                 conclusion="failure", name=PRIVATE) for number, name, status, _ in runs]}
+                 updated_at=at("11:55"), conclusion="failure", name=PRIVATE) for number, name, status, _ in runs]}
         for number, _, _, ends in runs:
             self.data[f"actions/runs/{number}/attempts/2/jobs?per_page=100"] = {
                 "jobs": [dict(name=PRIVATE, completed_at=end and at(end)) for end in ends]}
+        return self.data[f"actions/runs?head_sha={sha(commit)}&per_page=100"]["workflow_runs"]
 
 
 def pull(key, number, opened, merged=None, part="T01", **changes):
-    return dict(dict(number=number, title=PRIVATE, body=PRIVATE, user=dict(login=PRIVATE), created_at=at(opened),
+    body = f"{PRIVATE}\n\nCloses #{dict([(A, 11), (B, 12)])[key]}"
+    return dict(dict(number=number, title=PRIVATE, body=body, user=dict(login=PRIVATE), created_at=at(opened),
                      merged_at=merged and at(merged), merge_commit_sha=sha(number), base=dict(ref="main"),
                      head=dict(ref=f"task/{key}/{part}", repo=dict(full_name=s.FACTORY_REPO))), **changes)
 
@@ -138,7 +140,8 @@ def test_tasks_of_one_spec_share_its_review_in_the_totals(github):
 
 
 @pytest.mark.parametrize("problem", [
-    "unmerged", "other revision", "changed revision", "other Issue", "no claim", "other PR", "no spec PR"])
+    "unmerged", "other revision", "changed revision", "other Issue", "no claim", "Closes #13",
+    "Closes #12, fixes #13", "<!-- Closes #12 -->", None, "no spec PR"])
 def test_unconfirmed_spec_has_no_times_and_does_not_stop_the_others(github, monkeypatch, problem):
     key = MISSING if problem == "unmerged" else B
     refs = github.data[f"git/matching-refs/tags/factory-task/{B}/T01/"]
@@ -151,10 +154,10 @@ def test_unconfirmed_spec_has_no_times_and_does_not_stop_the_others(github, monk
         github.data["issues/12"]["id"] = 7
     elif problem == "no claim":
         del refs[0]
-    elif problem == "other PR":
-        github.pulls(B, "T01")[0]["body"] = "Closes #13"
     elif problem == "no spec PR":
         github.data[f"commits/{sha(2)}/pulls"] = []
+    elif problem != "unmerged":
+        github.pulls(B, "T01")[0]["body"] = problem
     text = s.report([key, A], NOW)
     assert text.startswith(f"## {key}\n\nNot confirmed\n\n## {A} / T01\n")
     assert "Totals" not in text and text.endswith("Code review (40 min)")
@@ -180,34 +183,45 @@ def test_an_issue_that_cannot_be_read_leaves_only_the_spec_review(github, record
 
 def test_code_review_runs_from_the_first_pr_to_the_merged_one(github):
     pulls = github.pulls(B, "T01")
-    pulls[:] = [pull(B, 24, "11:20", "11:30"), pull(B, 23, "11:00"),
-                pull(B, 20, "10:10", base=dict(ref="other")),
+    renamed = dict(ref=f"task/{B}/T01", repo=dict(full_name=s.FACTORY_REPO.upper()))
+    pulls[:] = [pull(B, 24, "11:20", "11:30"), pull(B, 23, "11:00", base=dict(ref="other"), head=renamed),
                 pull(B, 19, "10:10", head=dict(ref=f"task/{B}/T01", repo=dict(full_name="someone/fork")))]
     github.runs(24)
     text = s.report([B], NOW)
     table = rows(text, f"{B} / T01")
     assert table["Coding"][-1] == "56 min" and table["Code review"][-1] == "30 min"
     assert table["Release"] == ["2026-01-01 11:30:00", "-", "No release run found"]
-    assert "pull/23)" in text and "pull/24)" in text and "pull/20)" not in text and "pull/19)" not in text
+    assert "pull/23)" in text and "pull/24)" in text and "pull/19)" not in text
 
 
 @pytest.mark.parametrize("status, ends, shown", [
     ("in_progress", [None], ["Unfinished", "50 min so far"]),
     ("completed", ["11:40"], ["2026-01-01 11:40:00", "30 min"]),
     ("completed", ["11:40", None], ["Unavailable", "Unavailable"]),
-    ("completed", [], ["2026-01-01 11:20:00", "10 min"]),
+    ("completed", [], ["Unavailable", "Unavailable"]),
+    (None, ["11:40"], ["Unavailable", "Unavailable"]),
 ])
 def test_release_lasts_until_its_last_run_ends(github, status, ends, shown):
     github.runs(21, (31, "release.yml", "completed", ["11:20"]), (33, "release-agents.yml", status, ends))
     assert rows(s.report([A], NOW), f"{A} / T01")["Release"] == ["2026-01-01 11:10:00", *shown]
 
 
-def test_release_counts_runs_from_any_branch_but_not_a_run_without_jobs(github):
-    github.runs(21, (31, "release.yml", "completed", ["11:20"]))
-    github.data[f"actions/runs?head_sha={sha(21)}&per_page=100"]["workflow_runs"][0]["head_branch"] = "other"
+def test_release_counts_runs_from_any_branch(github):
+    github.runs(21, (31, "release.yml", "completed", ["11:20"]))[0]["head_branch"] = "other"
     assert rows(s.report([A], NOW), f"{A} / T01")["Release"][-1] == "10 min"
-    github.runs(21, (31, "release.yml", "completed", []))
-    assert rows(s.report([A], NOW), f"{A} / T01")["Release"][-1] == "Unavailable"
+
+
+@pytest.mark.parametrize("updated, shown", [("11:19", "10 min"), ("11:21", "Unavailable")])
+@pytest.mark.parametrize("problem", ["no jobs", "unreadable jobs", "no attempt"])
+def test_a_run_with_an_unknown_end_matters_only_if_it_could_be_last(github, problem, updated, shown):
+    runs = github.runs(21, (31, "release.yml", "completed", ["11:20"]), (33, "release-agents.yml", "completed", []))
+    runs[1]["updated_at"] = at(updated)
+    if problem == "unreadable jobs":
+        del github.data["actions/runs/33/attempts/2/jobs?per_page=100"]
+    elif problem == "no attempt":
+        del runs[1]["run_attempt"]
+    text = s.report([A], NOW)
+    assert rows(text, f"{A} / T01")["Release"][-1] == shown and "actions/runs/33)" in text
 
 
 def test_unreadable_times_are_unavailable_and_left_out(github):
@@ -221,6 +235,13 @@ def test_unreadable_times_are_unavailable_and_left_out(github):
     assert [second[name][-1] for name in s.STEPS[2:]] == ["Unavailable"] * 3
     table = rows(text, "Totals of finished steps")
     assert table["Spec review"] == ["3 min", "1"] and table["Release"] == ["-", "0"]
+
+
+def test_a_missing_time_hides_only_the_steps_that_need_it(github):
+    del github.data[f"commits/{sha(1)}/pulls"][0]["created_at"]
+    del github.pulls(A, "T01")[0]["created_at"]
+    table = rows(s.report([A], NOW), f"{A} / T01")
+    assert [cells[-1] for cells in table.values()] == ["Unavailable", "1 min", "Unavailable", "Unavailable", "10 min"]
 
 
 def test_an_end_before_its_start_is_unavailable(github):

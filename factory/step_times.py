@@ -11,11 +11,10 @@ import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from activity import OWNER, URL, linked_task, revision
+from activity import CLOSING_WORD, OWNER, URL, linked_task, revision
 from checks import Problem
 from github_api import api, api_list
-from product_request import closing_issues
-from project import PROJECT
+from project import FACTORY, read_project
 from spec_issues import load_spec, require
 from specs import FACTORY_REPO
 
@@ -23,6 +22,7 @@ KEY = re.compile(r"SPEC-[0-9]{3}-r[1-9][0-9]{0,3}")
 STEPS = ("Spec review", "Issue creation", "Coding", "Code review", "Release")
 FINISHED, UNFINISHED, UNAVAILABLE = "Finished", "Unfinished", "Unavailable"
 NOT_STARTED, NO_RELEASE = "Not started", "No release run found"
+RUNNING = {"queued", "in_progress", "waiting", "pending", "requested"}
 # A failed read says nothing about the records. Wrong or conflicting ones raise the other errors.
 NO_ANSWER = (subprocess.SubprocessError, OSError, json.JSONDecodeError)
 UNREADABLE = (Problem, SystemExit, AttributeError, LookupError, TypeError, ValueError, *NO_ANSWER)
@@ -85,7 +85,7 @@ def spec_review(sha):
              if pull["merge_commit_sha"] == sha and pull["base"]["ref"] == "main" and pull["merged_at"]]
     require(len(pulls) == 1, "Expected one merged spec PR")
     link = f"Spec PR [#{number(pulls[0])}]({URL}/pull/{pulls[0]['number']})"
-    return finished(STEPS[0], moment(pulls[0]["created_at"]), moment(pulls[0]["merged_at"])), link
+    return finished(STEPS[0], moment(pulls[0].get("created_at")), moment(pulls[0]["merged_at"])), link
 
 
 def task_issue(key, part, sha):
@@ -106,35 +106,47 @@ def task_pulls(branch, issue):
     for pull in api_list(f"pulls?state=all&head={OWNER}:{branch}&per_page=100"):
         # GitHub drops the source of a deleted fork, so such a PR cannot be placed.
         source = pull["head"]["repo"]["full_name"]
-        if source == FACTORY_REPO and pull["head"]["ref"] == branch and pull["base"]["ref"] == "main":
-            if set(closing_issues(pull["body"] or "")) - {str(issue)}:
-                raise Conflict("A PR from the task's branch closes another Issue")
+        if source.casefold() == FACTORY_REPO.casefold() and pull["head"]["ref"] == branch:
+            visible = re.sub(r"<!--.*?-->", "", pull["body"] or "", flags=re.DOTALL)
+            if set(re.findall(rf"{CLOSING_WORD}\s+#(\d+)", visible)) != {str(issue)}:
+                raise Conflict("A PR from the task's branch does not close exactly the task's Issue")
             pulls.append(pull)
     return sorted(pulls, key=number)
 
 
 def release(start, sha):
     """Return the release step and a link to each release run of the merged commit."""
-    workflows = {f".github/workflows/{name}" for name in PROJECT.releases}
+    # PROJECT_DIR can point at another project, but this report is about the factory's own repository.
+    workflows = {f".github/workflows/{name}" for name in read_project(FACTORY.parent).releases}
     runs = [run for run in api_list(f"actions/runs?head_sha={revision(sha)}&per_page=100", "workflow_runs")
             if run["path"].split("@")[0] in workflows]
     if not runs:
         return Step(STEPS[4], NO_RELEASE, start), []
     runs.sort(key=lambda run: number(run, "id"))
     links = [f"Release run [{run['id']}]({URL}/actions/runs/{run['id']})" for run in runs]
-    if any(run["status"] != "completed" for run in runs):
+    states = {run.get("status") for run in runs}
+    if states & RUNNING:
         return Step(STEPS[4], UNFINISHED, start), links
-    ends = []
+    if states != {"completed"}:
+        return Step(STEPS[4], UNAVAILABLE, start), links
+    ends, limits = [], []
     for run in runs:
         # A run's own update time can change later. Its jobs keep the time they ended.
         # Naming the attempt keeps a re-run that starts now out of this result.
-        attempt = f"actions/runs/{run['id']}/attempts/{number(run, 'run_attempt')}"
         try:
-            # A run cancelled while it waited for another one has no jobs, so it adds no end.
-            ends.extend(moment(job["completed_at"]) for job in api_list(f"{attempt}/jobs?per_page=100", "jobs"))
+            jobs = api_list(f"actions/runs/{run['id']}/attempts/{number(run, 'run_attempt')}/jobs?per_page=100", "jobs")
+            times = [moment(job["completed_at"]) for job in jobs]
         except UNREADABLE:
-            ends.append(None)
-    return finished(STEPS[4], start, None if None in ends else max(ends, default=None)), links
+            times = []
+        if times and None not in times:
+            ends.append(max(times))
+        else:
+            limits.append(moment(run.get("updated_at")))
+    last = max(ends, default=None)
+    # A run cannot end after its last update, so one with an unknown end matters only if that is later.
+    if last and any(limit is None or limit > last for limit in limits):
+        last = None
+    return finished(STEPS[4], start, last), links
 
 
 def measure(key, part, sha, review, spec_link):
@@ -149,7 +161,7 @@ def measure(key, part, sha, review, spec_link):
         return Change(key, part, [review, Step(STEPS[1], first, review.end),
                                   *(Step(name, rest) for name in STEPS[2:])], links)
     links.insert(0, f"Issue [#{issue['number']}]({URL}/issues/{issue['number']})")
-    created = moment(issue["created_at"])
+    created = moment(issue.get("created_at"))
     steps = [review, finished(STEPS[1], review.end, created)]
     try:
         pulls = task_pulls(f"task/{key}/{part}", issue["number"])
@@ -162,7 +174,7 @@ def measure(key, part, sha, review, spec_link):
         return Change(key, part, [*steps, Step(STEPS[2], UNFINISHED, created),
                                   *(Step(name, NOT_STARTED) for name in STEPS[3:])], links)
     links.extend(f"PR [#{pull['number']}]({URL}/pull/{pull['number']})" for pull in pulls)
-    opened = moment(pulls[0]["created_at"])
+    opened = moment(pulls[0].get("created_at"))
     steps.append(finished(STEPS[2], created, opened))
     merged = [pull for pull in pulls if pull["merged_at"]]
     if not merged:

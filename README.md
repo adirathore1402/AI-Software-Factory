@@ -320,14 +320,14 @@ Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory
 | Issue creation | The spec PR is merged | The task Issue is created |
 | Coding | The task Issue is created | The first PR from the task's branch is opened |
 | Code review | That first PR is opened | A PR from that branch is merged |
-| Release | That PR is merged | The last release run for the merged commit ends, whatever its result |
+| Release | That PR is merged | The last job of the release runs for the merged commit ends, whatever its result |
 
 **These are elapsed times, not working time.** Coding includes time when nobody was working, such as nights and waiting for a free agent. Code review includes fixing rejected commits. The report does not show rejections, failed tests or cost.
 
 - `Unfinished` shows the time so far. `Not started` means the previous step has not ended.
 - `No release run found` means GitHub has no release run for that commit. Many changes need none.
 - `Unavailable` means a time should exist but could not be read, or the step's end is recorded before its start. It is never counted as zero. It also covers a task whose Issue was being created but is not linked yet.
-- `Not confirmed` means the spec is not merged, its records disagree or GitHub did not return the spec. The other changes are still shown.
+- `Not confirmed` means the spec is not merged, its records disagree or GitHub did not return the spec. A PR from the task's branch must close exactly the task's Issue, or the records disagree. The other changes are still shown.
 
 With more than one change, the totals use only finished steps with a known time and count a spec review shared by several tasks once.
 
