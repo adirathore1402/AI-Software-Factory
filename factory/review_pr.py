@@ -142,14 +142,25 @@ def with_prior_findings(assignment, previous):
             return assignment
         rules = []
         for index, entry in enumerate(entries, 1):
-            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| [^|]+ \| (.+)", entry)
+            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| ([^|]+) \| (.+)", entry)
             if not match or match[1] not in assigned | {f"general: {rule}" for rule in GENERAL}:
                 return assignment
-            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[2]]
-            situation = next((s for s in SITUATIONS if match[2].startswith(s + ":")), "missing evidence")
+            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[3]]
             if len(causes) != 1:
                 return assignment
-            rules.append(f"{match[1]} ({situation}, {causes[0]})")
+            cause = causes[0]
+            if cause in ("missing check", "missing result"):
+                situation = "missing evidence"
+                location = r"PR description line [1-9][0-9]*"
+            else:
+                situation = match[3].partition(":")[0]
+                if situation not in SITUATIONS:
+                    return assignment
+                location = (r"assigned requirement" if cause in ("missing behavior", "missing test")
+                            else r"(?:file [1-9][0-9]*|PR title|PR description) line [1-9][0-9]*")
+            if not all(re.fullmatch(location, ref) for ref in match[2].split(", ")):
+                return assignment
+            rules.append(f"{match[1]} ({situation}, {cause})")
         return assignment + "\nEarlier findings to recheck: " + "; ".join(rules)
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +

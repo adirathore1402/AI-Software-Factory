@@ -66,10 +66,14 @@ SCHEMA = fields(decision=choice(("APPROVE", "CHANGES")), failed=many(fields(
 
 def findings(items, assigned, evidence, decision):
     grouped = {}
-    predictions = {}
+    seen = set()
     for item in items:
         rule, cause, situation = item["id"], item["cause"], item["situation"]
         require(rule in assigned or rule in GENERAL)
+        absent = cause in ("missing behavior", "missing test")
+        require(absent == (not item["locations"]))
+        if absent:
+            require(rule in assigned)
         require(item["expected"] != item["predicted"])
         require((situation == "missing evidence") == (cause in ("missing result", "missing check")))
         require((cause in ("missing result", "missing check")) == (item["impact"] == "unverified result"))
@@ -79,8 +83,8 @@ def findings(items, assigned, evidence, decision):
         for location in item["locations"] or [None]:
             ref = (location["file"], location["line"]) if location else None
             where = rule, cause, situation, ref
-            require(where not in predictions)
-            predictions[where] = key
+            require(where not in seen)
+            seen.add(where)
         if key not in grouped:
             grouped[key] = dict(item, locations=list(item["locations"]))
         else:
@@ -96,14 +100,15 @@ def findings(items, assigned, evidence, decision):
         refs = []
         locations = item["locations"]
         if not locations:
-            require(rule in assigned and cause in ("missing behavior", "missing test"))
             refs.append("assigned requirement")
         for (file, line), text in evidence.references(locations) if locations else ():
             if cause in ("missing result", "missing check"):
                 require(file == 0 and rule in assigned and re.match(rf"^- {rule}: \S", text))
                 require(situation == "missing evidence" and (expected, predicted) == (
                     ("a reported result", "no result") if cause == "missing result" else ("a check", "no check")))
-            elif cause != "disclosure" and rule not in ("description accuracy", "independent review", "scope"):
+            elif rule == "description accuracy":
+                require(file <= 0)
+            elif cause != "disclosure" and rule not in ("independent review", "scope"):
                 require(file > 0)
             refs.append(f"{evidence.paths[file] if file <= 0 else f'file {file}'} line {line}")
         if cause in ("missing result", "missing check"):
@@ -116,7 +121,7 @@ def findings(items, assigned, evidence, decision):
         else:
             if cause in ("weak test", "missing test"):
                 mismatch = f"{situation}: the checks would allow {predicted} instead of {expected}."
-                fix = f"Add an assertion that rejects {predicted}"
+                fix = f"Add an assertion that rejects {predicted} and requires {expected}"
             else:
                 mismatch = f"{situation}: expected {expected}; predicted {predicted}."
                 fix = f"Return {expected} in that branch" if cause == "early return" else FIXES[cause]

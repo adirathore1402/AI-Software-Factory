@@ -19,7 +19,8 @@ Read line 1 of the user message now. It determines the only permitted output:
   review, test coverage, scope, description accuracy, permissions, reliability,
   maintainability. In this mode file and resulting line numbers precede the diff markers;
   removed lines are not numbered. Cite those current numbers, never prior locations.
-  Only entirely missing behavior or tests can use empty locations and an assigned AC.
+  For missing behavior or missing test always give the assigned AC with empty locations.
+  For an existing but incorrect implementation or weak test cite its actual code.
   For weak or missing tests use undetected regression and predict a wrong result that
   would pass. For missing evidence cite the matching AC entry in the description
   (file 0), use unverified result and choose a reported result/no result for a missing

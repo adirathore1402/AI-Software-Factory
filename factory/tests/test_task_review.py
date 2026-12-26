@@ -83,6 +83,8 @@ def test_separate_hints_for_behavior_and_test_coverage(capsys):
     ("CHANGES", [dict(WRONG, locations=[dict(file=0, line=1)])]),
     ("CHANGES", [dict(WRONG, cause="missing result")]),
     ("CHANGES", [dict(WRONG, locations=[])]),
+    ("CHANGES", [dict(WRONG, cause="missing behavior")]),
+    ("CHANGES", [dict(WRONG, id="description accuracy")]),
     ("CHANGES", [dict(WRONG, situation="missing evidence")]),
     ("CHANGES", [WRONG, dict(WRONG, predicted="success")]),
 ])
@@ -154,6 +156,8 @@ def test_grouped_general_finding_moves_then_clears():
                             dict(item, locations=item["locations"][1:], severity="High")])
     assert "1. [High]" in prior
     assert "CHANGES: 1 blocker" in prior and "general: reliability | file 1 line 1, file 1 line 2" in prior
+    for bad in ("file 0 line 1", "ignored", "file 1 line 0"):
+        assert review_pr.with_prior_findings(ASSIGNMENT, prior.replace("file 1 line 1", bad)) == ASSIGNMENT
     moved = Evidence.change("", "", "diff --git a/x b/x\n@@ -1 +7 @@\n-first\n+second")
     with pytest.raises(Problem):
         review(moved, [item], prior)
