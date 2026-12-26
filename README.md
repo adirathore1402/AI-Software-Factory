@@ -326,8 +326,8 @@ Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory
 
 - `Unfinished` shows the time so far. `Not started` means the previous step has not ended.
 - `No release run found` means GitHub has no release run for that commit. Many changes need none.
-- `Unavailable` means a time should exist but could not be read, or the step's end is recorded before its start. It is never counted as zero.
-- `Not confirmed` means the spec is not merged, or its task records disagree or could not be read. The other changes are still shown.
+- `Unavailable` means a time should exist but could not be read, or the step's end is recorded before its start. It is never counted as zero. It also covers a task whose Issue was being created but is not linked yet.
+- `Not confirmed` means the spec is not merged, its records disagree or GitHub did not return the spec. The other changes are still shown.
 
 With more than one change, the totals use only finished steps with a known time and count a spec review shared by several tasks once.
 

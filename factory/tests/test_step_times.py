@@ -67,10 +67,10 @@ class GitHub:
 
     def runs(self, commit, *runs):
         self.data[f"actions/runs?head_sha={sha(commit)}&per_page=100"] = {"workflow_runs": [
-            dict(id=number, path=f".github/workflows/{name}", head_branch="main", status=status, name=PRIVATE)
-            for number, name, status, _ in runs]}
+            dict(id=number, path=f".github/workflows/{name}", head_branch="main", status=status, run_attempt=2,
+                 conclusion="failure", name=PRIVATE) for number, name, status, _ in runs]}
         for number, _, _, ends in runs:
-            self.data[f"actions/runs/{number}/jobs?per_page=100"] = {
+            self.data[f"actions/runs/{number}/attempts/2/jobs?per_page=100"] = {
                 "jobs": [dict(name=PRIVATE, completed_at=end and at(end)) for end in ends]}
 
 
@@ -137,29 +137,45 @@ def test_tasks_of_one_spec_share_its_review_in_the_totals(github):
     assert table["Spec review"] == ["5 min", "1"] and table["Issue creation"] == ["3 min", "2"]
 
 
-@pytest.mark.parametrize("problem", ["unmerged", "other revision", "other Issue", "no claim", "unreadable"])
-def test_unconfirmed_spec_has_no_times_and_does_not_stop_the_others(github, problem):
+@pytest.mark.parametrize("problem", [
+    "unmerged", "other revision", "changed revision", "other Issue", "no claim", "other PR", "no spec PR"])
+def test_unconfirmed_spec_has_no_times_and_does_not_stop_the_others(github, monkeypatch, problem):
     key = MISSING if problem == "unmerged" else B
     refs = github.data[f"git/matching-refs/tags/factory-task/{B}/T01/"]
     if problem == "other revision":
         refs[1]["object"]["sha"] = sha(9)
+    elif problem == "changed revision":
+        linked = s.linked_task
+        monkeypatch.setattr(s, "linked_task", lambda *task: (sha(9), linked(*task)[1]) if task[0] == B else linked(*task))
     elif problem == "other Issue":
         github.data["issues/12"]["id"] = 7
     elif problem == "no claim":
         del refs[0]
-    elif problem == "unreadable":
-        del github.data[f"git/matching-refs/tags/factory-task/{B}/T01/"]
+    elif problem == "other PR":
+        github.pulls(B, "T01")[0]["body"] = "Closes #13"
+    elif problem == "no spec PR":
+        github.data[f"commits/{sha(2)}/pulls"] = []
     text = s.report([key, A], NOW)
     assert text.startswith(f"## {key}\n\nNot confirmed\n\n## {A} / T01\n")
     assert "Totals" not in text and text.endswith("Code review (40 min)")
 
 
-@pytest.mark.parametrize("names", [(), ("claim",)])
-def test_issue_creation_is_unfinished_until_its_record_exists(github, names):
-    github.refs(B, "T01", 2, *names)
+def test_issue_creation_is_unfinished_until_the_factory_records_it(github):
+    github.refs(B, "T01", 2)
     table = rows(s.report([B], NOW), f"{B} / T01")
     assert table["Issue creation"] == ["2026-01-01 10:03:00", "Unfinished", "117 min so far"]
     assert [table[name][-1] for name in s.STEPS[2:]] == ["Not started"] * 3
+
+
+@pytest.mark.parametrize("record", ["claim only", "unreadable tags", "unreadable Issue"])
+def test_an_issue_that_cannot_be_read_leaves_only_the_spec_review(github, record):
+    if record == "claim only":
+        github.refs(B, "T01", 2, "claim")
+    else:
+        del github.data["issues/12" if record == "unreadable Issue" else f"git/matching-refs/tags/factory-task/{B}/T01/"]
+    table = rows(s.report([B], NOW), f"{B} / T01")
+    assert table["Spec review"][-1] == "3 min"
+    assert [table[name][-1] for name in s.STEPS[1:]] == ["Unavailable"] * 4
 
 
 def test_code_review_runs_from_the_first_pr_to_the_merged_one(github):
@@ -171,7 +187,7 @@ def test_code_review_runs_from_the_first_pr_to_the_merged_one(github):
     text = s.report([B], NOW)
     table = rows(text, f"{B} / T01")
     assert table["Coding"][-1] == "56 min" and table["Code review"][-1] == "30 min"
-    assert table["Release"] == ["-", "-", "No release run found"]
+    assert table["Release"] == ["2026-01-01 11:30:00", "-", "No release run found"]
     assert "pull/23)" in text and "pull/24)" in text and "pull/20)" not in text and "pull/19)" not in text
 
 
@@ -179,11 +195,19 @@ def test_code_review_runs_from_the_first_pr_to_the_merged_one(github):
     ("in_progress", [None], ["Unfinished", "50 min so far"]),
     ("completed", ["11:40"], ["2026-01-01 11:40:00", "30 min"]),
     ("completed", ["11:40", None], ["Unavailable", "Unavailable"]),
-    ("completed", [], ["Unavailable", "Unavailable"]),
+    ("completed", [], ["2026-01-01 11:20:00", "10 min"]),
 ])
 def test_release_lasts_until_its_last_run_ends(github, status, ends, shown):
     github.runs(21, (31, "release.yml", "completed", ["11:20"]), (33, "release-agents.yml", status, ends))
     assert rows(s.report([A], NOW), f"{A} / T01")["Release"] == ["2026-01-01 11:10:00", *shown]
+
+
+def test_release_counts_runs_from_any_branch_but_not_a_run_without_jobs(github):
+    github.runs(21, (31, "release.yml", "completed", ["11:20"]))
+    github.data[f"actions/runs?head_sha={sha(21)}&per_page=100"]["workflow_runs"][0]["head_branch"] = "other"
+    assert rows(s.report([A], NOW), f"{A} / T01")["Release"][-1] == "10 min"
+    github.runs(21, (31, "release.yml", "completed", []))
+    assert rows(s.report([A], NOW), f"{A} / T01")["Release"][-1] == "Unavailable"
 
 
 def test_unreadable_times_are_unavailable_and_left_out(github):
@@ -202,6 +226,9 @@ def test_unreadable_times_are_unavailable_and_left_out(github):
 def test_an_end_before_its_start_is_unavailable(github):
     github.data["issues/11"]["created_at"] = at("10:01")
     assert rows(s.report([A], NOW), f"{A} / T01")["Issue creation"][-1] == "Unavailable"
+    # A slow clock on this machine can put the start of an open step in the future.
+    early = s.moment("2026-01-01T11:00:00Z")
+    assert rows(s.report([B], early), f"{B} / T01")["Code review"][1:] == ["Unfinished", "Unavailable"]
 
 
 def test_equal_longest_steps_are_all_named(github):

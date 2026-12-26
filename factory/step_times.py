@@ -3,6 +3,7 @@
 python factory/step_times.py SPEC-053-r1 [SPEC-054-r1 ...]
 """
 
+import json
 import os
 import re
 import subprocess
@@ -13,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from activity import OWNER, URL, linked_task, revision
 from checks import Problem
 from github_api import api, api_list
+from product_request import closing_issues
 from project import PROJECT
 from spec_issues import load_spec, require
 from specs import FACTORY_REPO
@@ -21,8 +23,13 @@ KEY = re.compile(r"SPEC-[0-9]{3}-r[1-9][0-9]{0,3}")
 STEPS = ("Spec review", "Issue creation", "Coding", "Code review", "Release")
 FINISHED, UNFINISHED, UNAVAILABLE = "Finished", "Unfinished", "Unavailable"
 NOT_STARTED, NO_RELEASE = "Not started", "No release run found"
-UNREADABLE = (Problem, SystemExit, subprocess.SubprocessError, OSError, AttributeError, LookupError, TypeError,
-              ValueError)
+# A failed read says nothing about the records. Wrong or conflicting ones raise the other errors.
+NO_ANSWER = (subprocess.SubprocessError, OSError, json.JSONDecodeError)
+UNREADABLE = (Problem, SystemExit, AttributeError, LookupError, TypeError, ValueError, *NO_ANSWER)
+
+
+class Conflict(Problem):
+    """The factory's own records disagree about a change."""
 
 
 @dataclass
@@ -34,7 +41,7 @@ class Step:
 
     def elapsed(self, now):
         end = now if self.state == UNFINISHED else self.end
-        return max(end - self.start, timedelta()) if self.start and end else None
+        return end - self.start if self.start and end and self.start <= end else None
 
 
 @dataclass
@@ -82,22 +89,26 @@ def spec_review(sha):
 
 
 def task_issue(key, part, sha):
-    """Return the Issue in the permanent task records, or None if it has not been recorded yet."""
+    """Return (whether the factory began creating the Issue, the Issue or None if its link is not recorded)."""
     prefix = f"tags/factory-task/{key}/{part}/"
     refs = api(f"git/matching-refs/{prefix}")
     require(all(ref["object"]["sha"] == sha for ref in refs), "Task record points at another revision")
     if [ref["ref"] for ref in refs] in ([], [f"refs/{prefix}claim"]):
-        return None
-    return linked_task(key, part)[1]
+        return bool(refs), None
+    pin, issue = linked_task(key, part)
+    require(pin == sha, "Task record points at another revision")
+    return True, issue
 
 
-def task_pulls(branch):
+def task_pulls(branch, issue):
     """Return the PRs from the task's branch in this repository, oldest first."""
     pulls = []
     for pull in api_list(f"pulls?state=all&head={OWNER}:{branch}&per_page=100"):
         # GitHub drops the source of a deleted fork, so such a PR cannot be placed.
         source = pull["head"]["repo"]["full_name"]
         if source == FACTORY_REPO and pull["head"]["ref"] == branch and pull["base"]["ref"] == "main":
+            if set(closing_issues(pull["body"] or "")) - {str(issue)}:
+                raise Conflict("A PR from the task's branch closes another Issue")
             pulls.append(pull)
     return sorted(pulls, key=number)
 
@@ -106,9 +117,9 @@ def release(start, sha):
     """Return the release step and a link to each release run of the merged commit."""
     workflows = {f".github/workflows/{name}" for name in PROJECT.releases}
     runs = [run for run in api_list(f"actions/runs?head_sha={revision(sha)}&per_page=100", "workflow_runs")
-            if run["path"].split("@")[0] in workflows and run["head_branch"] == "main"]
+            if run["path"].split("@")[0] in workflows]
     if not runs:
-        return Step(STEPS[4], NO_RELEASE), []
+        return Step(STEPS[4], NO_RELEASE, start), []
     runs.sort(key=lambda run: number(run, "id"))
     links = [f"Release run [{run['id']}]({URL}/actions/runs/{run['id']})" for run in runs]
     if any(run["status"] != "completed" for run in runs):
@@ -116,25 +127,34 @@ def release(start, sha):
     ends = []
     for run in runs:
         # A run's own update time can change later. Its jobs keep the time they ended.
+        # Naming the attempt keeps a re-run that starts now out of this result.
+        attempt = f"actions/runs/{run['id']}/attempts/{number(run, 'run_attempt')}"
         try:
-            jobs = api_list(f"actions/runs/{run['id']}/jobs?per_page=100", "jobs")
-            ends.extend([moment(job["completed_at"]) for job in jobs] or [None])
+            # A run cancelled while it waited for another one has no jobs, so it adds no end.
+            ends.extend(moment(job["completed_at"]) for job in api_list(f"{attempt}/jobs?per_page=100", "jobs"))
         except UNREADABLE:
             ends.append(None)
-    return finished(STEPS[4], start, None if None in ends else max(ends)), links
+    return finished(STEPS[4], start, None if None in ends else max(ends, default=None)), links
 
 
 def measure(key, part, sha, review, spec_link):
-    issue = task_issue(key, part, sha)
     links = [spec_link] if spec_link else []
+    try:
+        claimed, issue = task_issue(key, part, sha)
+    except NO_ANSWER:
+        claimed, issue = True, None
     if issue is None:
-        return Change(key, part, [review, Step(STEPS[1], UNFINISHED, review.end),
-                                  *(Step(name, NOT_STARTED) for name in STEPS[2:])], links)
+        # Once claimed, the Issue can exist before its link does, so its time is not known.
+        first, rest = (UNAVAILABLE, UNAVAILABLE) if claimed else (UNFINISHED, NOT_STARTED)
+        return Change(key, part, [review, Step(STEPS[1], first, review.end),
+                                  *(Step(name, rest) for name in STEPS[2:])], links)
     links.insert(0, f"Issue [#{issue['number']}]({URL}/issues/{issue['number']})")
     created = moment(issue["created_at"])
     steps = [review, finished(STEPS[1], review.end, created)]
     try:
-        pulls = task_pulls(f"task/{key}/{part}")
+        pulls = task_pulls(f"task/{key}/{part}", issue["number"])
+    except Conflict:
+        raise
     except UNREADABLE:
         return Change(key, part, [*steps, Step(STEPS[2], UNAVAILABLE, created),
                                   *(Step(name, UNAVAILABLE) for name in STEPS[3:])], links)
@@ -163,7 +183,7 @@ def changes(key):
         sha, spec = merged_spec(key)
         try:
             review, link = spec_review(sha)
-        except UNREADABLE:
+        except NO_ANSWER:
             review, link = Step(STEPS[0], UNAVAILABLE), None
         return [measure(key, part, sha, review, link) for part in spec.tasks]
     except UNREADABLE:
@@ -176,9 +196,11 @@ def minutes(elapsed):
 
 
 def row(step, now):
-    if step.state in (NOT_STARTED, NO_RELEASE):
+    if step.state == NOT_STARTED:
         return f"| {step.name} | - | - | {step.state} |"
     start = f"{step.start:%Y-%m-%d %H:%M:%S}" if step.start else UNAVAILABLE
+    if step.state == NO_RELEASE:
+        return f"| {step.name} | {start} | - | {step.state} |"
     end = f"{step.end:%Y-%m-%d %H:%M:%S}" if step.end else UNAVAILABLE
     elapsed = step.elapsed(now)
     time = minutes(elapsed) if elapsed is not None and step.state != UNAVAILABLE else UNAVAILABLE
