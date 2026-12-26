@@ -1,0 +1,3 @@
+# How tracked tasks are reviewed
+
+On tracked factory tasks the Approver calls `get_task_context` without arguments before `submit_task_review`. The host checks the assigned criteria and current locations, then lists blockers by severity with fixed wording, not model prose. Files are numbered from one in diff order; line numbers refer to the resulting files. Missing evidence points to the description entry, entirely absent work to its criterion. A successful read is not approval. Only `APPROVE` with no findings passes. An invalid submission stops review without a verdict. Follow-ups recheck prior concerns on the new revision. The normal test and merge checks still apply.
