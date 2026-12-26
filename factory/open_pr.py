@@ -19,12 +19,14 @@ from orchestrator import read_files, save
 from product_request import ready_request
 from project import ROOT
 
-PULL_FIELDS = "number,url,state,baseRefName,headRefName,isCrossRepository,body,closingIssuesReferences"
-LIMIT = 1000
+PULL_FIELDS = "number,url,state,baseRefName,headRefName,isCrossRepository,author,body,closingIssuesReferences"
+MISMATCH = "The {} does not match this run."
 
 
 def run(*command):
-    subprocess.run(command, check=True, cwd=ROOT)
+    # The full command can hold Issue text, which must stay out of the log.
+    if subprocess.run(command, cwd=ROOT).returncode:
+        raise SystemExit(f"{' '.join(command[:2])} failed.")
 
 
 def read(*command):
@@ -52,10 +54,8 @@ def saved(branch, tag):
 
 
 def pulls(*filters):
-    found = json.loads(read("gh", "pr", "list", *filters, "--limit", str(LIMIT), "--json", PULL_FIELDS))
-    if len(found) == LIMIT:
-        raise SystemExit("There are too many pull requests to check. Nothing was changed.")
-    return found
+    # Without a limit, gh stops at 30. This one is high enough to read them all.
+    return json.loads(read("gh", "pr", "list", *filters, "--limit", "1000000", "--json", PULL_FIELDS))
 
 
 def opened(number, branch, main_branch):
@@ -65,10 +65,11 @@ def opened(number, branch, main_branch):
     reference = rf"(?ai:(?:(?:{re.escape(repo)})?#|GH-|{re.escape(issues)}){number}\b)"
 
     def closes(pull):
-        # GitHub records no closing link when a workflow opens the pull request, so its text counts too.
+        if any(link["url"].lower() == f"{issues}{number}".lower() for link in pull["closingIssuesReferences"]):
+            return True
+        # GitHub records no closing link when a workflow opens the pull request, so read its text instead.
         visible = re.sub(r"<!--.*?-->", "", pull["body"], flags=re.DOTALL)
-        return (any(link["url"].lower() == f"{issues}{number}".lower() for link in pull["closingIssuesReferences"])
-                or re.search(rf"{CLOSING_WORD}\s+{reference}", visible) is not None)
+        return pull["author"]["is_bot"] and re.search(rf"{CLOSING_WORD}\s+{reference}", visible) is not None
 
     own = {pull["number"]: pull for pull in pulls("--state", "all", "--head", branch) if not pull["isCrossRepository"]}
     others = {pull["number"]: pull for pull in pulls("--state", "open", "--base", main_branch) if closes(pull)}
@@ -121,16 +122,21 @@ def main():
     # Nothing on GitHub changes until everything that is already there has been checked.
     head, tag = f"refs/heads/{branch}", f"refs/tags/factory-request/issue-{number}"
     done, wrong = saved(head, tag)
-    link, good = opened(number, branch, event["repository"]["default_branch"])
+    main_branch = event["repository"]["default_branch"]
+    link, good = opened(number, branch, main_branch)
     if not good:
         wrong.append("pull request")
     if wrong:
-        raise SystemExit("\n".join(f"The {name} does not match this run." for name in wrong) + "\nNothing was changed.")
+        raise SystemExit("\n".join(MISMATCH.format(name) for name in wrong) + "\nNothing was changed.")
 
     if not done:
         # An empty lease means that the ref must not exist, so nothing can be moved or overwritten.
         run("git", "push", "--atomic", f"--force-with-lease={head}:", f"--force-with-lease={tag}:",
             "origin", f"HEAD:{head}", f"HEAD:{tag}")
+        # Someone can open a pull request while the branch is being saved.
+        link, good = opened(number, branch, main_branch)
+        if not good:
+            raise SystemExit(MISMATCH.format("pull request") + "\nThe branch and tag were saved. No pull request was opened.")
     if link:
         print(link)
     else:

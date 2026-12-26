@@ -8,6 +8,7 @@ import sys
 import pytest
 import yaml
 
+import open_pr
 from checks import Problem
 from open_pr import description
 from product_request import ready_request
@@ -69,7 +70,10 @@ def read(*command):
 
 def run(*command):
     if command[0] != "gh":
-        return real_run(*command)
+        real_run(*command)
+        if command[1] == "push" and os.environ.get("LATE_PULLS"):
+            store.write_text(os.environ["LATE_PULLS"])
+        return
     print(*command[:-1], file=sys.stderr)
     if os.environ.get("FAIL"):
         raise SystemExit("GitHub is not available")
@@ -90,7 +94,7 @@ def pull(number=21, state="OPEN", base="trunk", head="agent/issue-7", closes=7, 
     """GitHub records closing links only for pull requests that a person opened."""
     return {"number": number, "url": f"https://github.com/owner/project/pull/{number}", "state": state,
             "baseRefName": base, "headRefName": head, "isCrossRepository": fork,
-            "body": "Text" if linked else f"Closes #{closes}. More",
+            "author": {"is_bot": not linked}, "body": "Text" if linked else f"Closes #{closes}. More",
             "closingIssuesReferences": [{"url": f"https://github.com/owner/project/issues/{closes}"}] if linked else []}
 
 
@@ -231,8 +235,24 @@ def test_a_pr_that_does_not_match_stops_the_run_before_it_saves_anything(remote,
     assert "gh pr create" not in done.stderr and remote.refs() == before and remote.listed() == found
 
 
+def test_a_pr_that_appears_while_saving_is_never_doubled(remote):
+    late = [pull(head="other", linked=True)]
+    done = remote.attempt(LATE_PULLS=json.dumps(late))
+    assert done.returncode != 0 and "gh pr create" not in done.stderr and remote.listed() == late
+    assert done.stderr.splitlines()[-2:] == [
+        "The pull request does not match this run.", "The branch and tag were saved. No pull request was opened."]
+
+
+def test_a_failed_command_keeps_issue_text_out_of_the_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(open_pr, "ROOT", tmp_path)
+    with pytest.raises(SystemExit, match=r"^git no-such-command failed\.$"):
+        open_pr.run("git", "no-such-command", "PrivateTitle")
+
+
 def test_other_prs_do_not_stop_the_run(remote):
-    other = [pull(30, head="other", closes=70), pull(33, head="other", closes=70, linked=True), pull(31, state="CLOSED", head="other"), pull(32, fork=True, closes=8)]
+    quoted = {**pull(34, head="other"), "author": {"is_bot": False}, "body": "A person wrote `Closes #7` as an example"}
+    other = [quoted, pull(30, head="other", closes=70), pull(33, head="other", closes=70, linked=True),
+             pull(31, state="CLOSED", head="other"), pull(32, fork=True, closes=8)]
     remote.pulls.write_text(json.dumps(other))
     assert remote.attempt().returncode == 0
     assert remote.listed() == [*other, pull()]

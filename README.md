@@ -229,8 +229,7 @@ If the run stops while it opens the PR, open that run in **Actions** and choose 
 - If there is no PR, it opens one. If the Issue's only PR is open, comes from that branch, targets the main branch and closes the Issue, it uses that one.
 - It starts the tests and review and marks the Issue as `in-review`.
 
-In every other case it stops before it changes a branch, tag or PR. The log of the `open-pr` job then says which of the branch, request tag or pull request does not match:
-
+In every other case it stops before it changes a branch, tag or PR. The log of the `open-pr` job then says which of the branch, request tag or pull request does not match. It checks the PRs once more just before it opens a new one. If another PR appeared while it saved the branch and tag, it keeps both, opens no PR and says so. What to do:
 - **A PR from another branch**: close it or remove its link to the Issue, then re-run the failed jobs.
 - **One closed PR from the branch**: reopen it if you still want it, then re-run the failed jobs.
 - **Several PRs from the branch**: a re-run cannot choose. Keep one open and start its checks yourself, as described below.
