@@ -119,11 +119,21 @@ def test_private_feedback_shows_weak_check_and_counterexample_only_to_developer(
                 reviewer=[code(issue), code()])
     assert team.build()[path] == "assert discount == 5"
     feedback = [message for name, message in team.calls if name == "Developer"][1]
-    for text in ("CHANGES: 1 blocker", "test_cart.py:27", "isinstance(discount, int)", "zero would pass",
-                 "10 items give 5"):
-        assert text in feedback
+    assert feedback.partition("Problems to fix:\n")[2] == (
+        "CHANGES: 1 blocker\n\n1. [Medium] `product/tests/test_cart.py:27` `isinstance(discount, int)`"
+        " - Discount. 10 items: expected 5; predicted zero would pass. Cause: Checks only the type."
+        " Impact: Wrong discount goes unnoticed. Fix: Check the amount. Verify: 10 items give 5.")
     assert "private diagnostics" not in feedback and "zero would pass" not in capsys.readouterr().out
-    assert "Earlier findings" in team.calls[-1][1] and "assert discount == 5" in team.calls[-1][1]
+    current, _, prior = team.calls[-1][1].partition("Earlier findings")
+    assert "assert discount == 5" in current and "isinstance" not in current and "zero would pass" in prior
+
+
+def test_reviewer_cannot_reuse_old_citation_after_a_correction(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    team = Team(developer=[as_reply(GOOD), as_reply(BROKEN)], reviewer=[CHANGES, CHANGES])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Reviewer") == team.count("Developer") == 2
 
 
 @pytest.mark.parametrize("reply", [
@@ -131,6 +141,8 @@ def test_private_feedback_shows_weak_check_and_counterexample_only_to_developer(
     code(finding()), code(finding(locations=[])), code(finding(locations=[dict(file=9, line=1, quote="def")])),
     code(finding(locations=[dict(file=1, line=12, quote="def")])), code(finding(verification="")),
     code(finding(locations=[dict(file=1, line=2, quote="")])), "DECISION: CHANGES",
+    code(ISSUE, dict(ISSUE, cause=ISSUE["cause"].upper())), code(dict(ISSUE, predicted="")),
+    code(dict(ISSUE, locations=[dict(file=True, line=2, quote="a + b")])),
 ])
 def test_bad_review_stops_before_retry(monkeypatch, reply):
     monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
@@ -149,7 +161,8 @@ def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
     team.build()
     feedback = [message for name, message in team.calls if name == "Developer"][1]
     assert "CHANGES: 2 blockers" in feedback and "1. [High] Request line 1" in feedback
-    assert "2. [Medium]" in feedback and "calculator.py:2" in feedback and "test_calculator.py:5" in feedback
+    assert ("2. [Medium] `product/src/calculator.py:2` `a + b`, "
+            "`product/tests/test_calculator.py:5` `add(2, 3)`") in feedback
 
 
 def test_unclear_decision_is_asked_again_then_stops():

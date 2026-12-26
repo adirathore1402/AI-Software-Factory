@@ -149,8 +149,9 @@ def code_review(response, evidence):
         require(all(v.strip() and safe_text(v) for v in details))
         require(not any(re.search(r"\b(?:tests? (?:ran|passed|failed)|I ran|observed result)\b", v, re.I)
                         for v in details))
-        require(item["expected"].strip() != item["predicted"].strip() and item["cause"] not in causes)
-        causes.add(item["cause"])
+        cause = " ".join(item["cause"].casefold().split())
+        require(item["expected"].strip() != item["predicted"].strip() and cause not in causes)
+        causes.add(cause)
         locations = item["locations"]
         checked = list(evidence.references(locations))
         labels = []
@@ -161,11 +162,11 @@ def code_review(response, evidence):
                 labels.append(f"{path} line {line}")
                 continue
             require(not quote or (quote.strip() and quote in source))
-            if not safe_text(path + "\n" + source):
-                labels.append(f"file {file} line {line}")
-                continue
-            require(quote.strip())
-            labels.append(f"`{path}:{line}` `{quote}`")
+            label = f"`{path}:{line}`" if safe_text(path) else f"file {file} line {line}"
+            if safe_text(source):
+                require(quote.strip())
+                label += f" `{quote}`"
+            labels.append(label)
         # User-facing prose is plain text, not agent-supplied Markdown.
         clean = {k: re.sub(r"([\\<>\[\]*_])", r"\\\1", v) for k, v in item.items() if k != "locations"}
         return (", ".join(labels) + " - {rule}. {situation}: expected {expected}; predicted {predicted}. "

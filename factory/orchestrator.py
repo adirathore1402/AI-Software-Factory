@@ -120,7 +120,7 @@ def build(ask, request, existing, note=lambda event: None):
             return changes
         if verdict == "REJECT":
             raise Stopped("The Reviewer rejected this change", "refused")
-        problems = f"The Reviewer asked for changes:\n{reply}"
+        problems = reply
         previous = reply
         note("changes")
 
@@ -280,7 +280,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
 
                 return decide(request, message, assignment)
             response = request(agent, message)
-            if question or (agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n")):
+            if question or (agent in ("Approver", "Reviewer") and not verbatim
+                            and message.startswith("REVIEW MODE: ")):
                 return response
             if any(item.type == "function_call" for item in response.output):
                 raise Stopped("Unexpected tool request outside question mode")
