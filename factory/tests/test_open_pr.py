@@ -6,11 +6,14 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from checks import Problem
 from open_pr import description
 from product_request import ready_request
 from project import FACTORY
+
+LINK = "https://github.com/owner/project/pull/12"
 
 
 @pytest.fixture
@@ -101,6 +104,47 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path, ready, conflict):
     assert git("--git-dir", str(remote), "show", "--format=%s", "--name-only", "agent/issue-7").split("\n\n") == [
         "Add double", "lib/double.py",
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the workflow runs its steps on Linux")
+@pytest.mark.parametrize("printed, number", [
+    (["saved lib/double.py", LINK], "12"),
+    ([LINK, "saved lib/double.py", "saved checks/pull/99"], "12"),
+    (["saved lib/double.py", "saved checks/pull/99"], ""),
+])
+def test_the_printed_link_decides_what_the_run_starts_and_shows(tmp_path, printed, number):
+    """Runs the real steps of the workflow. Only the programs that they start are replaced."""
+    jobs = yaml.safe_load((FACTORY.parent / ".github/workflows/factory.yml").read_text(encoding="utf-8"))["jobs"]
+    output = tmp_path / "output"
+    output.touch()
+    (tmp_path / "progress.py").touch()
+    env = {**os.environ, "FACTORY": tmp_path.as_posix(), "RUNNER_TEMP": tmp_path.as_posix(),
+           "GITHUB_OUTPUT": output.as_posix(), "ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main"}
+
+    def step(job, name, python='echo "python ${1##*/} $2"', **more):
+        [found] = [step for step in jobs[job]["steps"] if step.get("name") == name]
+        fakes = f'git() {{ :; }}\ngh() {{ echo "gh $*"; }}\npython() {{ {python}; }}\n'
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", fakes + found["run"]],
+                              env={**env, **more}, capture_output=True, encoding="utf-8")
+
+    opened = step("open-pr", "Open the pull request", 'printf "%s\\n" "$PRINTED"', PRINTED="\n".join(printed))
+    assert opened.stderr.splitlines()[:len(printed)] == printed
+    # A failed step also ends its job, so the tests and the review do not start.
+    assert (opened.returncode == 0) == bool(number)
+    assert output.read_text(encoding="utf-8") == (f"number={number}\n" if number else "")
+    assert "if" not in jobs["open-pr"]["steps"][-1]
+    if number:
+        started = step("open-pr", "Start its tests and review", PR_NUMBER=number)
+        assert started.stdout.splitlines() == [
+            "gh workflow run build.yml --ref agent/issue-7",
+            "gh workflow run approve.yml --ref main -f pr=12",
+            "gh issue edit 7 --remove-label in-progress --add-label in-review",
+        ]
+    else:
+        assert "needs.open-pr.result != 'success'" in jobs["stopped"]["if"]
+        assert "--add-label blocked" in step("stopped", "Mark the Issue as blocked").stdout
+    shown = step("finished", "Show how the run ended", PR_NUMBER=number)
+    assert shown.stdout == f"python progress.py {'opened' if number else 'stopped'}\n"
 
 
 def test_description_uses_the_template_headings_and_closes_the_issue():

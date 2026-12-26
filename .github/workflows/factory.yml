@@ -203,9 +203,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
-          # The last line is the link to the new pull request.
-          link=$(python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json" | tee /dev/stderr | tail -n 1)
-          echo "number=${link##*/}" >> "$GITHUB_OUTPUT"
+          # Python can print the names of the saved files after the link to the new pull request.
+          number=$(python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json" | tee /dev/stderr |
+            sed -n 's|^https://.*/pull/\([0-9][0-9]*\)$|\1|p')
+          if [ -z "$number" ]; then
+            echo "No link to a new pull request was printed" >&2
+            exit 1
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
       - name: Start its tests and review
         env:
           GH_TOKEN: ${{ github.token }}
