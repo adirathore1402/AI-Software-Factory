@@ -212,7 +212,7 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
 
 
 @pytest.mark.parametrize("failure", [None, "offline", "malformed", "wrong comment", "wrong verdict",
-                                      "expired", "late final", "exact deadline"])
+                                      "expired", "late final", "exact deadline", "incomplete reasoning"])
 def test_proposed_approver_must_pass_before_any_version_is_created(release, monkeypatch, failure):
     events, agents, wanted = release
     definition = deploy_agents.PromptAgentDefinition(
@@ -266,6 +266,9 @@ def test_proposed_approver_must_pass_before_any_version_is_created(release, monk
             args = {"decision": "CHANGES" if failed else "APPROVE", "failed": failed}
         call = SimpleNamespace(type="function_call", status="completed", name=name,
                                call_id=name, arguments=json.dumps(args))
+        if failure == "incomplete reasoning" and name == "submit_task_review":
+            return SimpleNamespace(status="completed", output=[
+                SimpleNamespace(type="reasoning", status="incomplete"), call])
         return SimpleNamespace(status="completed", output=[call])
 
     agents.client = Mock()
@@ -277,6 +280,8 @@ def test_proposed_approver_must_pass_before_any_version_is_created(release, monk
         assert "PrivateTrace" not in str(stopped.value)
         if failure in ("expired", "late final", "exact deadline"):
             assert create.call_count == (5 if failure == "expired" else 18)
+        if failure == "incomplete reasoning":
+            assert create.call_count == 2
         assert not any(event == "create" for event, _ in events)
     else:
         deploy_agents.main()

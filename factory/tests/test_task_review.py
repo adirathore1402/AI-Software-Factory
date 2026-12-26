@@ -19,6 +19,7 @@ def turn(name, arguments, *extra, status="completed", call_status="completed"):
 
 @pytest.mark.parametrize("bad", [
     turn(SUBMIT, APPROVE), turn(READ, '{"task":"T01"}'), turn(READ, "{}", status="incomplete"),
+    turn(READ, "{}", SimpleNamespace(type="reasoning", status="incomplete")),
     turn(READ, "{}", call_status="in_progress"), turn(READ, "{}", SimpleNamespace(type="message")),
     turn(READ, "{}", turn(SUBMIT, APPROVE).output[-1]),
 ])
@@ -33,6 +34,7 @@ def test_no_context_on_invalid_or_premature_call_even_after_success(bad, capsys)
 
 @pytest.mark.parametrize("bad", [
     turn(READ, "{}"), turn(SUBMIT, APPROVE, status="incomplete"), turn(SUBMIT, APPROVE, call_status=None),
+    turn(SUBMIT, APPROVE, SimpleNamespace(type="reasoning", status="incomplete")),
     turn(SUBMIT, APPROVE, SimpleNamespace(type="message", text="**DECISION: CHANGES**")),
     turn(SUBMIT, APPROVE, SimpleNamespace(type="refusal")), turn(SUBMIT, APPROVE, turn(SUBMIT, APPROVE).output[-1]),
     turn(SUBMIT, '{"decision":"CHANGES","decision":"APPROVE","failed":[]}'),
@@ -101,8 +103,8 @@ def test_only_real_file_and_description_positions_count():
 
 
 @pytest.mark.parametrize("first, second, deployed, valid", [
-    ("21", "21", True, True), ("21", "21", False, False), ("21", "22", True, False),
-    ("22", "22", True, False), (None, None, True, False),
+    ("22", "22", True, True), ("22", "22", False, False), ("22", "23", True, False),
+    ("21", "21", True, False), ("23", "23", True, False), (None, None, True, False),
 ])
 def test_legacy_rejection_only_on_verified_incumbent(first, second, deployed, valid):
     read = turn(READ, "{}")

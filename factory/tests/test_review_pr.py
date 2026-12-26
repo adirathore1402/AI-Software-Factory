@@ -410,7 +410,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         assert "Show blank instead" not in prompt and "Earlier findings" not in prompt
         if len(input) == 1:
             return SimpleNamespace(status="completed", output=[lookup], usage=None, model="m",
-                                   agent_reference={"name": "Approver", "version": "22"})
+                                   agent_reference={"name": "Approver", "version": "23"})
         else:
             assert len(input) == 3 and input[1] is lookup
             assert input[2]["type"] == "function_call_output" and input[2]["call_id"] == lookup.call_id
@@ -431,12 +431,11 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m",
-                               agent_reference={"name": "Approver", "version": "22"})
+                               agent_reference={"name": "Approver", "version": "23"})
 
     def compatible_respond(**kwargs):
         if follow_up == "unavailable":
             raise review_pr.Stopped("PrivateTrace")
-        kwargs.setdefault("max_output_tokens", 8192)
         return respond(**kwargs)
 
     create.side_effect = compatible_respond

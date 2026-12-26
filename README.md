@@ -160,7 +160,7 @@ On tracked factory tasks the Approver must first call `get_task_context` without
 
 Follow-ups recheck the earlier host-written examples (IDs for older reports) and all proposed work. A prior rejection must belong to a different commit in this PR and have a trusted failure status. Unsupported guesses are omitted; a real defect still blocks even if an earlier review missed it. An invalid submission or extra output stops review with an error, not a verdict. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no blockers can pass review. The normal test and merge checks still apply.
 
-During rollout, only two service responses identifying the incumbent Approver version 21 may use its old rejection format. A version change between calls stops the review. The release benchmark never accepts the incumbent format, even if the candidate replies with old fields.
+During rollout, only two service responses identifying the incumbent Approver version 22 may use its old rejection format. A version change between calls stops the review. The release benchmark never accepts the incumbent format or an incomplete reasoning item, even alongside a completed decision.
 
 ## Check agent releases
 

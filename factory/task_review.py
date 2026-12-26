@@ -140,7 +140,9 @@ def unique_fields(pairs):
 def completed_call(response, name):
     outputs = [item for item in response.output if item.type != "reasoning"]
     if (response.status != "completed" or getattr(response, "error", None) is not None
-            or getattr(response, "incomplete_details", None) is not None or len(outputs) != 1):
+            or getattr(response, "incomplete_details", None) is not None or len(outputs) != 1
+            or any(getattr(item, "status", None) not in (None, "completed")
+                   for item in response.output if item.type == "reasoning")):
         raise ValueError("Expected one completed operation")
     call = outputs[0]
     if (call.type != "function_call" or call.name != name or call.status != "completed"
@@ -186,7 +188,7 @@ def decide(request, change, assignment, *, deployed=False):
         if (not assigned or decision not in ("APPROVE", "CHANGES") or not isinstance(failed, list)
                 or (decision == "CHANGES") != bool(failed)):
             raise ValueError("Invalid decision")
-        if first == "21" and failed:
+        if first == "22" and failed:
             report = incumbent_rejection(failed, assigned)
         else:
             hints = findings(failed, assigned, change.locations)
