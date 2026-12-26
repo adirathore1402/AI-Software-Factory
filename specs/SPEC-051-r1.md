@@ -2,25 +2,21 @@
 
 ## Product ask
 
-From the moment I open a product Issue until its PR is opened, I want one comment on that Issue to show each factory step, and a clear reason and next step whenever nothing is moving.
+On each Issue the repository owner opens for the factory, show whether work is waiting to start, working, stopped or has opened a PR, and what the owner should do next.
 
 ## Tests
 
-- I open an Issue and forget the `ready` label. A comment tells me work has not started and that adding `ready` starts it.
-- I add `ready`. The same comment says the agents are working and links to the run.
-- The first try fails its tests and the second passes. When the agents finish, the comment shows both tries, the passing tests and the PR link.
-- Every try fails its tests. The comment says the tests still failed after all tries and what I can do next.
+- The owner opens an Issue without the `ready` label. Expect waiting and a request to add `ready`. After the owner adds it, expect working and a link to the run.
+- The first try fails its tests. The second passes its tests and the Reviewer agent approves it. After the PR opens, expect PR opened, the PR link and these finished steps in order: plan made, first try failed its tests, tests passed, Reviewer agent approved.
+- Every try fails its tests. Expect stopped, with the reason that all tries were used and the last one failed its tests, and a suggestion to make the Issue smaller or more exact.
+- The run stops and its record contains an unrecognized step. Expect stopped, no list of steps, an unknown reason and a request to check the run.
+- Put a private marker in the Issue, an agent reply and the test output. Expect it in no progress comment.
 
 ## Acceptance criteria
 
-- When the repository owner opens an Issue without `ready`, the factory comments that work has not started and that adding `ready` starts it.
-- When the owner adds `ready` to an Issue written by someone else, the factory comments that it only builds Issues written by the owner. No agent runs.
-- Opening or labeling an Issue as anyone other than the owner never causes a progress comment.
-- When work starts, the comment says the agents are working and links to the run. Steps completed by the agents appear together once their work ends, because the job running the agents cannot write to the repository.
-- After the agents finish, the comment lists, in order, that a plan was made, each coding try with the cause of any retry, the test result, the internal review result and the opened PR as a link.
-- An Issue has one current progress comment. Normal progress edits it in place. When work stops, the comment is posted again as the newest comment and the earlier copy is removed, so that GitHub notifies the owner.
-- When work stops before a PR is opened, the comment names one of these reasons and a next step: blocked by the safety check, no usable plan, no code change made, all tries used with the last cause, refused by the internal reviewer, no clear decision from an agent, stopped by the Azure safety filter, a model that is not deployed, an Azure error, the PR could not be published, or an unknown reason with the run link.
-- The comment contains only fixed wording, counts and links to the run and PR. It never contains Issue text, agent replies, test output, people's names or Azure details. An unrecognized or malformed progress record is shown as an unknown reason.
-- The factory never edits the title or body of the Issue to show progress.
-- If a progress comment cannot be written, the build and the PR continue as they would have without it.
-- The README explains the progress comment, its limits and the Issue events a connected project must pass to the factory.
+- Show the state in a progress comment on the Issue. Show waiting when the owner opens the Issue without `ready`, and ask for that label. Show working when the owner adds `ready` or opens the Issue with it, link to the run and say that nothing is needed. Show PR opened when the run opens a PR, link to it and ask the owner to follow the PR from then on. Show stopped when the run ends without opening a PR, link to the run and give a reason and a next step.
+- For PR opened and stopped, list the finished steps in the order they happened: plan made, each failed try with its cause, tests passed and Reviewer agent approved. If the record of steps is missing, malformed or contains an unrecognized step, say that the steps are unavailable instead.
+- Give one of these reasons for a stop, with a next step that fits it: safety check, Azure safety filter, no usable plan, no code change, all tries used with the cause of the last failure, refused by the Reviewer agent, no clear agent decision, model not deployed, Azure error, or PR not published. If the steps are unavailable or none of these was recorded, give the reason as unknown and ask the owner to check the run.
+- After each successful update the Issue has exactly one progress comment, and it shows the new state. When work stops, that update also makes GitHub notify the owner. Other comments and the Issue title and body stay the same. If GitHub refuses an update, the comment may be missing or out of date, but the build and the PR still continue.
+- Do not start work or show a state on an Issue opened by anyone else. If the owner adds `ready` to one, comment that the factory builds only Issues opened by the owner.
+- Use only fixed wording, counts and links to the run and PR in these comments. Never include Issue text, agent replies, test output or Azure error text. Explain the states in the README, with the Issue events that a connected project must pass to the factory.
