@@ -223,8 +223,9 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 if agent == "Approver" and (
                     response.status != "completed" or getattr(response, "error", None) is not None
                     or getattr(response, "incomplete_details", None) is not None
-                    or any(item.status != "completed" for item in response.output
-                           if item.type in ("message", "function_call"))
+                    or any(getattr(item, "status", None) not in (None, "completed")
+                           if item.type == "reasoning" else getattr(item, "status", None) != "completed"
+                           for item in response.output)
                 ):
                     raise Stopped("Incomplete Approver response")
                 return response

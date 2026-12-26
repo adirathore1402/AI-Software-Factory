@@ -272,13 +272,15 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
     assert client.with_options.call_count == 2
 
 
-@pytest.mark.parametrize("partial", ["envelope", "message", "details", "error"])
+@pytest.mark.parametrize("partial", ["envelope", "message", "reasoning", "details", "error"])
 def test_incomplete_approval_never_counts(foundry, partial):
     result = response((None, "DECISION: APPROVE"))
     if partial == "envelope":
         result.status = "incomplete"
     elif partial == "message":
         result.output[-1].status = "incomplete"
+    elif partial == "reasoning":
+        result.output[0].status = "incomplete"
     elif partial == "details":
         result.incomplete_details = MagicMock()
     else:

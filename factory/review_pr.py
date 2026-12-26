@@ -74,6 +74,10 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
     if product:
         return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message))
     verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
+    if verdict == "APPROVE" and not re.fullmatch(
+        r"DECISION: APPROVE\r?\nSUMMARY: \S[^\r\n]*\r?\nPROBLEMS: none", reply.strip()
+    ):
+        raise Stopped("Incomplete or conflicting ordinary approval")
     return verdict == "APPROVE", reply.partition("\n")[2].strip()
 
 
