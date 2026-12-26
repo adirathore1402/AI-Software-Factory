@@ -8,7 +8,8 @@ When a factory run prints the link to the PR it opened, start the review of that
 
 - A run opens PR 12 and prints its link last. The tests and the review start for PR 12, and the progress comment on the Issue says that the PR is opened and links to PR 12.
 - A run opens PR 12 and prints the names of the saved files after the link. The tests and the review still start for PR 12, and the comment still links to PR 12.
-- A run prints the names of the saved files but no link to a PR. No tests and no review start. The Issue gets the blocked label. The comment says stopped and asks me to check the end of the run log.
+- A run prints the names of the saved files but no link to a PR. No tests and no review start. The Issue gets the blocked label. The comment says stopped and asks me to check the end of the run log, and the run ends as failed.
+- In each of these three runs, the run log shows every line that the step printed, including the names of the saved files and the link if there is one.
 
 ## Acceptance criteria
 
