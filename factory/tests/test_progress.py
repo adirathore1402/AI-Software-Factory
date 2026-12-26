@@ -1,10 +1,14 @@
+import json
 import subprocess
 import sys
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 import progress
+import release_result
 from project import FACTORY
 
 PROJECT = "https://github.com/owner/project"
@@ -387,6 +391,176 @@ def test_an_older_pr_leaves_the_comment_of_a_newer_run_alone(issue, monkeypatch,
     before = issue.shown()
     follow(monkeypatch, issue, "reviewed", [bot("success")])
     assert issue.shown() == before
+
+
+class Releases:
+    """Keeps the Issue's state and the release runs. The clock moves only when the script waits."""
+
+    def __init__(self, issue, monkeypatch, answers):
+        self.issue, self.answers, self.reads = issue, answers, 0
+        self.state, self.labels, self.changes = "closed", {"in-review"}, []
+        self.now = datetime.fromisoformat("2030-01-01T10:00:00+00:00").timestamp()
+        self.merged = self.now
+        monkeypatch.setattr(release_result, "api", self.api)
+        monkeypatch.setattr(progress, "api", lambda path, *options: (
+            issue.api(path, *options) if options else self.api(path)))
+        monkeypatch.setattr(release_result.subprocess, "run", self.run)
+        monkeypatch.setattr(release_result, "time", SimpleNamespace(time=lambda: self.now, sleep=self.sleep))
+
+    def sleep(self, seconds):
+        # The Issue is open for as long as the releases run.
+        assert self.state == "open" and self.labels == {"in-review"}
+        self.now += seconds
+
+    def api(self, path, *options):
+        assert not options  # Only reads.
+        if path == "pulls/12":
+            return {"merged_at": "2030-01-01T10:00:00Z"}
+        if path == "issues/7":
+            return {"state": self.state, "labels": [{"name": name} for name in self.labels]}
+        run = int(path.removeprefix("actions/runs/"))
+        self.reads += 1
+        minutes, conclusion = self.answers[run]
+        if conclusion == "unavailable":
+            if self.now < self.merged + minutes * 60:
+                raise subprocess.CalledProcessError(1, "gh")
+            conclusion = "success"
+        done = self.now >= self.merged + minutes * 60
+        ended = datetime.fromtimestamp(self.merged + minutes * 60, UTC)
+        return {"status": "completed" if done else "in_progress", "conclusion": conclusion if done else None,
+                "updated_at": ended.isoformat()}
+
+    def run(self, command, check):
+        assert check and command[:2] == ["gh", "issue"] and command[3] == "7"
+        self.changes.append(command[2])
+        if command[2] == "edit":
+            assert command[4:6] == ["--remove-label", "in-review"] and command[6] == "--add-label"
+            self.labels = self.labels - {"in-review"} | {command[7]}
+        else:
+            self.state = {"reopen": "open", "close": "closed"}[command[2]]
+
+
+def release(monkeypatch, releases):
+    passed = yaml.safe_load((FACTORY.parent / ".github/workflows/approve.yml").read_text(encoding="utf-8"))
+    passed = {**passed["env"], **passed["jobs"]["released"]["steps"][-1]["env"]}
+    for name, value in {"PR_NUMBER": "12", "RELEASES": json.dumps(releases)}.items():
+        monkeypatch.setenv(name, value) if name in passed else monkeypatch.delenv(name, raising=False)
+    release_result.main()
+
+
+RUNS = f"{PROJECT}/actions/runs"
+RERUN = "Run each release marked ⛔ again. When all of them work, close this Issue."
+NOT_ALL = "The PR is merged, but not every release worked."
+
+
+def merge_with(issue, monkeypatch, releases):
+    show(monkeypatch, "opened", 55, record="plan tested approved")
+    follow(monkeypatch, issue, "merged", [bot("success")], merged=True, RELEASES=json.dumps(releases))
+
+
+def test_the_comment_shows_a_running_release_and_then_its_success(issue, monkeypatch):
+    releases = {"api.yml": 101, "web.yml": 102}
+    merge_with(issue, monkeypatch, releases)
+    running = after_opening("🎉 **Merged**", "The release is running.", [
+        *RESULTS, BY_APPROVER, MERGED, f"- ⏳ Release running: [api.yml]({RUNS}/101)",
+        f"- ⏳ Release running: [web.yml]({RUNS}/102)"], "Nothing for you to do while it runs.")
+    assert issue.shown() == running
+    follow(monkeypatch, issue, "reviewed", [bot("success")], merged=True)
+    assert issue.shown() == running
+
+    github = Releases(issue, monkeypatch, {101: (1, "success"), 102: (39, "unavailable")})
+    release(monkeypatch, releases)
+    released = after_opening("🚀 **Released**", "", [
+        *RESULTS, BY_APPROVER, MERGED, f"- ✅ Released: [api.yml]({RUNS}/101)",
+        f"- ✅ Released: [web.yml]({RUNS}/102)"], "Nothing is left to do.")
+    assert issue.shown() == released
+    assert github.changes == ["reopen", "close", "edit"]
+    assert (github.state, github.labels) == ("closed", {"done"})
+    follow(monkeypatch, issue, "merged", [bot("success")], merged=True)
+    assert issue.shown() == released
+
+
+@pytest.mark.parametrize("run, answer, line", [
+    (102, (1, "failure"), f"- ⛔ Release failed: [web.yml]({RUNS}/102)"),
+    (102, (1, "cancelled"), f"- ⛔ Release failed: [web.yml]({RUNS}/102)"),
+    (102, (41, "success"), f"- ⛔ Release without a result 40 minutes after the merge: [web.yml]({RUNS}/102)"),
+    (None, None, f"- ⛔ Release could not be started: [web.yml]({PROJECT}/actions/workflows/web.yml)"),
+])
+def test_one_release_that_does_not_work_blocks_the_issue(issue, monkeypatch, run, answer, line):
+    releases = {"api.yml": 101, "web.yml": run}
+    merge_with(issue, monkeypatch, releases)
+    github = Releases(issue, monkeypatch, {101: (2, "success"), 102: answer})
+    release(monkeypatch, releases)
+    assert issue.shown() == after_opening("⛔ **Stopped**", NOT_ALL, [
+        *RESULTS, BY_APPROVER, MERGED, f"- ✅ Released: [api.yml]({RUNS}/101)", line], RERUN)
+    assert (github.state, github.labels) == ("open", {"blocked"})
+    assert github.now <= github.merged + 40 * 60
+
+
+@pytest.mark.parametrize("minutes, label", [(39.9, "done"), (40.1, "blocked")])
+def test_a_late_read_counts_when_the_release_ended(issue, monkeypatch, minutes, label):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (minutes, "success")})
+    github.now += 45 * 60
+    release(monkeypatch, {"api.yml": 101})
+    assert github.labels == {label}
+
+
+def test_running_the_job_again_leaves_a_finished_issue_alone(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (1, "failure")})
+    release(monkeypatch, {"api.yml": 101})
+    before, github.state, github.answers = issue.shown(), "closed", {101: (1, "success")}
+    changes, reads = list(github.changes), github.reads
+    release(monkeypatch, {"api.yml": 101})
+    assert (issue.shown(), github.state, github.changes) == (before, "closed", changes)
+    assert github.reads == reads
+
+
+def test_running_the_job_again_repairs_labels_that_were_refused(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (1, "success")})
+    finish = release_result.finish_issue
+
+    def refuse(*_):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(release_result, "finish_issue", refuse)
+    with pytest.raises(subprocess.CalledProcessError):
+        release(monkeypatch, {"api.yml": 101})
+    assert "**Released**" in issue.shown() and github.labels == {"in-review"}
+    monkeypatch.setattr(release_result, "finish_issue", finish)
+    release(monkeypatch, {"api.yml": 101})
+    assert (github.state, github.labels) == ("closed", {"done"})
+
+
+def test_newer_work_during_the_release_keeps_its_issue(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (1, "success")})
+
+    def newer_run(seconds):
+        github.now += 60
+        show(monkeypatch, "working", 56)
+
+    monkeypatch.setattr(release_result.time, "sleep", newer_run)
+    release(monkeypatch, {"api.yml": 101})
+    assert "**Working**" in issue.shown()
+    assert github.changes == ["reopen"] and github.labels == {"in-review"}
+
+
+def test_the_comment_does_not_call_a_release_running_that_never_started(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": None})
+    assert "No release could be started." in issue.shown() and "is running" not in issue.shown()
+
+
+@pytest.mark.parametrize("conclusion, state, label", [("success", "closed", "done"), ("failure", "open", "blocked")])
+def test_a_refused_comment_does_not_keep_the_issue_unfinished(issue, monkeypatch, conclusion, state, label):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (1, conclusion)})
+    issue.refuse = True
+    with pytest.raises(subprocess.CalledProcessError):
+        release(monkeypatch, {"api.yml": 101})
+    assert (github.state, github.labels) == (state, {label})
 
 
 def test_a_pr_without_a_progress_comment_gets_none(issue, monkeypatch):

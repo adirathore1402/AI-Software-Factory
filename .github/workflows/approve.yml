@@ -163,6 +163,8 @@ jobs:
     outputs:
       # A fixed name for what stopped the merge.
       blocked: ${{ steps.merge.outputs.blocked }}
+      # The run ID of each needed release, or null if it did not start.
+      releases: ${{ steps.merge.outputs.releases }}
     permissions:
       actions: write
       checks: read
@@ -273,7 +275,44 @@ jobs:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
+          RELEASES: ${{ needs.merge.outputs.releases }}
           REVIEW: ${{ needs.review.outputs.state }}
           SHA: ${{ needs.review.outputs.sha }}
           STARTED: ${{ needs.review.outputs.started }}
         run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" merged; fi
+
+  # Waits for the releases of a factory PR, then finishes its Issue. Its update comes after "merged".
+  # It is not in that group, because waiting there would hold back a new run for the same Issue.
+  released:
+    needs: [review, merge, merged]
+    if: always() && needs.review.outputs.issue && needs.merge.outputs.releases
+    runs-on: ubuntu-24.04
+    # The script waits until 40 minutes after the merge.
+    timeout-minutes: 50
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Wait for the releases and finish the Issue
+        env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
+          RELEASES: ${{ needs.merge.outputs.releases }}
+        run: python "$FACTORY/release_result.py"

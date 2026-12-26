@@ -132,18 +132,37 @@ def changed_paths(number):
     return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
 
 
-def start_releases(names, branch):
-    """Try each release a few times. One that fails does not stop the others."""
-    failed = []
+def started_run(name, sha):
+    """Return the ID of a run of this release for the merge commit. GitHub can start one and lose its answer."""
+    try:
+        runs = api(f"actions/workflows/{name}/runs?head_sha={sha}&per_page=1")["workflow_runs"]
+    except subprocess.CalledProcessError:
+        return None
+    return runs[0]["id"] if runs else None
+
+
+def start_releases(names, branch, sha):
+    """Try each release a few times. One that fails does not stop the others.
+
+    Leaves the ID of each run, or null if it did not start, for the job that waits for the releases.
+    """
+    runs = dict.fromkeys(names)
     for name in names:
-        for wait in (5, 20, 60, None):
-            if subprocess.run(["gh", "workflow", "run", name, "--ref", branch]).returncode == 0:
+        for wait in (5, 20, 60, 0):
+            try:
+                runs[name] = api(f"actions/workflows/{name}/dispatches", "--method", "POST", "--raw-field",
+                                 f"ref={branch}", "--field", "return_run_details=true")["workflow_run_id"]
+            except subprocess.CalledProcessError as error:
+                print(f"No answer for {name}: {(error.stderr or '').strip()}")
+                time.sleep(wait)
+                runs[name] = started_run(name, sha)
+            if runs[name]:
                 print(f"Started {name}")
                 break
-            if wait:
-                time.sleep(wait)
-        else:
-            failed.append(name)
+    if runs and (output := os.environ.get("GITHUB_OUTPUT")):
+        with open(output, "a", encoding="utf-8") as results:
+            print(f"releases={json.dumps(runs)}", file=results)
+    failed = [name for name, run in runs.items() if not run]
     if failed:
         commands = ", ".join(f"gh workflow run {name} --ref {shlex.quote(branch)}" for name in failed)
         raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
@@ -207,7 +226,7 @@ def main():
             # An attempt is only for the commit that was approved. A newer commit gets its own review.
             if os.environ.get("SHA", sha) != sha:
                 raise Problem("The pull request has another commit now")
-            verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
+            built_for = verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
         except Problem as reason:
             leave_reason(decide(pr, *comments(number), statuses, checks)[1], checks, time.monotonic() > deadline)
             raise SystemExit(f"Not merged. {reason}") from None
@@ -246,13 +265,16 @@ def main():
     print(f"Merged #{number}")
     try:
         if on_github:
-            close_issues(pr["body"] or "")
+            releases = needed_releases(paths)
+            # release_result.py closes the Issue of a factory PR after its releases.
+            if not (built_for and releases):
+                close_issues(pr["body"] or "")
             if os.environ["GH_REPO"] == FACTORY_REPO and len(paths) == 1 and SPEC_PATH.fullmatch(next(iter(paths))):
                 subprocess.run(
                     ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
                     check=True,
                 )
-            start_releases(needed_releases(paths), pr["base"]["ref"])
+            start_releases(releases, pr["base"]["ref"], result["sha"])
     finally:
         try:
             clean_up_branch(pr)

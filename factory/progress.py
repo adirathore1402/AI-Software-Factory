@@ -3,13 +3,16 @@
 python factory/progress.py waiting|working|opened|stopped   for a factory run
 python factory/progress.py reviewed|merged                  for its PR, after a review or a merge attempt
 
-The comment is built only from the fixed text below, try numbers and links to the run and the PR.
-The workflow runs the updates for an Issue one at a time.
+release_result.py shows how the releases after the merge ended.
+
+The comment is built only from the fixed text below, try numbers, release names from factory.toml and links.
+The workflow runs the updates for an Issue one at a time. An update about the releases comes last.
 
 The job that runs the agents cannot write to the Issue. It passes on PROGRESS, a list of fixed
 names for what happened, which is checked again here.
 """
 
+import json
 import os
 import re
 import sys
@@ -65,6 +68,16 @@ BLOCKS = {
     "tests": ("The tests failed.", "Fix what failed on the PR."),
     "waiting": (f"The tests gave no result within {WAIT_MINUTES} minutes.", "Wait until they finish on the PR."),
     "other": ("The merge had another problem.", "Check the PR."),
+}
+# After the merge. merge_pr.py passes on the ID of each release run, or null if it did not start.
+RELEASE_MINUTES = 40
+RELEASED, NOT_ALL_RELEASED = "🚀 **Released**", "The PR is merged, but not every release worked."
+RELEASES = {
+    "running": "- ⏳ Release running: ",
+    "released": "- ✅ Released: ",
+    "failed": "- ⛔ Release failed: ",
+    "no-result": f"- ⛔ Release without a result {RELEASE_MINUTES} minutes after the merge: ",
+    "not-started": "- ⛔ Release could not be started: ",
 }
 # The result lines that results() can write. Nothing else is copied from the old comment.
 RESULT = re.compile(
@@ -154,12 +167,52 @@ def blocker(pr, statuses, sha):
     return name_reason(decide(pr, reviews, threads, statuses, checks)[1])
 
 
+def release_lines(project, releases, results):
+    """List each release with a link to its run, or to its workflow if it did not start."""
+    lines = []
+    for name, run in releases.items():
+        result = results.get(name, "running" if run else "not-started")
+        page = f"runs/{run}" if run else f"workflows/{name}"
+        lines.append(f"{RELEASES[result]}[{name}]({project}/actions/{page})")
+    return lines
+
+
+def releases_unfinished(issue, number):
+    """Return False once the comment and the labels show how the releases ended, or if newer work took over."""
+    _, _, shown = find_comment(issue)
+    if shown and f"/pull/{number})" not in shown:
+        return False
+    labels = {label["name"] for label in api(f"issues/{issue}")["labels"]}
+    return "in-review" in labels or not (RELEASED in shown or NOT_ALL_RELEASED in shown)
+
+
+def show_releases(issue, number, releases, results):
+    """Show how every release of the merged PR ended."""
+    project = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GH_REPO']}"
+    comment, order, shown = find_comment(issue)
+    link = f"[open PR #{number}]({project}/pull/{number})"
+    if link not in shown:
+        return
+    if set(results.values()) == {"released"}:
+        now, reason, step = f"{RELEASED}: {link}", "", "Nothing is left to do."
+    else:
+        now, reason = f"⛔ **Stopped**: {link}", NOT_ALL_RELEASED
+        step = "Run each release marked ⛔ again. When all of them work, close this Issue."
+    lines = [line for line in shown.splitlines() if RESULT.fullmatch(line) or line == PR_APPROVED]
+    lines += [PR_MERGED, *release_lines(project, releases, results)]
+    mark = REVIEW_MARK.match(shown)
+    write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, mark and mark[1])
+
+
 def follow_pr(state, issue, number, project):
     """Show how a review or a merge attempt ended. Reads the PR again, so a late update is still right."""
     comment, order, shown = find_comment(issue)
     link = f"[open PR #{number}]({project}/pull/{number})"
     # The comment names the PR that belongs to this Issue. A newer run or another PR leaves it alone.
     if link not in shown:
+        return
+    # Once the releases are shown, any other update about this PR is late.
+    if any(line.startswith(tuple(RELEASES.values())) for line in shown.splitlines()):
         return
 
     verdict, reviewed, started = os.environ["REVIEW"], os.environ["SHA"], int(os.environ["STARTED"])
@@ -197,6 +250,12 @@ def follow_pr(state, issue, number, project):
                 and any(status["state"] == "success" for status in found))
     lines = [line for line in shown.splitlines() if RESULT.fullmatch(line)]
     lines += [PR_APPROVED] * approved + [PR_MERGED] * pr["merged"]
+    releases = json.loads(os.environ.get("RELEASES") or "{}")
+    if pr["merged"] and releases:
+        reason, step = "The release is running.", "Nothing for you to do while it runs."
+        if not any(releases.values()):
+            reason, step = "No release could be started.", "Wait for the next update of this comment."
+        lines += release_lines(project, releases, {})
     write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, max(started, shown_review))
 
 

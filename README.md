@@ -188,7 +188,7 @@ with:
 
 The PR installing approval cannot review itself. Run the pinned factory Approver from a separate trusted workflow against the exact setup commit and trusted base. Never run the PR's code in that reviewer. Wait for the actual `Approval bot` status and `test` check. Workflow changes require a local handoff: from a trusted factory checkout, set `GH_REPO` to the project, `PROJECT_DIR` to its trusted default-branch checkout and `PR_NUMBER` to the PR number. Run `python factory/merge_pr.py --check`, then `python factory/merge_pr.py` only when ready. It rechecks approval, tests, outstanding reviews and unresolved threads.
 
-Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, open the run linked in the progress comment. If the comment shows an open PR instead, check the PR first. If its tests and review never started, check the Issue's **Factory** run in the Actions tab. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
+Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, open the run linked in the progress comment. If the comment shows an open PR instead, check the PR first. If its tests and review never started, check the Issue's **Factory** run in the Actions tab. `done` comes only after the releases that the PR needs, and the progress comment links to each of them. If your pin is older than [this change](specs/SPEC-061-r1.md), `done` comes right after the merge, so check the release in the **project's** Actions tab.
 
 ### Follow progress on the Issue
 
@@ -200,8 +200,9 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
 | Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
-| Merged | The PR was merged. | Nothing. |
-| Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
+| Merged | The PR was merged. If it needs releases, the comment links to each one while it runs. | Nothing. |
+| Released | Every needed release worked. | Nothing. |
+| Stopped | The run ended without a PR, the PR was not approved or merged, or a release did not work. | Follow the next step in the comment. |
 
 When a run ends, the comment also lists the results in order: the plan was made, each failed try with its cause, the tests passed, and the Reviewer agent approved. A try fails when it breaks the file rules, fails its tests or needs changes from the Reviewer agent. A stopped run shows one reason:
 
@@ -227,6 +228,8 @@ After the PR is opened, `approve.yml` updates the comment when a review or a mer
 | The merge had another problem. | Check the PR, then start the approval workflow again. |
 
 To start it again, open the workflow linked in the comment, choose **Run workflow** and enter the PR number. A new commit starts a review by itself. PRs that no factory run opened change no Issue. The review comment on the PR still shows only the verdict.
+
+If a merged factory PR needs a release from `factory.toml`, its Issue stays open until the release ends. When every needed release works, the Issue gets `done` and is closed. If one could not be started, failed, or has no result 40 minutes after the merge, the comment says which, and the Issue stays open with `blocked`. Run that release again and close the Issue by hand when it works. The factory does not follow it any more. Without a needed release, the Issue gets `done` right after the merge.
 
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
