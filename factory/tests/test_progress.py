@@ -5,46 +5,45 @@ import pytest
 
 import progress
 
-RUN = "https://github.com/owner/project/actions/runs/55"
+PROJECT = "https://github.com/owner/project"
 
 
 class Issue:
-    """Keeps an Issue's labels and comments instead of calling GitHub."""
+    """Keeps an Issue's comments instead of calling GitHub."""
 
     def __init__(self):
-        self.labels, self.refuse, self.next = set(), "", 100
-        self.comments = {
-            1: ("owner", f"{progress.MARK} quoted by a person"),
+        self.refuse = False
+        self.others = {
+            1: ("owner", "<!-- factory-progress 99 -->\nCopied by a person"),
             2: (progress.BOT_LOGIN, "Another bot comment"),
         }
+        self.comments = dict(self.others)
 
     def shown(self):
-        return [body for login, body in self.comments.values()
-                if login == progress.BOT_LOGIN and body.startswith(progress.MARK)]
+        """The text of the only added comment. Every other comment must be as it was."""
+        assert self.others.items() <= self.comments.items()
+        [(login, body)] = [comment for number, comment in self.comments.items() if number not in self.others]
+        assert login == progress.BOT_LOGIN
+        return body
 
     def api(self, path, *options):
-        if not options:
-            assert path == "issues/7"
-            return {"title": "Private title", "labels": [{"name": name} for name in self.labels]}
-        method, body = options[1], options[3].removeprefix("body=")
-        if method == self.refuse:
+        if self.refuse:
             raise subprocess.CalledProcessError(1, "gh")
+        flag, method, field, body = options
+        assert (flag, field) == ("--method", "--raw-field")
         if method == "POST":
             assert path == "issues/7/comments"
-            self.next += 1
-            self.comments[self.next] = (progress.BOT_LOGIN, body)
+            number = max(self.comments) + 1
         else:
             assert method == "PATCH"
-            self.comments[int(path.removeprefix("issues/comments/"))] = (progress.BOT_LOGIN, body)
+            number = int(path.removeprefix("issues/comments/"))
+            assert number in self.comments
+        self.comments[number] = (progress.BOT_LOGIN, body.removeprefix("body="))
 
     def api_list(self, path):
         assert path == "issues/7/comments?per_page=100"
         return [{"id": number, "user": {"login": login}, "body": body}
                 for number, (login, body) in self.comments.items()]
-
-    def run(self, command, check):
-        assert check and command[:4] == ["gh", "api", "--method", "DELETE"]
-        del self.comments[int(command[4].removeprefix("repos/owner/project/issues/comments/"))]
 
 
 @pytest.fixture
@@ -52,75 +51,89 @@ def issue(monkeypatch):
     issue = Issue()
     monkeypatch.setattr(progress, "api", issue.api)
     monkeypatch.setattr(progress, "api_list", issue.api_list)
-    monkeypatch.setattr(progress.subprocess, "run", issue.run)
-    for name, value in {"ISSUE_NUMBER": "7", "GH_REPO": "owner/project", "GITHUB_RUN_ID": "55",
-                        "GITHUB_SERVER_URL": "https://github.com", "PR_NUMBER": "12"}.items():
+    for name, value in {"ISSUE_NUMBER": "7", "GH_REPO": "owner/project",
+                        "GITHUB_SERVER_URL": "https://github.com"}.items():
         monkeypatch.setenv(name, value)
     return issue
 
 
-def show(monkeypatch, state):
+def show(monkeypatch, state, run, pr="12"):
+    monkeypatch.setenv("GITHUB_RUN_NUMBER", str(run))
+    # IDs are not in order, unlike run numbers.
+    monkeypatch.setenv("GITHUB_RUN_ID", str(1000 - run))
+    # As in the workflow, only an opened PR has a number.
+    monkeypatch.delenv("PR_NUMBER", raising=False)
+    if state in ("opened", "stopped"):
+        monkeypatch.setenv("PR_NUMBER", pr if state == "opened" else "")
     monkeypatch.setattr(sys, "argv", ["progress.py", state])
     progress.main()
 
 
-@pytest.mark.parametrize("end, now, link, step", [
-    ("stopped", "Stopped", RUN, "Check the end of the run log"),
-    ("opened", "PR opened", "https://github.com/owner/project/pull/12", "Follow the PR"),
+def text(run, now, step):
+    return f"<!-- factory-progress {run} -->\n### Factory progress\n\n{now}\n\n**Next:** {step}"
+
+
+WORKING = text(55, f"⏳ **Working** in [this run]({PROJECT}/actions/runs/945)", "Nothing for you to do.")
+
+
+@pytest.mark.parametrize("end, expected", [
+    ("stopped", text(55, f"⛔ **Stopped** in [this run]({PROJECT}/actions/runs/945)",
+                     "Check the end of the run log for the reason.")),
+    ("opened", text(55, f"✅ **PR opened**: [open PR #12]({PROJECT}/pull/12)", "Follow the PR from here.")),
 ])
-def test_one_comment_follows_the_issue(issue, monkeypatch, end, now, link, step):
-    others = dict(issue.comments)
-
-    show(monkeypatch, "waiting")
-    assert "Waiting to start" in issue.shown()[0] and "Add the `ready` label" in issue.shown()[0]
-    show(monkeypatch, "working")
-    assert "Working" in issue.shown()[0] and RUN in issue.shown()[0] and "Nothing" in issue.shown()[0]
-    assert len(issue.shown()) == 1
-    show(monkeypatch, end)
-
-    [body] = issue.shown()
-    assert now in body and link in body and step in body and "Working" not in body
-    assert "Private" not in body
-    assert others.items() <= issue.comments.items()
+def test_one_comment_follows_the_issue(issue, monkeypatch, end, expected):
+    show(monkeypatch, "waiting", 54)
+    assert issue.shown() == text(0, "⏸️ **Waiting to start**", "Add the `ready` label to start the work.")
+    show(monkeypatch, "working", 55)
+    assert issue.shown() == WORKING
+    show(monkeypatch, end, 55)
+    assert issue.shown() == expected
 
 
-def test_a_stop_is_a_new_comment_so_github_notifies(issue, monkeypatch):
-    show(monkeypatch, "working")
-    before = set(issue.comments)
-    show(monkeypatch, "opened")
-    assert set(issue.comments) == before
-    show(monkeypatch, "stopped")
-    assert max(issue.comments) not in before
+@pytest.mark.parametrize("late", ["waiting", "opened", "stopped"])
+def test_an_older_run_never_replaces_a_newer_one(issue, monkeypatch, late):
+    show(monkeypatch, "working", 55)
+    show(monkeypatch, late, 9)
+    assert issue.shown() == WORKING
 
 
-@pytest.mark.parametrize("label", ["ready", "in-progress"])
-def test_waiting_never_replaces_started_work(issue, monkeypatch, label):
-    issue.labels = {label}
-    show(monkeypatch, "waiting")
-    assert not issue.shown()
-
-    issue.labels = set()
-    show(monkeypatch, "working")
-    show(monkeypatch, "waiting")
-    assert "Working" in issue.shown()[0]
+@pytest.mark.parametrize("states", [["waiting", "working"], ["working", "waiting"]])
+def test_waiting_never_blocks_or_hides_started_work(issue, monkeypatch, states):
+    # The waiting run can get the higher number when both events arrive together.
+    for state in states:
+        show(monkeypatch, state, {"waiting": 56, "working": 55}[state])
+    assert issue.shown() == WORKING
+    show(monkeypatch, "opened", 55)
+    assert "PR opened" in issue.shown()
 
 
-def test_the_next_update_repairs_a_failed_one(issue, monkeypatch):
-    show(monkeypatch, "working")
-    issue.refuse = "POST"
+def test_a_new_run_replaces_a_stopped_one(issue, monkeypatch):
+    show(monkeypatch, "stopped", 54)
+    show(monkeypatch, "working", 55)
+    assert issue.shown() == WORKING
+
+
+def test_the_next_update_repairs_a_refused_one(issue, monkeypatch):
+    show(monkeypatch, "waiting", 53)
+    issue.refuse = True
     with pytest.raises(subprocess.CalledProcessError):
-        show(monkeypatch, "stopped")
-    assert "Working" in issue.shown()[0]
+        show(monkeypatch, "stopped", 54)
+    assert "Waiting to start" in issue.shown()
+    issue.refuse = False
+    show(monkeypatch, "working", 55)
+    assert issue.shown() == WORKING
 
-    issue.refuse = ""
-    issue.comments[50] = (progress.BOT_LOGIN, f"{progress.MARK} left over")
-    show(monkeypatch, "working")
-    assert len(issue.shown()) == 1
+
+@pytest.mark.parametrize("states", [[], ["ready"], ["working", "extra"]])
+def test_only_one_known_state_is_accepted(issue, monkeypatch, states):
+    monkeypatch.setattr(sys, "argv", ["progress.py", *states])
+    with pytest.raises(SystemExit):
+        progress.main()
+    assert issue.comments == issue.others
 
 
 @pytest.mark.parametrize("number", ["", "0", "12/files", "x"])
 def test_only_a_pr_number_becomes_a_link(issue, monkeypatch, number):
-    monkeypatch.setenv("PR_NUMBER", number)
     with pytest.raises(SystemExit):
-        show(monkeypatch, "opened")
-    assert not issue.shown()
+        show(monkeypatch, "opened", 55, number)
+    assert issue.comments == issue.others

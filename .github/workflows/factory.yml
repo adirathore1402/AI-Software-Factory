@@ -1,7 +1,7 @@
 name: Factory
 
 # Starts when the owner adds the "ready" label to their own Issue. Progress is shown in one comment
-# on that Issue. A progress step can fail without stopping the work.
+# on that Issue. A failed update never stops the work.
 on:
   workflow_call:
     secrets:
@@ -30,6 +30,10 @@ jobs:
       !contains(github.event.issue.labels.*.name, 'ready') &&
       github.event.sender.id == github.event.repository.owner.id &&
       github.event.issue.user.id == github.event.repository.owner.id
+    # Updates for an Issue run one at a time, so progress.py can tell which run is newer.
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -53,7 +57,8 @@ jobs:
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: python "$FACTORY/progress.py" waiting
+        # A factory pinned before the progress comment has no such script.
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" waiting; fi
 
   start:
     if: >-
@@ -65,35 +70,47 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
       issues: write
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Mark the Issue as in progress
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label blocked --add-label in-progress
+
+  # Runs beside the build, so it cannot stop or delay the agents.
+  # Running only this job again must not hide how the run ended.
+  working:
+    needs: start
+    if: needs.start.outputs.attempt == github.run_attempt
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
         with:
           persist-credentials: false
       - uses: ./.github/actions/get-factory
         if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
-        continue-on-error: true
         with:
           sign-in: 'false'
       - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
-        continue-on-error: true
         with:
           sign-in: 'false'
       - name: Show that the factory is working
-        continue-on-error: true
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: python "$FACTORY/progress.py" working
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" working; fi
 
   # Can call the agents. Cannot change anything in the repo.
   build:
@@ -152,7 +169,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
-      pr: ${{ steps.open.outputs.pr }}
+      number: ${{ steps.open.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,30 +190,28 @@ jobs:
           path: ${{ runner.temp }}
       - name: Open the pull request
         id: open
+        shell: bash
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
-          python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json"
-          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
-          echo "pr=$number" >> "$GITHUB_OUTPUT"
+          # The last line is the link to the new pull request.
+          link=$(python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json" | tee /dev/stderr | tail -n 1)
+          echo "number=${link##*/}" >> "$GITHUB_OUTPUT"
+      - name: Start its tests and review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ steps.open.outputs.number }}
+        run: |
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
-          gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$number"
+          gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$PR_NUMBER"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
-      - name: Show the pull request on the Issue
-        if: ${{ !cancelled() && steps.open.outputs.pr }}
-        continue-on-error: true
-        env:
-          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.open.outputs.pr }}
-        run: python "$FACTORY/progress.py" opened
 
   stopped:
     needs: [start, build, open-pr]
@@ -204,42 +219,54 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
       issues: write
     steps:
       - name: Mark the Issue as blocked
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label in-progress --add-label blocked
+
+  # Comes after "working", even if that failed. A pull request counts even if its checks did not start.
+  finished:
+    needs: [start, working, build, open-pr]
+    if: always() && needs.start.result != 'skipped'
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
         with:
           persist-credentials: false
       - uses: ./.github/actions/get-factory
         if: github.repository == 'adirathore1402/AI-Software-Factory'
         id: factory
-        continue-on-error: true
         with:
           sign-in: 'false'
       - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
         if: github.repository != 'adirathore1402/AI-Software-Factory'
         id: shared
-        continue-on-error: true
         with:
           sign-in: 'false'
-      - name: Show that the factory stopped
-        if: ${{ !needs.open-pr.outputs.pr }}
-        id: progress
-        continue-on-error: true
+      - name: Show how the run ended
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: python "$FACTORY/progress.py" stopped
-      # Also covers a run that stopped after its pull request opened. That progress comment stays.
-      - name: Ask a person to look
-        if: steps.progress.outcome != 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.open-pr.outputs.number }}
+          RESULT: ${{ needs.open-pr.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue comment "$ISSUE_NUMBER" --body "The factory stopped. The reason is at the end of the log: $RUN_URL"
+          if [ ! -f "$FACTORY/progress.py" ]; then
+            # The pinned factory is older than the progress comment, so only report a stop.
+            if [ "$RESULT" != success ]; then
+              gh issue comment "$ISSUE_NUMBER" --body "The factory stopped. The reason is at the end of the log: $RUN_URL"
+            fi
+          elif [ -n "$PR_NUMBER" ]; then
+            python "$FACTORY/progress.py" opened
+          else
+            python "$FACTORY/progress.py" stopped
+          fi

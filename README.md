@@ -188,7 +188,7 @@ with:
 
 The PR installing approval cannot review itself. Run the pinned factory Approver from a separate trusted workflow against the exact setup commit and trusted base. Never run the PR's code in that reviewer. Wait for the actual `Approval bot` status and `test` check. Workflow changes require a local handoff: from a trusted factory checkout, set `GH_REPO` to the project, `PROJECT_DIR` to its trusted default-branch checkout and `PR_NUMBER` to the PR number. Run `python factory/merge_pr.py --check`, then `python factory/merge_pr.py` only when ready. It rechecks approval, tests, outstanding reviews and unresolved threads.
 
-Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, inspect the linked run. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
+Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, open the run linked in the progress comment. If the comment shows an open PR instead, check the PR first. If its tests and review never started, check the Issue's **Factory** run in the Actions tab. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
 
 ### Follow progress on the Issue
 
@@ -201,7 +201,7 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | PR opened | The run opened a PR. | Follow the linked PR. |
 | Stopped | The run ended without a PR. | Check the linked run. |
 
-The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues.
+The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
 ### Keep generated work tied to the request
 
