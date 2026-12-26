@@ -202,8 +202,11 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
                         options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
-                        if (validation and agent == "Spec-Validator") or (assignment and agent == "Approver"):
+                        if validation and agent == "Spec-Validator":
                             client = client.with_options(timeout=60, max_retries=0)
+                        elif agent == "Approver":
+                            client = client.with_options(max_retries=0)
+                            options["max_output_tokens"] = 8192
                         response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":

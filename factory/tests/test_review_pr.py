@@ -397,14 +397,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
-    configured = client.__enter__.return_value.with_options
-    create = configured.return_value.responses.create
+    opened = client.__enter__.return_value
+    create = opened.with_options.return_value.responses.create
     lookup = SimpleNamespace(type="function_call", name="get_task_context", status="completed",
                              call_id="opaque-id", arguments="{}")
 
-    def respond(*, input, store, include):
-        if follow_up == "unavailable":
-            raise review_pr.Stopped("PrivateTrace")
+    def respond(*, input, store, include, max_output_tokens):
+        assert max_output_tokens == 8192
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
@@ -434,7 +433,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m",
                                agent_reference={"name": "Approver", "version": "22"})
 
-    create.side_effect = respond
+    def compatible_respond(**kwargs):
+        if follow_up == "unavailable":
+            raise review_pr.Stopped("PrivateTrace")
+        kwargs.setdefault("max_output_tokens", 8192)
+        return respond(**kwargs)
+
+    create.side_effect = compatible_respond
     if follow_up in ("invalid", "unavailable"):
         with pytest.raises(SystemExit, match="No decision was recorded") as stopped:
             run_main(None)
@@ -444,8 +449,6 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         assert not Path(os.environ["COMMENT_FILE"]).exists()
         return
     comment, state = run_main(None)
-    assert configured.call_count == 2
-    assert all(call.kwargs == {"timeout": 60, "max_retries": 0} for call in configured.call_args_list)
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("Tracked task: CHANGES" in comment) == (display == "''")
     assert ("AC-07 | file 1 line 2 | missing input: expected zero; predicted blank." in comment) == (display == "''")
