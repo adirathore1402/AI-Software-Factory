@@ -83,6 +83,8 @@ def test_separate_hints_for_behavior_and_test_coverage(capsys):
     ("CHANGES", [dict(WRONG, locations=[dict(file=0, line=1)])]),
     ("CHANGES", [dict(WRONG, cause="missing result")]),
     ("CHANGES", [dict(WRONG, locations=[])]),
+    ("CHANGES", [dict(WRONG, situation="missing evidence")]),
+    ("CHANGES", [WRONG, dict(WRONG, predicted="success")]),
 ])
 def test_invalid_structured_findings_block_without_echo_or_retry(decision, failed, capsys):
     ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(dict(decision=decision, failed=failed)))])
@@ -111,7 +113,18 @@ def test_tracked_comment_uses_verified_locations_and_points_to_missing_result():
                    "File numbers start at 1"):
         assert phrase in comment
     assert "private.py" not in comment and "return ''" not in comment and "checked the report" not in comment
-    assert review_pr.with_prior_findings(assignment, comment).endswith("recheck: AC-02, AC-03")
+    assert review_pr.with_prior_findings(assignment, comment).endswith(
+        "recheck: AC-02 (missing input, early return); AC-03 (missing evidence, missing result)")
+
+
+@pytest.mark.parametrize("line", [1, 2, 4])
+def test_missing_result_needs_visible_matching_entry(line):
+    change = Evidence.change("", "<!--\n- AC-01: hidden\n-->\n- AC-02: other\n- AC-01: visible", "")
+    item = dict(WRONG, cause="missing result", situation="missing evidence", impact="unverified result",
+                expected="a reported result", predicted="no result", locations=[dict(file=0, line=line)])
+    ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(dict(decision="CHANGES", failed=[item])))])
+    with pytest.raises(Problem):
+        decide(ask, change, ASSIGNMENT)
 
 
 def test_missing_work_cites_the_assignment_without_inventing_a_location():
@@ -128,7 +141,8 @@ def test_grouped_general_finding_moves_then_clears():
     def review(change, failed, previous=""):
         context = review_pr.with_prior_findings(ASSIGNMENT, previous)
         if previous:
-            assert context.endswith("recheck: general: reliability")
+            assert context.endswith("recheck: general: reliability (missing input, early return)")
+            assert "file 1" not in context
         result = dict(decision="CHANGES" if failed else "APPROVE", failed=failed)
         ask = Mock(side_effect=[turn(READ, "{}"), turn(SUBMIT, json.dumps(result))])
         approved, text = decide(ask, change, context)
@@ -136,7 +150,9 @@ def test_grouped_general_finding_moves_then_clears():
 
     change = Evidence.change("", "", "diff --git a/x b/x\n@@ -1 +1,2 @@\n-old\n+first\n+second")
     item = dict(WRONG, id="reliability", locations=[dict(file=1, line=1), dict(file=1, line=2)])
-    prior = review(change, [item])
+    prior = review(change, [dict(item, locations=item["locations"][:1]),
+                            dict(item, locations=item["locations"][1:], severity="High")])
+    assert "1. [High]" in prior
     assert "CHANGES: 1 blocker" in prior and "general: reliability | file 1 line 1, file 1 line 2" in prior
     moved = Evidence.change("", "", "diff --git a/x b/x\n@@ -1 +7 @@\n-first\n+second")
     with pytest.raises(Problem):

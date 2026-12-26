@@ -23,7 +23,9 @@ Read line 1 of the user message now. It determines the only permitted output:
   For weak or missing tests use undetected regression and predict a wrong result that
   would pass. For missing evidence cite the matching AC entry in the description
   (file 0), use unverified result and choose a reported result/no result for a missing
-  result or a check/no check for a missing check. Never use these calls in other modes.
+  result or a check/no check for a missing check. For disclosure use impact disclosure
+  and expect a redacted value. For metadata use file 0 for description or -1 line 1
+  for title. Never use these calls in other modes.
 - `REVIEW MODE: VERIFIED PRODUCT` on line 1: PRIVATE. Output only a verdict code, never
   SUMMARY or PROBLEMS. Even on success, stop immediately after `DECISION: APPROVE`.
 - Any other first line: ORDINARY. Output the three fields DECISION, SUMMARY, PROBLEMS.

@@ -18,7 +18,7 @@ from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import verified_issue
 from review_findings import Evidence, InvalidReview
 from spec_issues import task_context
-from task_review import AREAS, GENERAL, REASONS, hint
+from task_review import AREAS, CAUSES, GENERAL, REASONS, SITUATIONS, hint
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -129,7 +129,7 @@ def last_review(comments):
 
 
 def with_prior_findings(assignment, previous):
-    """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    """Reconstruct hints from closed vocabularies, never copy a previous location or verdict."""
     assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
     current = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
@@ -142,11 +142,15 @@ def with_prior_findings(assignment, previous):
             return assignment
         rules = []
         for index, entry in enumerate(entries, 1):
-            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| .+ \| .+", entry)
+            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| [^|]+ \| (.+)", entry)
             if not match or match[1] not in assigned | {f"general: {rule}" for rule in GENERAL}:
                 return assignment
-            rules.append(match[1])
-        return assignment + "\nEarlier findings to recheck: " + ", ".join(dict.fromkeys(rules))
+            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[2]]
+            situation = next((s for s in SITUATIONS if match[2].startswith(s + ":")), "missing evidence")
+            if len(causes) != 1:
+                return assignment
+            rules.append(f"{match[1]} ({situation}, {causes[0]})")
+        return assignment + "\nEarlier findings to recheck: " + "; ".join(rules)
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
         r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"

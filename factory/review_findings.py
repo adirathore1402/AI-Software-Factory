@@ -117,7 +117,8 @@ class Evidence:
     def change(cls, title, description, diff):
         paths = {-1: "PR title", 0: "PR description"}
         lines = {(-1, 1): title}
-        lines.update({(0, i): line for i, line in enumerate(description.split("\n"), 1)})
+        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n"), description, flags=re.S)
+        lines.update({(0, i): line for i, line in enumerate(visible.split("\n"), 1)})
         prompt = [f"Title: {title}", "Description:", numbered(description), "Changed files:"]
         file = 0
         line = None

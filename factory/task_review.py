@@ -65,15 +65,34 @@ SCHEMA = fields(decision=choice(("APPROVE", "CHANGES")), failed=many(fields(
 
 
 def findings(items, assigned, evidence, decision):
-    causes = set()
+    grouped = {}
+    predictions = {}
+    for item in items:
+        rule, cause, situation = item["id"], item["cause"], item["situation"]
+        require(rule in assigned or rule in GENERAL)
+        require(item["expected"] != item["predicted"])
+        require((situation == "missing evidence") == (cause in ("missing result", "missing check")))
+        require((cause in ("missing result", "missing check")) == (item["impact"] == "unverified result"))
+        require((cause in ("weak test", "missing test")) == (item["impact"] == "undetected regression"))
+        require((cause == "disclosure") == (item["impact"] == "disclosure"))
+        key = rule, cause, situation, item["expected"], item["predicted"]
+        for location in item["locations"] or [None]:
+            ref = (location["file"], location["line"]) if location else None
+            where = rule, cause, situation, ref
+            require(where not in predictions)
+            predictions[where] = key
+        if key not in grouped:
+            grouped[key] = dict(item, locations=list(item["locations"]))
+        else:
+            first = grouped[key]
+            require(first["impact"] == item["impact"] and first["locations"] and item["locations"])
+            first["locations"].extend(item["locations"])
+            first["severity"] = min(first["severity"], item["severity"], key=SEVERITIES.index)
 
     def render(item):
         rule, cause = item["id"], item["cause"]
         expected, predicted = item["expected"], item["predicted"]
         situation = item["situation"]
-        key = rule, cause, situation, expected, predicted
-        require((rule in assigned or rule in GENERAL) and expected != predicted and key not in causes)
-        causes.add(key)
         refs = []
         locations = item["locations"]
         if not locations:
@@ -81,21 +100,21 @@ def findings(items, assigned, evidence, decision):
             refs.append("assigned requirement")
         for (file, line), text in evidence.references(locations) if locations else ():
             if cause in ("missing result", "missing check"):
-                require(file == 0 and rule in assigned and re.match(rf"^- {rule}:(?:\s|$)", text))
-                require(item["impact"] == "unverified result")
+                require(file == 0 and rule in assigned and re.match(rf"^- {rule}: \S", text))
                 require(situation == "missing evidence" and (expected, predicted) == (
                     ("a reported result", "no result") if cause == "missing result" else ("a check", "no check")))
-            elif cause != "disclosure":
+            elif cause != "disclosure" and rule not in ("description accuracy", "independent review", "scope"):
                 require(file > 0)
             refs.append(f"{evidence.paths[file] if file <= 0 else f'file {file}'} line {line}")
         if cause in ("missing result", "missing check"):
             detail = CAUSES[cause] + " Report the check and the observed result for this criterion."
         elif cause == "disclosure":
-            require(item["impact"] == "disclosure" and predicted in ("a credential", "personal data", "private diagnostics"))
-            detail = f"Remove {predicted} and verify that the output contains only redacted values."
+            require(predicted in ("a credential", "personal data", "private diagnostics"))
+            require(expected == "a redacted value")
+            detail = (f"{situation}: expected {expected}; predicted {predicted}. {CAUSES[cause]} "
+                      f"Impact: disclosure. Fix: Remove {predicted}. Verify only redacted values remain.")
         else:
             if cause in ("weak test", "missing test"):
-                require(item["impact"] == "undetected regression")
                 mismatch = f"{situation}: the checks would allow {predicted} instead of {expected}."
                 fix = f"Add an assertion that rejects {predicted}"
             else:
@@ -106,7 +125,7 @@ def findings(items, assigned, evidence, decision):
         label = rule if rule in assigned else f"general: {rule}"
         return f"{label} | {', '.join(refs)} | {detail}"
 
-    text = report(decision, items, render)
+    text = report(decision, list(grouped.values()), render)
     if items:
         text += "\n\nFile numbers start at 1 in reviewed diff order. Lines refer to the resulting files."
     return text
