@@ -35,7 +35,7 @@ class Stopped(Exception):
 
 
 class RetriesExhausted(Stopped):
-    """The full reason includes private test or review feedback."""
+    """Private test and review feedback must not leave the retry loop."""
 
 
 def recorder():
@@ -124,7 +124,7 @@ def build(ask, request, existing, note=lambda event: None):
         previous = reply
         note("changes")
 
-    raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}", "retries")
+    raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries", "retries")
 
 
 def guard(ask, message):
@@ -317,14 +317,12 @@ def main():
             except (AzureError, OpenAIError):
                 note("stop-azure")
                 raise
-    except RetriesExhausted:
-        raise SystemExit(f"\nSTOPPED: Still not right after {MAX_RETRIES} retries") from None
     except Stopped as reason:
         raise SystemExit(f"\nSTOPPED: {reason}") from None
-    except (AzureError, OpenAIError) as error:
+    except (AzureError, OpenAIError):
         if not connected:
             note("stop-azure")
-        raise SystemExit(f"\nAZURE ERROR: {hide_azure_details(str(error))}") from None
+        raise SystemExit("\nAZURE ERROR: Agent session did not finish") from None
 
     print("\nAPPROVED")
     save(files)

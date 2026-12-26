@@ -80,8 +80,9 @@ def test_blocked_code_is_never_run(monkeypatch):
 def test_risky_code_is_never_run(monkeypatch):
     monkeypatch.setattr(orchestrator, "run_tests", lambda files: pytest.fail("code was run"))
     team = Team(developer=[as_reply({**GOOD, SRC: "import os\n"})])
-    with pytest.raises(orchestrator.Stopped, match="import os"):
+    with pytest.raises(orchestrator.RetriesExhausted, match="after 3 retries"):
         team.build()
+    assert "import os" in team.calls[-1][1].partition("Problems to fix:\n")[2]
     assert team.count("Developer") == 4
 
 
@@ -95,8 +96,9 @@ def test_failed_test_goes_back_to_the_developer():
 
 def test_stops_after_three_retries():
     team = Team(reviewer=[CHANGES])
-    with pytest.raises(orchestrator.Stopped, match="after 3 retries"):
+    with pytest.raises(orchestrator.Stopped, match="after 3 retries") as stopped:
         team.build()
+    assert "private feedback" not in str(stopped.value)
     assert team.count("Developer") == 4
 
 
@@ -163,6 +165,38 @@ def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
     assert "CHANGES: 2 blockers" in feedback and "1. [High] Request line 1" in feedback
     assert ("2. [Medium] `product/src/calculator.py:2` `a + b`, "
             "`product/tests/test_calculator.py:5` `add(2, 3)`") in feedback
+
+
+def test_safe_expression_is_not_lost_because_of_a_comment(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    files = {**GOOD, SRC: GOOD[SRC].rstrip() + "  # `sum`\n"}
+    team = Team(developer=[as_reply(files), as_reply(GOOD)], reviewer=[CHANGES, APPROVE])
+    team.build()
+    feedback = [message for name, message in team.calls if name == "Developer"][1]
+    assert "`product/src/calculator.py:2` `a + b`" in feedback
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "extra", "mixed", "incomplete", "wrong_tool", "bad_json"])
+def test_invalid_approval_operation_never_releases_a_proposal(monkeypatch, fault):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    approval = code()
+    call = approval.output[0]
+    if fault == "duplicate":
+        call.arguments = '{"decision":"CHANGES","decision":"APPROVE","findings":[]}'
+    elif fault == "extra":
+        approval.output.append(call)
+    elif fault == "mixed":
+        approval.output.append(MagicMock(type="message"))
+    elif fault == "incomplete":
+        call.status = "incomplete"
+    elif fault == "wrong_tool":
+        call.name = "github_read"
+    else:
+        call.arguments = "{"
+    team = Team(reviewer=[approval])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Reviewer") == team.count("Developer") == 1
 
 
 def test_unclear_decision_is_asked_again_then_stops():
@@ -748,11 +782,11 @@ def test_connect_signs_out_and_passes_errors_on(foundry, error):
 @pytest.mark.parametrize("error", [AzureError, OpenAIError])
 def test_the_factory_hides_ids_in_azure_errors(foundry, monkeypatch, error):
     account_id = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
-    foundry.client.responses.create.side_effect = error(f"{account_id} was refused")
+    foundry.client.responses.create.side_effect = error(f"{account_id} was refused: private feedback and output")
     monkeypatch.setattr("sys.argv", ["orchestrator.py", "Add add"])
     with pytest.raises(SystemExit) as stopped:
         orchestrator.main()
-    assert str(stopped.value) == "\nAZURE ERROR: [id hidden] was refused"
+    assert str(stopped.value) == "\nAZURE ERROR: Agent session did not finish"
 
 
 def test_tests_cannot_see_the_callers_settings(monkeypatch):

@@ -163,9 +163,10 @@ def code_review(response, evidence):
                 continue
             require(not quote or (quote.strip() and quote in source))
             label = f"`{path}:{line}`" if safe_text(path) else f"file {file} line {line}"
-            if safe_text(source):
-                require(quote.strip())
+            if quote and safe_text(quote):
                 label += f" `{quote}`"
+            else:
+                require(not safe_text(source))
             labels.append(label)
         # User-facing prose is plain text, not agent-supplied Markdown.
         clean = {k: re.sub(r"([\\<>\[\]*_])", r"\\\1", v) for k, v in item.items() if k != "locations"}
