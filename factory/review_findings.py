@@ -74,6 +74,7 @@ def completed_call(response, name, schema):
 SEVERITIES = ("High", "Medium", "Low")
 TEXT = {"type": "string"}
 NUMBER = {"type": "integer"}
+REFERENCE = fields(file=NUMBER, line=NUMBER)
 CODE_TOOL = "submit_code_review"
 CODE_FINDING = fields(
     kind=choice(("code", "missing")),
@@ -111,6 +112,33 @@ class Evidence:
     prompt: str
     paths: dict
     lines: dict
+
+    @classmethod
+    def change(cls, title, description, diff):
+        paths = {-1: "PR title", 0: "PR description"}
+        lines = {(-1, 1): title}
+        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n"), description, flags=re.S)
+        lines.update({(0, i): line for i, line in enumerate(visible.split("\n"), 1)})
+        prompt = [f"Title: {title}", "Description:", numbered(description), "Changed files:"]
+        file = 0
+        line = None
+        for row in diff.split("\n"):
+            if row.startswith("diff --git "):
+                file += 1
+                paths[file] = ""
+                line = None
+                prompt.append(f"File {file}:")
+            elif line is None and file and row.startswith("+++ b/"):
+                paths[file] = row[6:].rstrip("\t")
+            elif match := re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", row):
+                line = int(match[1])
+            elif line is not None and file and row.startswith((" ", "+")):
+                lines[file, line] = row[1:]
+                prompt.append(f"{line}: {row}")
+                line += 1
+                continue
+            prompt.append(row)
+        return cls("\n".join(prompt), paths, lines)
 
     @classmethod
     def proposal(cls, request, files):

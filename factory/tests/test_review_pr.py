@@ -13,7 +13,8 @@ import review_pr
 from checks import Problem
 from orchestrator import Stopped
 
-DIFF = "+def add(a, b):\n+    return a + b\n"
+HEADER = "diff --git a/add.py b/add.py\n--- a/add.py\n+++ b/add.py\n@@ -0,0 +1,2 @@\n"
+DIFF = HEADER + "+def add(a, b):\n+    return a + b\n"
 
 
 def answer(reply):
@@ -379,7 +380,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(spec_issues, "load_spec", lambda key, ref: spec if ref == "abc" else None)
     monkeypatch.setattr(spec_issues, "active", lambda spec, sha: None)
     monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
-    run_main.diff = f"+def report(items):\n+    return sum(items) if items else {display}\n"
+    run_main.diff = HEADER + f"+def report(items):\n+    return sum(items) if items else {display}\n"
     run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
     prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
     run_main.comments = [{"viewerDidAuthor": True, "body": prior}]
@@ -412,7 +413,8 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
             args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else [
-                {"id": "AC-07", "area": "output", "reason": "INCORRECT"}]}
+                dict(id="AC-07", cause="wrong branch", situation="empty input", expected="zero",
+                     predicted="blank", severity="High", impact="incorrect output", locations=[dict(file=1, line=2)])]}
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
@@ -421,11 +423,28 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     comment, state = run_main(None)
     assert [call.kwargs for call in opened.with_options.call_args_list] == [{"max_retries": 0}] * 2
     assert create.call_count == 2 and state == f"state={expected}\n"
-    assert ("CHANGES (AC-07)" in comment) == (display == "''")
-    assert ("AC-07 (output): Correct the behavior" in comment) == (display == "''")
+    assert ("CHANGES: 1 blocker" in comment) == (display == "''")
+    assert ("AC-07 | file 1 line 2 | empty input: expected zero; predicted blank" in comment) == (display == "''")
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "submit_task_review:" in logs
     assert "Marker" not in logs + comment
+
+
+@pytest.mark.parametrize("failure", [Stopped("PrivateMarker"), review_pr.InvalidReview("PrivateMarker")])
+def test_tracked_review_error_records_no_decision(run_main, tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: Required")
+
+    def ask(agent, evidence):
+        assert evidence.lines[1, 2].strip() == "return a + b"
+        raise failure
+
+    with pytest.raises(SystemExit, match="No decision") as stopped:
+        run_main(ask)
+    assert "PrivateMarker" not in str(stopped.value)
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
 
 
 def test_prior_hints_require_host_authorship_and_exact_format():

@@ -21,8 +21,8 @@ from openai import OpenAIError
 import specs
 from checks import Problem
 from orchestrator import hide_azure_details
-from review_findings import CODE_TOOL, code_schema
-from task_review import AREAS, READ, REASONS, SUBMIT
+from review_findings import CODE_TOOL, code_schema, fields
+from task_review import READ, SCHEMA, SUBMIT
 
 FACTORY = Path(__file__).resolve().parent
 REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
@@ -93,23 +93,10 @@ def read_agent(path):
         definition.tools.append(FunctionTool(name=CODE_TOOL, strict=True, parameters=code_schema(),
                                               description="Submit the proposal review with current evidence."))
     if settings["name"] == "Approver":
-        for name, description, fields in [
-            (READ, "Read this tracked task's verified assignment.", {}),
-            (SUBMIT, "Return the tracked decision only after reading the assignment.", {
-                "decision": {"type": "string", "enum": ["APPROVE", "CHANGES"]},
-                "failed": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": False, "required": ["id", "area", "reason"],
-                    "properties": {
-                        "id": {"type": "string"},
-                        "area": {"type": "string", "enum": list(AREAS)},
-                        "reason": {"type": "string", "enum": list(REASONS)},
-                    },
-                }},
-            }),
-        ]:
-            definition.tools.append(FunctionTool(name=name, description=description, strict=True, parameters={
-                "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
-            }))
+        definition.tools.append(FunctionTool(name=READ, strict=True, parameters=fields(),
+                                              description="Read this tracked task's verified assignment."))
+        definition.tools.append(FunctionTool(name=SUBMIT, strict=True, parameters=SCHEMA,
+                                              description="Submit the tracked review after reading the assignment."))
     if settings["name"] == "Spec-Validator":
         definition.tools.append(FunctionTool(
             name=specs.SUBMIT, description="Submit one specification result. Never use for questions.",

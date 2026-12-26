@@ -16,8 +16,9 @@ from github_api import api_list
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import verified_issue
+from review_findings import Evidence, InvalidReview
 from spec_issues import task_context
-from task_review import AREAS, REASONS, hint
+from task_review import AREAS, CAUSES, GENERAL, REASONS, SITUATIONS, hint
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -68,7 +69,7 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
 
     message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
     if assignment:
-        return ask("Approver", message)
+        return ask("Approver", Evidence.change(title, description, diff))
     if previous:
         message += f"\n\nYour last review, of an earlier version:\n{previous}"
     if product:
@@ -128,7 +129,39 @@ def last_review(comments):
 
 
 def with_prior_findings(assignment, previous):
-    """Only carry forward assigned IDs from a complete host-formatted rejection."""
+    """Reconstruct hints from closed vocabularies, never copy a previous location or verdict."""
+    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
+    current = re.fullmatch(
+        re.escape(f"### {CHANGES_HEADING}\n\n") +
+        r"CHANGES: ([1-9]\d*) blockers?\n\n(.+)\n\n"
+        r"File numbers start at 1 in reviewed diff order\. Lines refer to the resulting files\.\n\n"
+        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous, re.DOTALL)
+    if current:
+        entries = current[2].split("\n\n")
+        if str(len(entries)) != current[1]:
+            return assignment
+        rules = []
+        for index, entry in enumerate(entries, 1):
+            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| ([^|]+) \| (.+)", entry)
+            if not match or match[1] not in assigned | {f"general: {rule}" for rule in GENERAL}:
+                return assignment
+            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[3]]
+            if len(causes) != 1:
+                return assignment
+            cause = causes[0]
+            if cause in ("missing check", "missing result"):
+                situation = "missing evidence"
+                location = r"PR description line [1-9][0-9]*"
+            else:
+                situation = match[3].partition(":")[0]
+                if situation not in SITUATIONS:
+                    return assignment
+                location = (r"assigned requirement" if cause in ("missing behavior", "missing test")
+                            else r"(?:file [1-9][0-9]*|PR title|PR description) line [1-9][0-9]*")
+            if not all(re.fullmatch(location, ref) for ref in match[2].split(", ")):
+                return assignment
+            rules.append(f"{match[1]} ({situation}, {cause})")
+        return assignment + "\nEarlier findings to recheck: " + "; ".join(rules)
     match = re.fullmatch(
         re.escape(f"### {CHANGES_HEADING}\n\n") +
         r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
@@ -137,7 +170,6 @@ def with_prior_findings(assignment, previous):
     if not match:
         return assignment
     failed = match[1].split(", ")
-    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
     if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
         return assignment
     if match[2]:
@@ -206,7 +238,11 @@ def main():
                 # Free-form replies can quote even a fragment of a private requirement.
                 explanation = ("Product review passed." if approved else
                                "Product review did not pass. Check the original Issue and the proposed changes.")
+    except InvalidReview:
+        raise SystemExit("Invalid review. No decision was recorded.") from None
     except (Stopped, Problem) as reason:
+        if requirement and isinstance(reason, Stopped):
+            raise SystemExit("Tracked review incomplete. No decision was recorded.") from None
         approved, explanation = False, f"The review stopped: {reason}"
     except (AzureError, OpenAIError) as error:
         if requirement:
