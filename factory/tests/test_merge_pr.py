@@ -83,21 +83,48 @@ def github(monkeypatch):
             return SimpleNamespace(returncode=0)
         if command[1] == "issue":
             fake.issues.append(command[2:])
+            if fake.issue_result and options.get("check"):
+                raise merge_pr.subprocess.CalledProcessError(fake.issue_result, command)
+            if command[2] == "reopen":
+                fake.issue["state"] = "open"
+            if command[-2:] == ["--remove-label", "done"]:
+                fake.issue["labels"] = []
             return SimpleNamespace(returncode=fake.issue_result)
+        if command[1] == "workflow":
+            assert command[-2:] == ["--ref", fake.default_branch]
+            if fake.failures:
+                fake.failures -= 1
+                return SimpleNamespace(returncode=1)
+            fake.started.append(command[3])
+            return SimpleNamespace(returncode=0)
         path = command[2]
         fake.paths.append(path)
         if path.endswith("/dispatches"):
             assert command[3:] == ["--method", "POST", "--raw-field", f"ref={fake.default_branch}",
                                    "--field", "return_run_details=true"]
-            if fake.failures:
+            fake.at_dispatch.append((fake.issue["state"], list(fake.issue["labels"])))
+            if fake.failures and path.endswith("release.yml/dispatches"):
                 fake.failures -= 1
                 fake.started += [path.split("/")[-2]] * fake.answer_lost
-                raise merge_pr.subprocess.CalledProcessError(1, command, stderr="unavailable")
+                reason = "response lost" if fake.answer_lost else "gh: rejected (HTTP 422)"
+                raise merge_pr.subprocess.CalledProcessError(1, command, stderr=reason)
             fake.started.append(path.split("/")[-2])
             answer = {"workflow_run_id": 100 + len(fake.started)}
         elif "/runs?" in path:
-            assert path.endswith("/runs?head_sha=merged&per_page=1")
-            answer = {"workflow_runs": [{"id": 101}] * (path.split("/")[-2] in fake.started)}
+            assert "head_sha=merged" in path and "event=workflow_dispatch" in path
+            if fake.listings:
+                count = fake.listings.pop(0)
+                if count is None:
+                    raise merge_pr.subprocess.CalledProcessError(1, command)
+            else:
+                count = 1
+            name = path.split("/")[-2]
+            answer = {"total_count": count, "workflow_runs": [
+                {"id": 101 + i, "head_sha": "merged", "path": f".github/workflows/{name}",
+                 "actor": {"login": merge_pr.BOT_LOGIN}, "head_branch": fake.default_branch,
+                 "event": "workflow_dispatch"} for i in range(count)]}
+        elif path.endswith("/issues/32"):
+            answer = fake.issue
         elif path == "graphql":
             assert "--paginate" in command and "--slurp" in command
             items = fake.threads if any("reviewThreads" in part for part in command) else fake.reviews
@@ -127,6 +154,8 @@ def github(monkeypatch):
     fake.head = pull()["head"]
     fake.older_pages = []
     fake.answer_lost = False
+    fake.listings, fake.at_dispatch = [], []
+    fake.issue = {"number": 32, "state": "open", "labels": []}
     monkeypatch.setattr(merge_pr.subprocess, "run", run)
     monkeypatch.setattr(merge_pr.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py"])
@@ -383,24 +412,76 @@ def test_an_issue_that_cannot_be_closed_does_not_stop_the_release(github, monkey
     assert github.started == ["release.yml"]
 
 
-def test_tries_again_when_a_release_does_not_start(github):
+@pytest.mark.parametrize("sha", [None, "merged"])
+def test_tries_again_when_a_release_does_not_start(github, sha):
     github.failures = 1
-    merge_pr.start_releases(["release.yml"], "main", "merged")
+    merge_pr.start_releases(["release.yml"], "main", sha)
     assert github.started == ["release.yml"]
 
 
 def test_a_release_whose_answer_was_lost_is_not_started_again(github, monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     github.failures, github.answer_lost = 1, True
+    github.listings = [None, 0, 1]
     merge_pr.start_releases(["release.yml"], "main", "merged")
     assert github.started == ["release.yml"]
     assert (tmp_path / "output").read_text() == 'releases={"release.yml": 101}\n'
 
 
-def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(github):
+@pytest.mark.parametrize("matches", [0, 2])
+def test_an_uncertain_start_is_not_repeated_or_guessed(github, monkeypatch, tmp_path, matches):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    github.failures, github.answer_lost = 1, True
+    github.listings = [matches] * 10
+    with pytest.raises(SystemExit, match="confirm"):
+        merge_pr.start_releases(["release.yml", "release-agents.yml"], "main", "merged")
+    assert github.started == ["release.yml", "release-agents.yml"]
+    assert len(github.at_dispatch) == 2
+    assert (tmp_path / "output").read_text() == 'releases={"release.yml": 0, "release-agents.yml": 102}\n'
+
+
+def test_two_lost_answers_fit_in_the_time_left_after_waiting_for_tests(monkeypatch, tmp_path):
+    clock, starts = [0], []
+    monkeypatch.setattr(merge_pr, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda t: clock.append(t)))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+
+    def github(path, *options, **kwargs):
+        if path.endswith("/dispatches"):
+            name = path.split("/")[2]
+            starts.append(name)
+            if starts.count(name) < 4:
+                raise merge_pr.subprocess.CalledProcessError(1, "gh", stderr="gh: rejected (HTTP 422)")
+            raise merge_pr.subprocess.CalledProcessError(1, "gh", stderr="answer lost")
+        return {"total_count": 0, "workflow_runs": []}
+
+    monkeypatch.setattr(merge_pr, "api", github)
+    with pytest.raises(SystemExit, match="confirm"):
+        merge_pr.start_releases(["api.yml", "web.yml"], "main", "merged")
+    assert starts.count("api.yml") == starts.count("web.yml") == 4
+    assert sum(clock) <= 120
+    assert (tmp_path / "output").read_text() == 'releases={"api.yml": 0, "web.yml": 0}\n'
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_restoring_the_issue_precedes_dispatch_but_cannot_prevent_it(github, monkeypatch, refused):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(merge_pr, "verified_issue", lambda *_: {"number": 32})
+    github.files = [{"filename": "product/app.py"}]
+    github.issue.update(state="closed", labels=[{"name": "done"}])
+    github.issue_result = int(refused)
+    github.failures = 1
+    merge_pr.main()
+    assert github.issues[0] == ["reopen", "32"]
+    if not refused:
+        assert github.at_dispatch == [("open", []), ("open", [])]
+    assert github.started == ["release.yml"]
+
+
+@pytest.mark.parametrize("sha", [None, "merged"])
+def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(github, sha):
     github.failures = 4
     with pytest.raises(SystemExit, match="by hand: gh workflow run release.yml --ref main$"):
-        merge_pr.start_releases(["release.yml", "release-agents.yml"], "main", "merged")
+        merge_pr.start_releases(["release.yml", "release-agents.yml"], "main", sha)
     assert github.started == ["release-agents.yml"]
 
 
@@ -408,7 +489,7 @@ def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(githu
     (True, "product/app.py", 0, False, {"release.yml": 101}),
     (True, "product/app.py", 4, False, {"release.yml": None}),
     (True, "README.md", 0, True, None),
-    (False, "product/app.py", 0, True, {"release.yml": 101}),
+    (False, "product/app.py", 0, True, None),
 ])
 def test_only_a_factory_pr_with_a_release_leaves_its_issue_open(
         github, monkeypatch, tmp_path, built, path, failures, closed, releases):
@@ -424,6 +505,7 @@ def test_only_a_factory_pr_with_a_release_leaves_its_issue_open(
         merge_pr.main()
     assert (["close", "32"] in github.issues) == closed
     assert bool(github.issues) == closed
+    assert github.started == (["release.yml"] if path == "product/app.py" and not failures else [])
     written = output.read_text() if output.exists() else ""
     assert written == (f"releases={json.dumps(releases)}\n" if releases else "")
 

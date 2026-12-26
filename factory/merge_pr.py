@@ -8,6 +8,7 @@ For workflow changes, GitHub Actions checks readiness but leaves the merge to a 
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -132,44 +133,108 @@ def changed_paths(number):
     return {file[key] for file in files for key in ("filename", "previous_filename") if file.get(key)}
 
 
-def started_run(name, sha):
-    """Return the ID of a run of this release for the merge commit. GitHub can start one and lose its answer."""
+def matches_release(run, name, branch, sha):
+    return (run.get("path") == f".github/workflows/{name}" and run.get("event") == "workflow_dispatch"
+            and run.get("head_sha") == sha and run.get("head_branch") == branch
+            and (run.get("actor") or {}).get("login") == BOT_LOGIN)
+
+
+def started_run(name, branch, sha):
+    """Recover a lost answer only for one unambiguous dispatch of this workflow on this merge."""
     try:
-        runs = api(f"actions/workflows/{name}/runs?head_sha={sha}&per_page=1")["workflow_runs"]
-    except subprocess.CalledProcessError:
-        return None
-    return runs[0]["id"] if runs else None
+        page = api(f"actions/workflows/{name}/runs?head_sha={sha}&event=workflow_dispatch&per_page=2", timeout=10)
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        print(f"::warning::Could not look up {name}")
+        return 0
+    runs = page.get("workflow_runs", [])
+    if page.get("total_count") == len(runs) == 1 and matches_release(runs[0], name, branch, sha):
+        return runs[0]["id"]
+    return 0
 
 
-def start_releases(names, branch, sha):
-    """Try each release a few times. One that fails does not stop the others.
+def dispatch(name, branch):
+    """Return a run ID, None for a refusal, or 0 when the start cannot be confirmed."""
+    try:
+        answer = api(f"actions/workflows/{name}/dispatches", "--method", "POST", "--raw-field",
+                     f"ref={branch}", "--field", "return_run_details=true", timeout=10)
+        if isinstance(answer, dict):
+            run = answer.get("workflow_run_id")
+            if type(run) is int and run > 0:
+                return run
+    except subprocess.CalledProcessError as error:
+        # Even a server error can hide a successful dispatch.
+        if re.search(r"\(HTTP (400|401|403|404|409|422|429)\)\s*$", error.stderr or ""):
+            return None
+    except (OSError, json.JSONDecodeError, subprocess.TimeoutExpired):
+        print(f"::warning::No readable answer for {name}")
+    return 0
 
-    Leaves the ID of each run, or null if it did not start, for the job that waits for the releases.
-    """
+
+def receipts(names, branch, sha):
+    """Try every start before retrying refusals. For uncertain starts only repeat reads."""
     runs = dict.fromkeys(names)
+    deadline = time.monotonic() + 120
+    for attempt, wait in enumerate((0, 5, 10, 20, 10, 10, 10)):
+        if all(runs.values()) or (attempt >= 4 and 0 not in runs.values()) or time.monotonic() + wait >= deadline:
+            break
+        time.sleep(wait)
+        for name, run in runs.items():
+            if time.monotonic() + 10 > deadline:
+                return runs
+            if run == 0:
+                runs[name] = started_run(name, branch, sha)
+            elif run is None and attempt < 4:
+                runs[name] = dispatch(name, branch)
+    return runs
+
+
+def untracked_releases(names, branch):
+    failed = []
     for name in names:
-        for wait in (5, 20, 60, 0):
-            try:
-                runs[name] = api(f"actions/workflows/{name}/dispatches", "--method", "POST", "--raw-field",
-                                 f"ref={branch}", "--field", "return_run_details=true")["workflow_run_id"]
-            except subprocess.CalledProcessError as error:
-                print(f"No answer for {name}: {(error.stderr or '').strip()}")
-                time.sleep(wait)
-                runs[name] = started_run(name, sha)
-            if runs[name]:
+        for wait in (5, 20, 60, None):
+            if subprocess.run(["gh", "workflow", "run", name, "--ref", branch]).returncode == 0:
                 print(f"Started {name}")
                 break
-    if runs and (output := os.environ.get("GITHUB_OUTPUT")):
-        with open(output, "a", encoding="utf-8") as results:
-            print(f"releases={json.dumps(runs)}", file=results)
-    failed = [name for name, run in runs.items() if not run]
+            if wait:
+                time.sleep(wait)
+        else:
+            failed.append(name)
+    return failed
+
+
+def start_releases(names, branch, sha=None):
+    """Only a verified product PR passes a merge SHA and needs a receipt for each release."""
+    if sha is None:
+        failed = untracked_releases(names, branch)
+    else:
+        runs = receipts(names, branch, sha)
+        if runs and (output := os.environ.get("GITHUB_OUTPUT")):
+            with open(output, "a", encoding="utf-8") as results:
+                print(f"releases={json.dumps(runs)}", file=results)
+        uncertain = [name for name, run in runs.items() if run == 0]
+        if uncertain:
+            missing = ", ".join(uncertain)
+            raise SystemExit(f"::error::Merged, but could not confirm {missing}. Check Actions before retrying.")
+        failed = [name for name, run in runs.items() if run is None]
     if failed:
         commands = ", ".join(f"gh workflow run {name} --ref {shlex.quote(branch)}" for name in failed)
         raise SystemExit(f"::error::Merged, but not every release started. Run this by hand: {commands}")
 
 
+def keep_open(issue):
+    """GitHub may close the Issue itself. Try again when showing the merge, without blocking dispatch."""
+    try:
+        found = api(f"issues/{issue}", timeout=10)
+        if found["state"] == "closed":
+            subprocess.run(["gh", "issue", "reopen", issue], check=True, timeout=15)
+        if any(label["name"] == "done" for label in found["labels"]):
+            subprocess.run(["gh", "issue", "edit", issue, "--remove-label", "done"], check=True, timeout=15)
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        print(f"::warning::Could not keep issue #{issue} open without done")
+
+
 def close_issues(description):
-    """Close the issues that the pull request names. GitHub does not do it when a workflow merges.
+    """Close the issues that the pull request names.
 
     A problem here is only a warning, so it never stops the releases.
     """
@@ -267,14 +332,16 @@ def main():
         if on_github:
             releases = needed_releases(paths)
             # release_result.py closes the Issue of a factory PR after its releases.
-            if not (built_for and releases):
+            if built_for and releases:
+                keep_open(str(built_for["number"]))
+            else:
                 close_issues(pr["body"] or "")
             if os.environ["GH_REPO"] == FACTORY_REPO and len(paths) == 1 and SPEC_PATH.fullmatch(next(iter(paths))):
                 subprocess.run(
                     ["gh", "workflow", "run", "spec-issues.yml", "--ref", "main", "-f", f"pr={number}"],
                     check=True,
                 )
-            start_releases(releases, pr["base"]["ref"], result["sha"])
+            start_releases(releases, pr["base"]["ref"], result["sha"] if built_for else None)
     finally:
         try:
             clean_up_branch(pr)

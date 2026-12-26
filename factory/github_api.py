@@ -7,9 +7,9 @@ import subprocess
 BOT_LOGIN = "github-actions[bot]"
 
 
-def api(path, *options):
+def api(path, *options, timeout=None):
     command = ["gh", "api", f"repos/{os.environ['GH_REPO']}/{path}", *options]
-    done = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+    done = subprocess.run(command, check=True, capture_output=True, encoding="utf-8", timeout=timeout)
     return json.loads(done.stdout)
 
 

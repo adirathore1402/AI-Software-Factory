@@ -18,7 +18,7 @@ import re
 import sys
 
 from github_api import BOT_LOGIN, api, api_list
-from merge_pr import WAIT_MINUTES, comments, decide, name_reason, rejected
+from merge_pr import WAIT_MINUTES, comments, decide, keep_open, name_reason, rejected, started_run
 from orchestrator import MAX_RETRIES
 
 # The hidden first line has the number of the run that wrote the comment.
@@ -69,7 +69,7 @@ BLOCKS = {
     "waiting": (f"The tests gave no result within {WAIT_MINUTES} minutes.", "Wait until they finish on the PR."),
     "other": ("The merge had another problem.", "Check the PR."),
 }
-# After the merge. merge_pr.py passes on the ID of each release run, or null if it did not start.
+# After the merge. A positive ID is a receipt, null is a refusal and 0 is an uncertain start.
 RELEASE_MINUTES = 40
 RELEASED, NOT_ALL_RELEASED = "🚀 **Released**", "The PR is merged, but not every release worked."
 RELEASES = {
@@ -78,6 +78,9 @@ RELEASES = {
     "failed": "- ⛔ Release failed: ",
     "no-result": f"- ⛔ Release without a result {RELEASE_MINUTES} minutes after the merge: ",
     "not-started": "- ⛔ Release could not be started: ",
+    "checking": "- ⏳ Checking whether the release started: ",
+    "unknown": "- ⛔ No confirmation that this release started: ",
+    "unverified": "- ⛔ The factory could not verify this run for the merged change: ",
 }
 # The result lines that results() can write. Nothing else is copied from the old comment.
 RESULT = re.compile(
@@ -135,11 +138,14 @@ def stop_reason(record):
     return reason.format(tries=len(tries), cause=tries[-1] if tries else ""), step
 
 
-def find_comment(issue):
+def find_comment(issue, before=None):
     """Return the ID of the progress comment, the number of the run that wrote it and its text."""
     for comment in api_list(f"issues/{issue}/comments?per_page=100"):
         mark = MARK.match(comment["body"])
         if mark and comment["user"] and comment["user"]["login"] == BOT_LOGIN:
+            # A failed "PR opened" update can leave the comment on a pre-PR state.
+            if before and comment.get("updated_at") and comment["updated_at"] < before and "/pull/" not in comment["body"]:
+                return comment["id"], int(mark[1]), ""
             return comment["id"], int(mark[1]), comment["body"]
     return 0, 0, ""
 
@@ -171,33 +177,24 @@ def release_lines(project, releases, results):
     """List each release with a link to its run, or to its workflow if it did not start."""
     lines = []
     for name, run in releases.items():
-        result = results.get(name, "running" if run else "not-started")
+        result = results.get(name, "running" if run else "checking" if run == 0 else "not-started")
         page = f"runs/{run}" if run else f"workflows/{name}"
         lines.append(f"{RELEASES[result]}[{name}]({project}/actions/{page})")
     return lines
 
 
-def releases_unfinished(issue, number):
-    """Return False once the comment and the labels show how the releases ended, or if newer work took over."""
-    _, _, shown = find_comment(issue)
-    if shown and f"/pull/{number})" not in shown:
-        return False
-    labels = {label["name"] for label in api(f"issues/{issue}")["labels"]}
-    return "in-review" in labels or not (RELEASED in shown or NOT_ALL_RELEASED in shown)
-
-
-def show_releases(issue, number, releases, results):
-    """Show how every release of the merged PR ended."""
+def show_releases(issue, number, previous, releases, results):
+    """Show how every release ended using the same comment that the final job checked."""
     project = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GH_REPO']}"
-    comment, order, shown = find_comment(issue)
+    comment, order, shown = previous
     link = f"[open PR #{number}]({project}/pull/{number})"
-    if link not in shown:
-        return
     if set(results.values()) == {"released"}:
         now, reason, step = f"{RELEASED}: {link}", "", "Nothing is left to do."
     else:
         now, reason = f"⛔ **Stopped**: {link}", NOT_ALL_RELEASED
         step = "Run each release marked ⛔ again. When all of them work, close this Issue."
+        if "unknown" in results.values() or "unverified" in results.values():
+            step = "Check for an existing run of the merged change before starting another. " + step
     lines = [line for line in shown.splitlines() if RESULT.fullmatch(line) or line == PR_APPROVED]
     lines += [PR_MERGED, *release_lines(project, releases, results)]
     mark = REVIEW_MARK.match(shown)
@@ -206,17 +203,28 @@ def show_releases(issue, number, releases, results):
 
 def follow_pr(state, issue, number, project):
     """Show how a review or a merge attempt ended. Reads the PR again, so a late update is still right."""
-    comment, order, shown = find_comment(issue)
+    releases = json.loads(os.environ.get("RELEASES") or "{}") if state == "merged" else {}
+    pr = api(f"pulls/{number}") if releases else None
+    comment, order, shown = find_comment(issue, pr and pr["created_at"])
     link = f"[open PR #{number}]({project}/pull/{number})"
     # The comment names the PR that belongs to this Issue. A newer run or another PR leaves it alone.
-    if link not in shown:
+    # Only a verified product merge passes releases and may replace a missing comment.
+    if link not in shown and (shown or not releases):
         return
     # Once the releases are shown, any other update about this PR is late.
     if any(line.startswith(tuple(RELEASES.values())) for line in shown.splitlines()):
         return
+    if releases:
+        keep_open(issue)
+        if 0 in releases.values():
+            for name, run in releases.items():
+                if run == 0:
+                    releases[name] = started_run(name, pr["base"]["ref"], pr["merge_commit_sha"])
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print(f"releases={json.dumps(releases)}", file=output)
 
     verdict, reviewed, started = os.environ["REVIEW"], os.environ["SHA"], int(os.environ["STARTED"])
-    pr = api(f"pulls/{number}")
+    pr = pr or api(f"pulls/{number}")
     head = pr["head"]["sha"]
     mark = REVIEW_MARK.match(shown)
     shown_review = int(mark[1]) if mark else 0
@@ -250,11 +258,11 @@ def follow_pr(state, issue, number, project):
                 and any(status["state"] == "success" for status in found))
     lines = [line for line in shown.splitlines() if RESULT.fullmatch(line)]
     lines += [PR_APPROVED] * approved + [PR_MERGED] * pr["merged"]
-    releases = json.loads(os.environ.get("RELEASES") or "{}")
     if pr["merged"] and releases:
         reason, step = "The release is running.", "Nothing for you to do while it runs."
         if not any(releases.values()):
-            reason, step = "No release could be started.", "Wait for the next update of this comment."
+            reason = "Checking for a release." if 0 in releases.values() else "No release could be started."
+            step = "Wait for the next update of this comment."
         lines += release_lines(project, releases, {})
     write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, max(started, shown_review))
 
@@ -270,12 +278,14 @@ def main():
         return follow_pr(state, issue, pr, project)
 
     order = int(os.environ["GITHUB_RUN_NUMBER"])
-    comment, written_by, _ = find_comment(issue)
+    comment, written_by, shown = find_comment(issue)
     # Every new run has a higher number, so an update from an older run is late.
     # Waiting is always the first state. It never replaces a comment, and 0 lets any run replace it.
     waiting = state == "waiting"
     if written_by > order or (waiting and comment):
         return
+    if state == "opened" and f"/pull/{pr})" in shown and (REVIEW_MARK.match(shown) or PR_MERGED in shown):
+        return  # The review or merge was already reported before this job arrived.
     now, step = STATES[state]
     parts = [now.format(
         run=f"{project}/actions/runs/{os.environ['GITHUB_RUN_ID']}", pr=f"{project}/pull/{pr}", number=pr)]

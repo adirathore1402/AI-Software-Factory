@@ -231,6 +231,8 @@ To start it again, open the workflow linked in the comment, choose **Run workflo
 
 If a merged factory PR needs a release from `factory.toml`, its Issue stays open until the release ends. When every needed release works, the Issue gets `done` and is closed. If one could not be started, failed, or has no result 40 minutes after the merge, the comment says which, and the Issue stays open with `blocked`. Run that release again and close the Issue by hand when it works. The factory does not follow it any more. Without a needed release, the Issue gets `done` right after the merge.
 
+The factory checks the first attempt of the expected workflow on the merged commit. If GitHub loses the start confirmation, the factory looks for that run instead of starting another. If the start is still uncertain, or a run does not match the merge, check the linked workflow or run before retrying. Do not duplicate a running release. If only the final Issue update fails, **Re-run failed jobs** uses the saved result instead of following a later release.
+
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
 ### Keep generated work tied to the request
