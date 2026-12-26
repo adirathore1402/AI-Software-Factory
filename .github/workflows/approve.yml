@@ -244,12 +244,13 @@ jobs:
     needs: [review, reviewed, merge]
     if: always() && needs.review.outputs.issue && needs.merge.result != 'skipped'
     outputs:
-      releases: ${{ steps.progress.outputs.releases }}
+      releases: ${{ steps.locate.outputs.releases || steps.progress.outputs.releases }}
     concurrency:
       group: factory-progress-${{ needs.review.outputs.issue }}
       queue: max
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Only an unconfirmed start needs more than one progress update here.
+    timeout-minutes: 45
     permissions:
       actions: read
       checks: read
@@ -284,6 +285,15 @@ jobs:
           SHA: ${{ needs.review.outputs.sha }}
           STARTED: ${{ needs.review.outputs.started }}
         run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" merged; fi
+      - name: Link any releases that appear later
+        id: locate
+        if: always() && needs.merge.outputs.releases && needs.merge.outputs.releases != '{}'
+        env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
+          RELEASES: ${{ steps.progress.outputs.releases || needs.merge.outputs.releases }}
+        run: python "$FACTORY/release_result.py" locate
 
   # Do not hold the Issue's progress group while waiting. Even a failed merge job can have dispatched releases.
   watch:

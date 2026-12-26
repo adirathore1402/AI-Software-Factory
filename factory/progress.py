@@ -72,6 +72,7 @@ BLOCKS = {
 # After the merge. A positive ID is a receipt, null is a refusal and 0 is an uncertain start.
 RELEASE_MINUTES = 40
 RELEASED, NOT_ALL_RELEASED = "🚀 **Released**", "The PR is merged, but not every release worked."
+FINISHING = "Updating the Issue. If this stops, re-run the failed jobs."
 RELEASES = {
     "running": "- ⏳ Release running: ",
     "released": "- ✅ Released: ",
@@ -140,7 +141,7 @@ def stop_reason(record):
 
 def find_comment(issue, before=None):
     """Return the ID of the progress comment, the number of the run that wrote it and its text."""
-    for comment in api_list(f"issues/{issue}/comments?per_page=100"):
+    for comment in api_list(f"issues/{issue}/comments?per_page=100", timeout=10 if before else None):
         mark = MARK.match(comment["body"])
         if mark and comment["user"] and comment["user"]["login"] == BOT_LOGIN:
             # A failed "PR opened" update can leave the comment on a pre-PR state.
@@ -156,8 +157,8 @@ def write_comment(issue, comment, order, parts, step, review=None):
     body = "\n\n".join([title, *filter(None, parts), f"**Next:** {step}"])
     if comment:
         api(f"issues/comments/{comment}", "--method", "PATCH", "--raw-field", f"body={body}")
-    else:
-        api(f"issues/{issue}/comments", "--method", "POST", "--raw-field", f"body={body}")
+        return comment
+    return api(f"issues/{issue}/comments", "--method", "POST", "--raw-field", f"body={body}")["id"]
 
 
 def approvals(sha):
@@ -183,12 +184,17 @@ def release_lines(project, releases, results):
     return lines
 
 
-def show_releases(issue, number, previous, releases, results):
-    """Show how every release ended using the same comment that the final job checked."""
+def show_releases(issue, number, previous, releases, results, *, review=None, finishing=False):
+    """Update the checked comment with running links or the original attempt's saved results."""
     project = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GH_REPO']}"
     comment, order, shown = previous
     link = f"[open PR #{number}]({project}/pull/{number})"
-    if set(results.values()) == {"released"}:
+    if not results:
+        now, reason, step = f"🎉 **Merged**: {link}", "The release is running.", "Nothing for you to do while it runs."
+        if not any(releases.values()):
+            reason = "Checking for a release." if 0 in releases.values() else "No release could be started."
+            step = "Wait for the next update of this comment."
+    elif set(results.values()) == {"released"}:
         now, reason, step = f"{RELEASED}: {link}", "", "Nothing is left to do."
     else:
         now, reason = f"⛔ **Stopped**: {link}", NOT_ALL_RELEASED
@@ -198,7 +204,8 @@ def show_releases(issue, number, previous, releases, results):
     lines = [line for line in shown.splitlines() if RESULT.fullmatch(line) or line == PR_APPROVED]
     lines += [PR_MERGED, *release_lines(project, releases, results)]
     mark = REVIEW_MARK.match(shown)
-    write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, mark and mark[1])
+    return write_comment(issue, comment, order, [now, reason, "\n".join(lines)],
+                         FINISHING if finishing else step, review or (mark and mark[1]))
 
 
 def follow_pr(state, issue, number, project):
@@ -261,14 +268,12 @@ def follow_pr(state, issue, number, project):
     approved = ((pr["merged"] or verdict != "failure") and not rejected(found)
                 and any(status["state"] == "success" for status in found))
     lines = [line for line in shown.splitlines() if RESULT.fullmatch(line)]
-    lines += [PR_APPROVED] * approved + [PR_MERGED] * pr["merged"]
+    lines += [PR_APPROVED] * approved
+    review = max(started, shown_review)
     if pr["merged"] and releases:
-        reason, step = "The release is running.", "Nothing for you to do while it runs."
-        if not any(releases.values()):
-            reason = "Checking for a release." if 0 in releases.values() else "No release could be started."
-            step = "Wait for the next update of this comment."
-        lines += release_lines(project, releases, {})
-    write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, max(started, shown_review))
+        return show_releases(issue, number, (comment, order, "\n".join(lines)), releases, {}, review=review)
+    lines += [PR_MERGED] * pr["merged"]
+    write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, review)
 
 
 def main():

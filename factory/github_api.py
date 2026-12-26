@@ -13,6 +13,6 @@ def api(path, *options, timeout=None):
     return json.loads(done.stdout)
 
 
-def api_list(path, key=None):
-    pages = api(path, "--paginate", "--slurp")
+def api_list(path, key=None, **options):
+    pages = api(path, "--paginate", "--slurp", **options)
     return [item for page in pages for item in (page[key] if key else page)]

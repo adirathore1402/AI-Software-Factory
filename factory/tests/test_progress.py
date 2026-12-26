@@ -48,8 +48,9 @@ class Issue:
             number = int(path.removeprefix("issues/comments/"))
             assert number in self.comments
         self.comments[number] = (progress.BOT_LOGIN, body.removeprefix("body="))
+        return {"id": number}
 
-    def api_list(self, path):
+    def api_list(self, path, *, timeout=None):
         assert path == "issues/7/comments?per_page=100"
         return [{"id": number, "user": {"login": login}, "body": body, "updated_at": self.updated}
                 for number, (login, body) in self.comments.items()]
@@ -242,8 +243,8 @@ def follow(monkeypatch, issue, state, statuses, *, verdict="success", merged=Fal
         f"commits/{reviewed}/statuses?per_page=100": statuses,
     }
     monkeypatch.setattr(progress, "api", lambda path, *options: answers.get(path) or issue.api(path, *options))
-    monkeypatch.setattr(progress, "api_list", lambda path, key=None: (
-        answers[path] if path in answers else issue.api_list(path)))
+    monkeypatch.setattr(progress, "api_list", lambda path, key=None, **kwargs: (
+        answers[path] if path in answers else issue.api_list(path, **kwargs)))
     monkeypatch.setattr(progress, "comments", lambda number: (
         [{"state": "CHANGES_REQUESTED", "author": {"__typename": kind}} for kind in reviews],
         [{"isResolved": resolved}]))
@@ -251,7 +252,9 @@ def follow(monkeypatch, issue, state, statuses, *, verdict="success", merged=Fal
               "REPAIR": "", "BLOCKED": "", **env}
     # A variable that the workflow does not pass to this job is missing.
     passed = yaml.safe_load((FACTORY.parent / ".github/workflows/approve.yml").read_text(encoding="utf-8"))
-    passed = {**passed["env"], **passed["jobs"][state]["steps"][-1]["env"]}
+    steps = passed["jobs"][state]["steps"]
+    writer = next(step for step in steps if step.get("id") == "progress") if state == "merged" else steps[-1]
+    passed = {**passed["env"], **writer["env"]}
     for name, value in values.items():
         monkeypatch.setenv(name, value) if name in passed else monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "argv", ["progress.py", state])
@@ -409,6 +412,7 @@ class Releases:
         self.state, self.labels, self.changes = "open", {"in-review"}, []
         self.override = {}
         self.unavailable = []
+        self.refuse_edit = False
         self.now = datetime.fromisoformat("2030-01-01T10:00:00+00:00").timestamp()
         self.merged = self.now
         monkeypatch.setattr(release_result, "api", self.api)
@@ -452,6 +456,8 @@ class Releases:
         assert check and command[:2] == ["gh", "issue"] and command[3] == "7"
         self.changes.append(command[2])
         if command[2] == "edit":
+            if self.refuse_edit:
+                raise subprocess.CalledProcessError(1, "gh")
             assert command[4:6] == ["--remove-label", "in-review"] and command[6] == "--add-label"
             self.labels.add(command[7])
             for i, part in enumerate(command):
@@ -475,6 +481,16 @@ def release(monkeypatch, releases):
         if output.exists():
             releases = json.loads(output.read_text(encoding="utf-8").removeprefix("releases="))
             output.unlink()
+        if 0 in releases.values():
+            locate = jobs["merged"]["steps"][-1]
+            assert locate["env"]["RELEASES"] == "${{ steps.progress.outputs.releases || needs.merge.outputs.releases }}"
+            monkeypatch.setenv("RELEASES", json.dumps(releases))
+            monkeypatch.setattr(sys, "argv", ["release_result.py", locate["run"].split()[-1]])
+            release_result.main()
+            if output.exists():
+                last = output.read_text(encoding="utf-8").splitlines()[-1]
+                releases = json.loads(last.removeprefix("releases="))
+                output.unlink()
         monkeypatch.setenv("RELEASES", json.dumps(releases))
         monkeypatch.setattr(sys, "argv", ["release_result.py", watch["run"].split()[-1]])
         release_result.main()
@@ -569,6 +585,26 @@ def test_a_temporary_read_error_at_the_deadline_does_not_hide_a_timely_release(i
     assert github.labels == {"done"} and "**Released**" in issue.shown()
 
 
+def test_many_unreadable_runs_leave_time_to_report_every_timeout(issue, monkeypatch):
+    releases = {f"service-{i}.yml": 101 + i for i in range(13)}
+    merge_with(issue, monkeypatch, releases)
+    github = Releases(issue, monkeypatch, {})
+    github.now += 39 * 60 + 50
+
+    def slow(path, **kwargs):
+        if path.startswith("actions/runs/"):
+            github.now += kwargs["timeout"]
+            raise subprocess.TimeoutExpired("gh", kwargs["timeout"])
+        return github.api(path)
+
+    monkeypatch.setattr(release_result, "api", slow)
+    release(monkeypatch, releases)
+    assert github.now < github.merged + 50 * 60
+    for name, run in releases.items():
+        assert f"without a result 40 minutes after the merge: [{name}]({RUNS}/{run})" in issue.shown()
+    assert RERUN in issue.shown() and (github.state, github.labels) == ("open", {"blocked"})
+
+
 @pytest.mark.parametrize("other", [
     {"head_sha": "e" * 40}, {"head_branch": "main"}, {"path": ".github/workflows/other.yml"},
     {"event": "push"}, {"actor": {"login": "someone"}}, {"run_attempt": 2}, {"id": 102},
@@ -619,15 +655,24 @@ def test_stale_done_is_not_evidence_of_a_finished_release(issue, monkeypatch):
     assert (github.state, github.labels) == ("open", {"blocked"})
 
 
-def test_running_the_job_again_leaves_a_finished_issue_alone(issue, monkeypatch):
+def test_a_failed_release_reopens_an_automatically_closed_issue_even_with_a_stale_block(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (0, "failure")})
+    github.state, github.labels = "closed", {"blocked"}
+    release(monkeypatch, {"api.yml": 101})
+    assert RERUN in issue.shown() and (github.state, github.labels) == ("open", {"blocked"})
+
+
+@pytest.mark.parametrize("state, labels", [("closed", set()), ("open", {"in-review"})])
+def test_running_the_job_again_leaves_a_finished_issue_alone(issue, monkeypatch, state, labels):
     merge_with(issue, monkeypatch, {"api.yml": 101})
     github = Releases(issue, monkeypatch, {101: (1, "failure")})
     release(monkeypatch, {"api.yml": 101})
-    before, github.state, github.answers = issue.shown(), "closed", {101: (1, "success")}
-    github.labels.clear()  # The owner has resolved it.
+    before, github.state, github.answers = issue.shown(), state, {101: (1, "success")}
+    github.labels = labels.copy()  # The owner has taken over.
     changes, reads = list(github.changes), github.reads
     release(monkeypatch, {"api.yml": 101})
-    assert (issue.shown(), github.state, github.changes) == (before, "closed", changes)
+    assert (issue.shown(), github.state, github.labels, github.changes) == (before, state, labels, changes)
     assert github.reads == reads
     monkeypatch.delenv("REPORT")
     Path(os.environ["GITHUB_OUTPUT"]).unlink()
@@ -652,6 +697,26 @@ def test_running_the_job_again_repairs_labels_that_were_refused(issue, monkeypat
     release(monkeypatch, {"api.yml": 101})
     assert github.reads == reads
     assert (github.state, github.labels) == ("closed", {"done"})
+
+
+@pytest.mark.parametrize("outcome, initial, target, action", [
+    ("success", "open", "done", "close"), ("failure", "closed", "blocked", "reopen"),
+])
+def test_retry_finishes_an_interrupted_edit_without_relying_on_in_review(
+        issue, monkeypatch, outcome, initial, target, action):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (0, outcome)})
+    github.state, github.labels = initial, {"blocked" if target == "done" else "done"}
+    github.refuse_edit = True
+    with pytest.raises(subprocess.CalledProcessError):
+        release(monkeypatch, {"api.yml": 101})
+    assert github.changes == [action, "edit"] and target not in github.labels
+    github.refuse_edit = False
+    reads = github.reads
+    release(monkeypatch, {"api.yml": 101})
+    assert github.reads == reads and github.changes == [action, "edit", "edit"]
+    assert (github.state, github.labels) == ("closed" if target == "done" else "open", {target})
+    assert ("**Released**" if target == "done" else RERUN) in issue.shown()
 
 
 def test_newer_work_during_the_release_keeps_its_issue(issue, monkeypatch):
@@ -696,10 +761,33 @@ def test_a_late_receipt_is_not_ignored_until_the_deadline(issue, monkeypatch):
     merge_with(issue, monkeypatch, {"api.yml": 0})
     github = Releases(issue, monkeypatch, {101: (2, "success")})
     monkeypatch.setattr(release_result, "started_run", lambda *_: 101 if github.now >= github.merged + 60 else 0)
+
+    def waiting(seconds):
+        if github.now >= github.merged + 60:
+            assert f"Release running: [api.yml]({RUNS}/101)" in issue.shown()
+            assert "Checking whether" not in issue.shown()
+        github.sleep(seconds)
+
+    monkeypatch.setattr(release_result.time, "sleep", waiting)
     release(monkeypatch, {"api.yml": 0})
     assert github.now == github.merged + 120
     assert "**Released**" in issue.shown() and f"{RUNS}/101" in issue.shown()
     assert (github.state, github.labels) == ("closed", {"done"})
+
+
+def test_a_late_link_yields_to_new_work_on_the_issue(issue, monkeypatch):
+    monkeypatch.setattr(progress, "started_run", lambda *_: 0)
+    merge_with(issue, monkeypatch, {"api.yml": 0})
+    github = Releases(issue, monkeypatch, {})
+    before = issue.shown()
+
+    def ready(*_):
+        github.labels = {"ready"}
+        return 101
+
+    monkeypatch.setattr(release_result, "started_run", ready)
+    release(monkeypatch, {"api.yml": 0})
+    assert before == issue.shown() and not github.changes and not github.reads
 
 
 @pytest.mark.parametrize("conclusion, state, label", [("success", "closed", "done"), ("failure", "open", "blocked")])
