@@ -4,12 +4,13 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from azure.core.exceptions import AzureError
-from openai import NotFoundError, OpenAIError
+from openai import BadRequestError, NotFoundError, OpenAIError
 from openai.types.responses import Response, ResponseUsage
 from openai.types.responses.response_usage import InputTokensDetails
 
 import checks
 import orchestrator
+import progress
 from checks import Problem
 
 SRC = "product/src/calculator.py"
@@ -556,6 +557,113 @@ def test_exhausted_retries_keep_feedback_out_of_cli_output(foundry, monkeypatch,
     assert "private failure" not in str(stopped.value) + out + err
     calls = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
     assert [row["retry"] for row in calls if row["name"] == "Developer"] == [0, 1, 2, 3]
+
+
+def refused(kind, code):
+    request = httpx.Request("POST", "https://foundry.invalid")
+    return kind("private details", response=httpx.Response(400, request=request), body={"code": code})
+
+
+def recorded(foundry, monkeypatch, tmp_path, answers, tests=(), existing=None):
+    """Run the agents with these answers after the first ALLOW. Return each saved record."""
+    foundry.client.responses.create.side_effect = [
+        response((None, answer)) if isinstance(answer, str) else answer for answer in [ALLOW, *answers]
+    ]
+    results, output = iter(tests), tmp_path / "output"
+    monkeypatch.setattr("sys.argv", ["orchestrator.py", "Add add"])
+    monkeypatch.setattr(orchestrator, "read_files", lambda: existing or {})
+    monkeypatch.setattr(orchestrator, "save", lambda files: None)
+    monkeypatch.setattr(orchestrator, "run_tests", lambda files: (next(results), "private output"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    try:
+        orchestrator.main()
+        ended = "opened"
+    except SystemExit:
+        ended = "stopped"
+    lines = [line.removeprefix("progress=") for line in output.read_text(encoding="utf-8").splitlines()]
+    monkeypatch.setenv("PROGRESS", lines[-1])
+    assert progress.read_record(ended) == lines[-1].split(" ")
+    return lines
+
+
+@pytest.mark.parametrize("answers, tests, record", [
+    (["1. Plan", as_reply(GOOD), ALLOW, as_reply(GOOD), ALLOW, APPROVE], [False, True],
+     ["plan", "failed", "tested", "approved"]),
+    (["1. Plan", "not JSON", as_reply(GOOD), ALLOW, CHANGES, as_reply(GOOD), ALLOW, APPROVE], [True, True],
+     ["plan", "format", "tested", "changes", "tested", "approved"]),
+    (["1. Plan", *[as_reply(GOOD), ALLOW] * 4], [False] * 4, ["plan", *["failed"] * 4, "stop-retries"]),
+    (["No plan", "No plan"], [], ["stop-no-plan"]),
+    (["1. Plan", as_reply({})], [], ["plan", "stop-no-change"]),
+    (["1. Plan", as_reply(GOOD), BLOCK], [], ["plan", "stop-blocked"]),
+    (["1. Plan", as_reply(GOOD), ALLOW, REJECT], [True], ["plan", "tested", "stop-refused"]),
+    (["1. Plan", as_reply(GOOD), ALLOW, "Fine", "Fine"], [True], ["plan", "tested", "stop-unclear"]),
+    ([AzureError("private details")], [], ["stop-azure"]),
+    ([refused(NotFoundError, "DeploymentNotFound")], [], ["stop-azure"]),
+    (["1. Plan", refused(BadRequestError, "content_filter")], [], ["plan", "stop-blocked"]),
+    (["1. Plan", refused(BadRequestError, "other")], [], ["plan", "stop-azure"]),
+])
+def test_the_record_says_how_the_run_went(foundry, monkeypatch, tmp_path, answers, tests, record):
+    # One line after each result, so an interrupted run keeps what it finished.
+    assert recorded(foundry, monkeypatch, tmp_path, answers, tests) == [
+        " ".join(record[:count]) for count in range(1, len(record) + 1)
+    ]
+
+
+def test_unchanged_files_are_recorded_as_no_change(foundry, monkeypatch, tmp_path):
+    lines = recorded(foundry, monkeypatch, tmp_path, ["1. Plan", as_reply(GOOD)], existing=GOOD)
+    assert lines[-1] == "plan stop-no-change"
+
+
+def test_a_stop_without_a_public_reason_keeps_the_results(foundry, monkeypatch, tmp_path):
+    foundry.__exit__.side_effect = AzureError("private details")
+    tool_call = response()
+    tool_call.output.append(MagicMock(type="function_call"))
+    assert recorded(foundry, monkeypatch, tmp_path, ["1. Plan", tool_call]) == ["plan"]
+
+
+@pytest.mark.parametrize("change, record", [
+    ({"status": "failed"}, "stop-azure"),
+    ({"status": "incomplete", "incomplete_details": MagicMock(reason="content_filter")}, "stop-blocked"),
+])
+def test_a_reply_that_reports_an_azure_problem_is_not_an_unclear_answer(
+    foundry, monkeypatch, tmp_path, change, record
+):
+    reply = response()
+    for name, value in change.items():
+        setattr(reply, name, value)
+    assert recorded(foundry, monkeypatch, tmp_path, [reply, reply]) == [record]
+
+
+@pytest.mark.parametrize("answers, tests, record", [
+    (["1. Plan", as_reply(GOOD), ALLOW, APPROVE], [True], "plan tested approved"),
+    (["1. Plan", *[as_reply(GOOD), ALLOW] * 4], [False] * 4, "plan failed failed failed failed stop-retries"),
+])
+def test_a_failed_sign_out_does_not_change_the_record(foundry, monkeypatch, tmp_path, answers, tests, record):
+    foundry.__exit__.side_effect = AzureError("private details")
+    assert recorded(foundry, monkeypatch, tmp_path, answers, tests)[-1] == record
+
+
+def test_a_connection_that_never_opens_is_recorded(foundry, monkeypatch, tmp_path):
+    foundry.__enter__.side_effect = AzureError("private details")
+    assert recorded(foundry, monkeypatch, tmp_path, []) == ["stop-azure"]
+
+
+def test_the_plan_is_recorded_before_the_code_is_written(monkeypatch, tmp_path):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    team = Team()
+
+    def ask(agent, message):
+        if agent == "Developer":
+            assert output.read_text(encoding="utf-8") == "progress=plan\n"
+        return team(agent, message)
+
+    assert orchestrator.build(ask, "Add add", {}, orchestrator.recorder()) == GOOD
+
+
+def test_a_record_that_cannot_be_saved_does_not_stop_the_agents(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "missing" / "output"))
+    assert orchestrator.build(Team(), "Add add", {}, orchestrator.recorder()) == GOOD
 
 
 def test_the_projects_own_env_file_is_not_used(foundry, monkeypatch, tmp_path):
