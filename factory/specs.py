@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from checks import Problem, check_secrets
-from task_review import completed_call
+from review_findings import InvalidReview, choice, completed_call, fields
 
 SUBMIT = "submit_spec_review"
 RESULTS = ("APPROVE", "SAFETY", "CONTRADICTION", "AMBIGUOUS", "COVERAGE", "FEASIBILITY")
@@ -112,11 +112,9 @@ def candidate(read, base, head):
 
 def decision(response):
     try:
-        _, fields = completed_call(response, SUBMIT)
-        if fields.keys() != {"result"} or fields["result"] not in RESULTS:
-            raise ValueError("Unexpected result")
-        return fields["result"]
-    except (ValueError, RecursionError, AttributeError, TypeError):
+        _, data = completed_call(response, SUBMIT, fields(result=choice(RESULTS)))
+        return data["result"]
+    except InvalidReview:
         raise Problem("Spec Validator returned an invalid decision.") from None
 
 

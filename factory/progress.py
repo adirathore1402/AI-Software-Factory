@@ -1,6 +1,7 @@
 """Show where an Issue is, in one comment on the Issue. Runs on GitHub only.
 
-python factory/progress.py waiting|working|opened|stopped
+python factory/progress.py waiting|working|opened|stopped   for a factory run
+python factory/progress.py reviewed|merged                  for its PR, after a review or a merge attempt
 
 The comment is built only from the fixed text below, try numbers and links to the run and the PR.
 The workflow runs the updates for an Issue one at a time.
@@ -14,10 +15,13 @@ import re
 import sys
 
 from github_api import BOT_LOGIN, api, api_list
+from merge_pr import WAIT_MINUTES, comments, decide, name_reason, rejected
 from orchestrator import MAX_RETRIES
 
 # The hidden first line has the number of the run that wrote the comment.
 MARK = re.compile(r"<!-- factory-progress ([0-9]+) -->\n")
+# After a review, the second line has the time when that review started.
+REVIEW_MARK = re.compile(r"<!-- factory-progress [0-9]+ -->\n<!-- factory-review ([0-9]+) -->\n")
 STATES = {
     "waiting": ("⏸️ **Waiting to start**", "Add the `ready` label to start the work."),
     "working": ("⏳ **Working** in [this run]({run})", "Nothing for you to do."),
@@ -44,6 +48,30 @@ REASONS = {
     "not-opened": ("The code was approved, but its PR could not be opened.", CHECK),
     "unknown": ("The reason is not known.", CHECK),
 }
+NO_RESULTS = "The results are not available."
+
+# After the PR is opened. approve.yml passes the verdict, the kind of change that the Approver agent asked
+# for, and the name that leave_reason() gave to what stopped the merge.
+PR_APPROVED, PR_MERGED = "- ✅ Approved by the Approver agent", "- ✅ Merged"
+CHANGES = {
+    "tests": "The Approver agent found the tests too weak.",
+    "behavior": "The Approver agent found that the code does not do what the Issue asks.",
+    "other": "The Approver agent asked for changes that a person needs to check.",
+}
+BLOCKS = {
+    "person": ("A person asked for changes.", "Settle them on the PR."),
+    "comment": ("A comment on the PR is unresolved.", "Resolve it."),
+    "no-verdict": ("The review broke off without a verdict.", "Check the PR."),
+    "tests": ("The tests failed.", "Fix what failed on the PR."),
+    "waiting": (f"The tests gave no result within {WAIT_MINUTES} minutes.", "Wait until they finish on the PR."),
+    "other": ("The merge had another problem.", "Check the PR."),
+}
+# The result lines that results() can write. Nothing else is copied from the old comment.
+RESULT = re.compile(
+    "- ✅ (Plan made|Tests passed|Approved by the Reviewer agent)"
+    f"|- 🔁 Try [1-9][0-9]* failed: ({'|'.join(FAILED_TRIES.values())})"
+    f"|{re.escape(NO_RESULTS)}"
+)
 
 # Every order orchestrator.py can record. "tested" comes before "changes", "approved" and "refused".
 FAILED = "( format| failed| tested changes)"
@@ -67,7 +95,7 @@ def read_record(state):
 
 def results(record):
     if record is None:
-        return ["The results are not available."]
+        return [NO_RESULTS]
     lines = []
     for name in record:
         if name == "plan":
@@ -95,43 +123,110 @@ def stop_reason(record):
 
 
 def find_comment(issue):
-    """Return the ID of the progress comment and the number of the run that wrote it, or two zeros."""
+    """Return the ID of the progress comment, the number of the run that wrote it and its text."""
     for comment in api_list(f"issues/{issue}/comments?per_page=100"):
         mark = MARK.match(comment["body"])
         if mark and comment["user"] and comment["user"]["login"] == BOT_LOGIN:
-            return comment["id"], int(mark[1])
-    return 0, 0
+            return comment["id"], int(mark[1]), comment["body"]
+    return 0, 0, ""
 
 
-def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in STATES:
-        raise SystemExit("Expected waiting, working, opened or stopped")
-    issue, order = os.environ["ISSUE_NUMBER"], int(os.environ["GITHUB_RUN_NUMBER"])
-    project = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GH_REPO']}"
-    pr = os.environ.get("PR_NUMBER", "")
-    if sys.argv[1] == "opened" and not re.fullmatch("[1-9][0-9]*", pr):
-        raise SystemExit("Expected a PR number")
-
-    comment, written_by = find_comment(issue)
-    # Every new run has a higher number, so an update from an older run is late.
-    # Waiting is always the first state. It never replaces a comment, and 0 lets any run replace it.
-    waiting = sys.argv[1] == "waiting"
-    if written_by > order or (waiting and comment):
-        return
-    now, step = STATES[sys.argv[1]]
-    now = now.format(run=f"{project}/actions/runs/{os.environ['GITHUB_RUN_ID']}", pr=f"{project}/pull/{pr}", number=pr)
-    parts = [f"<!-- factory-progress {0 if waiting else order} -->\n### Factory progress", now]
-    if sys.argv[1] in ("opened", "stopped"):
-        record = read_record(sys.argv[1])
-        if sys.argv[1] == "stopped":
-            reason, step = stop_reason(record or [])
-            parts.append(reason)
-        parts.append("\n".join(results(record)))
-    body = "\n\n".join([*filter(None, parts), f"**Next:** {step}"])
+def write_comment(issue, comment, order, parts, step, review=None):
+    marks = f"<!-- factory-progress {order} -->\n" + (f"<!-- factory-review {review} -->\n" if review else "")
+    title = f"{marks}### Factory progress"
+    body = "\n\n".join([title, *filter(None, parts), f"**Next:** {step}"])
     if comment:
         api(f"issues/comments/{comment}", "--method", "PATCH", "--raw-field", f"body={body}")
     else:
         api(f"issues/{issue}/comments", "--method", "POST", "--raw-field", f"body={body}")
+
+
+def approvals(sha):
+    """Return the Approval bot's own results for a commit, newest first."""
+    return [status for status in api_list(f"commits/{sha}/statuses?per_page=100")
+            if status["context"] == "Approval bot" and (status["creator"] or {}).get("login") == BOT_LOGIN]
+
+
+def blocker(pr, statuses, sha):
+    """Return the fixed name for what stops the PR now, for an attempt or a review that broke off."""
+    reviews, threads = comments(pr["number"])
+    checks = api_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+    return name_reason(decide(pr, reviews, threads, statuses, checks)[1])
+
+
+def follow_pr(state, issue, number, project):
+    """Show how a review or a merge attempt ended. Reads the PR again, so a late update is still right."""
+    comment, order, shown = find_comment(issue)
+    link = f"[open PR #{number}]({project}/pull/{number})"
+    # The comment names the PR that belongs to this Issue. A newer run or another PR leaves it alone.
+    if link not in shown:
+        return
+
+    verdict, reviewed, started = os.environ["REVIEW"], os.environ["SHA"], int(os.environ["STARTED"])
+    pr = api(f"pulls/{number}")
+    head = pr["head"]["sha"]
+    mark = REVIEW_MARK.match(shown)
+    shown_review = int(mark[1]) if mark else 0
+    if not pr["merged"]:
+        # A newer review reports itself, so this update is late.
+        if started < shown_review:
+            return
+        if head != reviewed and any(status["state"] != "pending" for status in approvals(head)):
+            return
+    found = approvals(head if pr["merged"] else reviewed)
+
+    reason, step = "", "Nothing for you to do while it runs."
+    if pr["merged"]:
+        now, step = f"🎉 **Merged**: {link}", "Nothing is left to do."
+    elif verdict == "success" and state == "reviewed":
+        now = f"✅ **Approved**: {link}. The merge attempt has started."
+    elif verdict == "failure":
+        now, step = f"⛔ **Stopped**: {link}", "Push a correction to the PR."
+        reason = CHANGES.get(os.environ["REPAIR"], CHANGES["other"])
+    else:
+        # A merge attempt says itself what stopped it, because the PR can have changed since then.
+        cause = os.environ.get("BLOCKED") or blocker(pr, found, reviewed)
+        if state == "reviewed" and cause not in ("person", "comment"):
+            cause = "no-verdict"
+        now, (reason, fix) = f"⛔ **Stopped**: {link}", BLOCKS.get(cause, BLOCKS["other"])
+        step = (f"{fix} Then start the [approval workflow]({project}/actions/workflows/approve.yml) again "
+                f"with PR number {number}.")
+
+    # After a merge this can be a late update about another commit, so its verdict does not count.
+    approved = ((pr["merged"] or verdict != "failure") and not rejected(found)
+                and any(status["state"] == "success" for status in found))
+    lines = [line for line in shown.splitlines() if RESULT.fullmatch(line)]
+    lines += [PR_APPROVED] * approved + [PR_MERGED] * pr["merged"]
+    write_comment(issue, comment, order, [now, reason, "\n".join(lines)], step, max(started, shown_review))
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in (*STATES, "reviewed", "merged"):
+        raise SystemExit("Expected waiting, working, opened, stopped, reviewed or merged")
+    state, issue, pr = sys.argv[1], os.environ["ISSUE_NUMBER"], os.environ.get("PR_NUMBER", "")
+    project = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GH_REPO']}"
+    if state in ("opened", "reviewed", "merged") and not re.fullmatch("[1-9][0-9]*", pr):
+        raise SystemExit("Expected a PR number")
+    if state not in STATES:
+        return follow_pr(state, issue, pr, project)
+
+    order = int(os.environ["GITHUB_RUN_NUMBER"])
+    comment, written_by, _ = find_comment(issue)
+    # Every new run has a higher number, so an update from an older run is late.
+    # Waiting is always the first state. It never replaces a comment, and 0 lets any run replace it.
+    waiting = state == "waiting"
+    if written_by > order or (waiting and comment):
+        return
+    now, step = STATES[state]
+    parts = [now.format(
+        run=f"{project}/actions/runs/{os.environ['GITHUB_RUN_ID']}", pr=f"{project}/pull/{pr}", number=pr)]
+    if state in ("opened", "stopped"):
+        record = read_record(state)
+        if state == "stopped":
+            reason, step = stop_reason(record or [])
+            parts.append(reason)
+        parts.append("\n".join(results(record)))
+    write_comment(issue, comment, 0 if waiting else order, parts, step)
 
 
 if __name__ == "__main__":

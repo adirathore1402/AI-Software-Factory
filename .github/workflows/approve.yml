@@ -60,6 +60,11 @@ jobs:
       cancel-in-progress: true
     outputs:
       state: ${{ steps.review.outputs.state }}
+      # Only for the progress comment on the Issue of a PR that the factory opened.
+      issue: ${{ steps.pr.outputs.issue }}
+      sha: ${{ steps.pr.outputs.sha }}
+      started: ${{ steps.pr.outputs.started }}
+      repair: ${{ steps.review.outputs.repair }}
     environment: factory
     permissions:
       contents: read
@@ -68,19 +73,15 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
-      # The pull request is only downloaded to compare it, and never run.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-          persist-credentials: false
+      # Comes first, so the Issue also shows a review that breaks off in a later step.
       - name: Mark the check as waiting
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_HEAD: ${{ inputs.revision }}
         run: |
-          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,isDraft)
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          pr=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefName,headRefOid,isDraft)
           test "$(jq -r .baseRefName <<< "$pr")" = "$DEFAULT_BRANCH" || { echo "::error::Expected the default branch"; exit 1; }
           sha=$(jq -er .headRefOid <<< "$pr")
           if [ -n "$EXPECTED_HEAD" ]; then
@@ -88,8 +89,19 @@ jobs:
             test "$(jq -r .isDraft <<< "$pr")" = false
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          jq -r '.headRefName | capture("^agent/issue-(?<issue>[1-9][0-9]*)$") | "issue=\(.issue)"' <<< "$pr" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/statuses/$sha" --silent -f context="Approval bot" \
             -f state=pending -f description="Reviewing" -f target_url="$RUN_URL"
+      # The pull request is only downloaded to compare it, and never run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh auth setup-git
           git fetch --quiet origin "refs/pull/$PR_NUMBER/head"
       - uses: ./.github/actions/get-factory
@@ -136,7 +148,10 @@ jobs:
 
   merge:
     needs: review
-    if: needs.review.outputs.state == 'success' && github.event.pull_request.draft != true
+    # The script never merges a draft. For a factory PR it still runs, to say so on the Issue.
+    if: >-
+      needs.review.outputs.state == 'success' &&
+      (github.event.pull_request.draft != true || needs.review.outputs.issue)
     runs-on: ubuntu-24.04
     # The script waits up to 15 minutes for the tests.
     timeout-minutes: 20
@@ -144,6 +159,10 @@ jobs:
     concurrency:
       group: merge-${{ github.event.pull_request.number || inputs.pr }}
       cancel-in-progress: false
+      queue: max
+    outputs:
+      # A fixed name for what stopped the merge.
+      blocked: ${{ steps.merge.outputs.blocked }}
     permissions:
       actions: write
       checks: read
@@ -167,7 +186,94 @@ jobs:
         with:
           sign-in: 'false'
       - name: Merge and start the needed releases
+        id: merge
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.review.outputs.sha }}
         run: python "$FACTORY/merge_pr.py"
+
+  # Both jobs update the progress comment on the Issue. They cannot stop or delay the review or the merge.
+  # They also run if this run is cancelled. STARTED tells a late update from a newer one.
+  reviewed:
+    needs: review
+    if: always() && needs.review.outputs.issue
+    concurrency:
+      group: factory-progress-${{ needs.review.outputs.issue }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Show how the review ended
+        env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
+          REPAIR: ${{ needs.review.outputs.repair }}
+          # An approval counts, and starts the merge job, only once it is published on the commit.
+          REVIEW: ${{ (needs.review.result == 'success' || needs.review.outputs.state == 'failure') && needs.review.outputs.state || '' }}
+          SHA: ${{ needs.review.outputs.sha }}
+          STARTED: ${{ needs.review.outputs.started }}
+        # A factory pinned before the progress comment has no such script.
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" reviewed; fi
+
+  # Comes after "reviewed", even if that failed.
+  merged:
+    needs: [review, reviewed, merge]
+    if: always() && needs.review.outputs.issue && needs.merge.result != 'skipped'
+    concurrency:
+      group: factory-progress-${{ needs.review.outputs.issue }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Show how the merge attempt ended
+        env:
+          BLOCKED: ${{ needs.merge.outputs.blocked }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
+          REVIEW: ${{ needs.review.outputs.state }}
+          SHA: ${{ needs.review.outputs.sha }}
+          STARTED: ${{ needs.review.outputs.started }}
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" merged; fi
