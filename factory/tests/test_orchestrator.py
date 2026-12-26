@@ -12,6 +12,7 @@ import checks
 import orchestrator
 import progress
 from checks import Problem
+from review_replies import code, finding
 
 SRC = "product/src/calculator.py"
 TEST = "product/tests/test_calculator.py"
@@ -21,9 +22,10 @@ GOOD = {
 }
 BROKEN = {**GOOD, SRC: "def add(a, b):\n    return a - b\n"}
 ALLOW, BLOCK = "DECISION: ALLOW\nREASON: ok", "DECISION: BLOCK\nREASON: no"
-APPROVE = "DECISION: APPROVE\nREASON: ok\nPROBLEMS: none"
-CHANGES = "DECISION: CHANGES\nREASON: no\nPROBLEMS: 1. Fix it"
-REJECT = "DECISION: REJECT\nREASON: wrong feature\nPROBLEMS: 1. All of it"
+APPROVE = code()
+ISSUE = finding(locations=[dict(file=1, line=2, quote="a + b")], impact="private feedback")
+CHANGES = code(ISSUE)
+REJECT = code(ISSUE, decision="REJECT")
 
 
 def as_reply(files):
@@ -78,8 +80,9 @@ def test_blocked_code_is_never_run(monkeypatch):
 def test_risky_code_is_never_run(monkeypatch):
     monkeypatch.setattr(orchestrator, "run_tests", lambda files: pytest.fail("code was run"))
     team = Team(developer=[as_reply({**GOOD, SRC: "import os\n"})])
-    with pytest.raises(orchestrator.Stopped, match="import os"):
+    with pytest.raises(orchestrator.RetriesExhausted, match="after 3 retries"):
         team.build()
+    assert "import os" in team.calls[-1][1].partition("Problems to fix:\n")[2]
     assert team.count("Developer") == 4
 
 
@@ -93,8 +96,9 @@ def test_failed_test_goes_back_to_the_developer():
 
 def test_stops_after_three_retries():
     team = Team(reviewer=[CHANGES])
-    with pytest.raises(orchestrator.Stopped, match="after 3 retries"):
+    with pytest.raises(orchestrator.Stopped, match="after 3 retries") as stopped:
         team.build()
+    assert "private feedback" not in str(stopped.value)
     assert team.count("Developer") == 4
 
 
@@ -103,6 +107,117 @@ def test_reject_stops_without_a_retry():
     with pytest.raises(orchestrator.Stopped, match="rejected"):
         team.build()
     assert team.count("Developer") == 1
+
+
+def test_private_feedback_shows_weak_check_and_counterexample_only_to_developer(monkeypatch, capsys):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, "private diagnostics"))
+    path = "product/tests/test_cart.py"
+    weak = "\n" * 26 + "assert isinstance(discount, int)"
+    issue = finding(locations=[dict(file=2, line=27, quote="isinstance(discount, int)")],
+                    rule="Discount", situation="10 items", expected="5", predicted="zero would pass",
+                    cause="Checks only the type", impact="Wrong discount goes unnoticed",
+                    correction="Check the amount", verification="10 items give 5")
+    team = Team(developer=[as_reply({SRC: "discount = 5", path: weak}), as_reply({path: "assert discount == 5"})],
+                reviewer=[code(issue), code()])
+    assert team.build()[path] == "assert discount == 5"
+    feedback = [message for name, message in team.calls if name == "Developer"][1]
+    assert feedback.partition("Problems to fix:\n")[2] == (
+        "CHANGES: 1 blocker\n\n1. [Medium] `product/tests/test_cart.py:27` `isinstance(discount, int)`"
+        " - Discount. 10 items: expected 5; predicted zero would pass. Cause: Checks only the type."
+        " Impact: Wrong discount goes unnoticed. Fix: Check the amount. Verify: 10 items give 5.")
+    assert "private diagnostics" not in feedback and "zero would pass" not in capsys.readouterr().out
+    current, _, prior = team.calls[-1][1].partition("Earlier findings")
+    assert "assert discount == 5" in current and "isinstance" not in current and "zero would pass" in prior
+
+
+def test_reviewer_cannot_reuse_old_citation_after_a_correction(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    team = Team(developer=[as_reply(GOOD), as_reply(BROKEN)], reviewer=[CHANGES, CHANGES])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Reviewer") == team.count("Developer") == 2
+
+
+@pytest.mark.parametrize("reply", [
+    code(decision="CHANGES"), code(decision="REJECT"), code(ISSUE, decision="APPROVE"),
+    code(finding()), code(finding(locations=[])), code(finding(locations=[dict(file=9, line=1, quote="def")])),
+    code(finding(locations=[dict(file=1, line=12, quote="def")])), code(finding(verification="")),
+    code(finding(locations=[dict(file=1, line=2, quote="")])), "DECISION: CHANGES",
+    code(ISSUE, dict(ISSUE, cause=ISSUE["cause"].upper())), code(dict(ISSUE, predicted="")),
+    code(dict(ISSUE, locations=[dict(file=True, line=2, quote="a + b")])),
+    code(dict(ISSUE, locations=[dict(file=0, line=1, quote="")])),
+    code(dict(ISSUE, kind="missing")),
+])
+def test_bad_review_stops_before_retry(monkeypatch, reply):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    team = Team(reviewer=[reply])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Developer") == team.count("Reviewer") == 1
+
+
+def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    missing = finding(kind="missing", cause="Missing requested behavior", severity="High",
+                      locations=[dict(file=0, line=2, quote="")])
+    repeated = dict(ISSUE, locations=[*ISSUE["locations"], dict(file=2, line=5, quote="add(2, 3)")])
+    low = finding(severity="Low", cause="Misleading function name",
+                  locations=[dict(file=1, line=1, quote="def add")])
+    team = Team(reviewer=[code(low, repeated, missing), APPROVE])
+    orchestrator.build(team, "Add two values.\r\nAlso support a third.", {})
+    message = [message for name, message in team.calls if name == "Developer"][1]
+    feedback = message.partition("Problems to fix:\n")[2]
+    assert [entry.partition(" - ")[0] for entry in feedback.split("\n\n")] == [
+        "CHANGES: 3 blockers",
+        "1. [High] Request line 2",
+        "2. [Medium] `product/src/calculator.py:2` `a + b`, `product/tests/test_calculator.py:5` `add(2, 3)`",
+        "3. [Low] `product/src/calculator.py:1` `def add`",
+    ]
+
+
+def test_citation_withholds_unsafe_expression_but_keeps_its_location(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    files = {**GOOD, SRC: GOOD[SRC].rstrip() + "  # https://example.org/private\n"}
+    ref = dict(file=1, line=2, quote="https://example.org/private")
+    team = Team(developer=[as_reply(files), as_reply(GOOD)],
+                reviewer=[code(dict(ISSUE, locations=[ref])), APPROVE])
+    team.build()
+    message = [text for name, text in team.calls if name == "Developer"][1]
+    feedback = message.partition("Problems to fix:\n")[2]
+    assert "`product/src/calculator.py:2` (expression withheld)" in feedback
+    assert ref["quote"] not in feedback
+
+
+def test_safe_expression_is_not_lost_because_of_a_comment(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    files = {**GOOD, SRC: GOOD[SRC].rstrip() + "  # `sum`\n"}
+    team = Team(developer=[as_reply(files), as_reply(GOOD)], reviewer=[CHANGES, APPROVE])
+    team.build()
+    feedback = [message for name, message in team.calls if name == "Developer"][1]
+    assert "`product/src/calculator.py:2` `a + b`" in feedback
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "extra", "mixed", "incomplete", "wrong_tool", "bad_json"])
+def test_invalid_approval_operation_never_releases_a_proposal(monkeypatch, fault):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    approval = code()
+    call = approval.output[0]
+    if fault == "duplicate":
+        call.arguments = '{"decision":"CHANGES","decision":"APPROVE","findings":[]}'
+    elif fault == "extra":
+        approval.output.append(call)
+    elif fault == "mixed":
+        approval.output.append(MagicMock(type="message"))
+    elif fault == "incomplete":
+        call.status = "incomplete"
+    elif fault == "wrong_tool":
+        call.name = "github_read"
+    else:
+        call.arguments = "{"
+    team = Team(reviewer=[approval])
+    with pytest.raises(orchestrator.Stopped, match="invalid evidence"):
+        team.build()
+    assert team.count("Reviewer") == team.count("Developer") == 1
 
 
 def test_unclear_decision_is_asked_again_then_stops():
@@ -300,6 +415,14 @@ def test_only_question_mode_receives_function_calls(foundry):
         ask("Planner", "Plan this")
     with orchestrator.connect(question=True) as ask:
         assert ask("Planner", "FACTORY QUESTION") is result
+
+
+def test_proposal_tool_is_not_executed_by_the_approver_or_question_host(foundry):
+    foundry.client.responses.create.return_value = APPROVE
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
+        ask("Approver", "REVIEW MODE: PROPOSAL\n")
+    with orchestrator.connect(question=True) as ask:
+        assert ask("Reviewer", "FACTORY QUESTION\n{}") is APPROVE
 
 
 @pytest.mark.parametrize("agent,options", [
@@ -528,9 +651,10 @@ def test_failed_call_propagates_without_logging_exception_details(foundry, capsy
 
 
 def test_trace_counts_only_actual_retries(foundry, capsys, monkeypatch):
-    answers = [ALLOW, "unclear", "1. Plan", as_reply(GOOD), ALLOW, CHANGES + " private feedback",
+    answers = [ALLOW, "unclear", "1. Plan", as_reply(GOOD), ALLOW, CHANGES,
                as_reply(GOOD), ALLOW, APPROVE]
-    foundry.client.responses.create.side_effect = [response((None, text)) for text in answers]
+    foundry.client.responses.create.side_effect = [response((None, text)) if isinstance(text, str) else text
+                                                  for text in answers]
     monkeypatch.setattr(orchestrator, "run_tests", lambda files: (True, "private test output"))
     with orchestrator.connect() as ask:
         assert orchestrator.build(ask, "Add add", {}) == GOOD
@@ -687,11 +811,11 @@ def test_connect_signs_out_and_passes_errors_on(foundry, error):
 @pytest.mark.parametrize("error", [AzureError, OpenAIError])
 def test_the_factory_hides_ids_in_azure_errors(foundry, monkeypatch, error):
     account_id = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
-    foundry.client.responses.create.side_effect = error(f"{account_id} was refused")
+    foundry.client.responses.create.side_effect = error(f"{account_id} was refused: private feedback and output")
     monkeypatch.setattr("sys.argv", ["orchestrator.py", "Add add"])
     with pytest.raises(SystemExit) as stopped:
         orchestrator.main()
-    assert str(stopped.value) == "\nAZURE ERROR: [id hidden] was refused"
+    assert str(stopped.value) == "\nAZURE ERROR: Agent session did not finish"
 
 
 def test_tests_cannot_see_the_callers_settings(monkeypatch):
