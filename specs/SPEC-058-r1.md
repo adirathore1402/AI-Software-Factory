@@ -2,7 +2,7 @@
 
 ## Product ask
 
-When the Approver requests changes on a tracked task PR, show the author all blockers in one numbered comment with safe locations and corrective checks.
+Replace generic rejection hints on tracked task pull requests with one numbered PR comment telling the author which requirement each blocker violates, where it occurs, what to change and how to check the correction.
 
 ## Acceptance criteria
 
