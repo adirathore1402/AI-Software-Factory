@@ -159,14 +159,33 @@ def test_bad_review_stops_before_retry(monkeypatch, reply):
 def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
     monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
     missing = finding(kind="missing", cause="Missing requested behavior", severity="High",
-                      locations=[dict(file=0, line=1, quote="")])
+                      locations=[dict(file=0, line=2, quote="")])
     repeated = dict(ISSUE, locations=[*ISSUE["locations"], dict(file=2, line=5, quote="add(2, 3)")])
-    team = Team(reviewer=[code(repeated, missing), APPROVE])
+    low = finding(severity="Low", cause="Misleading function name",
+                  locations=[dict(file=1, line=1, quote="def add")])
+    team = Team(reviewer=[code(low, repeated, missing), APPROVE])
+    orchestrator.build(team, "Add two values.\r\nAlso support a third.", {})
+    message = [message for name, message in team.calls if name == "Developer"][1]
+    feedback = message.partition("Problems to fix:\n")[2]
+    assert [entry.partition(" - ")[0] for entry in feedback.split("\n\n")] == [
+        "CHANGES: 3 blockers",
+        "1. [High] Request line 2",
+        "2. [Medium] `product/src/calculator.py:2` `a + b`, `product/tests/test_calculator.py:5` `add(2, 3)`",
+        "3. [Low] `product/src/calculator.py:1` `def add`",
+    ]
+
+
+def test_citation_withholds_unsafe_expression_but_keeps_its_location(monkeypatch):
+    monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
+    files = {**GOOD, SRC: GOOD[SRC].rstrip() + "  # https://example.org/private\n"}
+    ref = dict(file=1, line=2, quote="https://example.org/private")
+    team = Team(developer=[as_reply(files), as_reply(GOOD)],
+                reviewer=[code(dict(ISSUE, locations=[ref])), APPROVE])
     team.build()
-    feedback = [message for name, message in team.calls if name == "Developer"][1]
-    assert "CHANGES: 2 blockers" in feedback and "1. [High] Request line 1" in feedback
-    assert ("2. [Medium] `product/src/calculator.py:2` `a + b`, "
-            "`product/tests/test_calculator.py:5` `add(2, 3)`") in feedback
+    message = [text for name, text in team.calls if name == "Developer"][1]
+    feedback = message.partition("Problems to fix:\n")[2]
+    assert "`product/src/calculator.py:2` (expression withheld)" in feedback
+    assert ref["quote"] not in feedback
 
 
 def test_safe_expression_is_not_lost_because_of_a_comment(monkeypatch):
