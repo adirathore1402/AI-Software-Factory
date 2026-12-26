@@ -15,8 +15,8 @@ def pull(**changes):
             "head": {"ref": "feature/example", "sha": "new", **same_repo}, **changes}
 
 
-def review(state):
-    return {"state": state}
+def review(state, kind="User"):
+    return {"state": state, "author": {"__typename": kind}}
 
 
 def thread(resolved):
@@ -47,6 +47,8 @@ def check(status="completed", conclusion="success", number=1):
     ("stop", {"pr": pull(head={"sha": "new", "repo": {"id": 2}})}),
     ("stop", {"pr": pull(head={"sha": "new", "repo": None})}),
     ("stop", {"reviews": [review("APPROVED"), review("CHANGES_REQUESTED")]}),
+    ("stop", {"reviews": [review("CHANGES_REQUESTED", "Bot")]}),
+    ("stop", {"reviews": [{"state": "CHANGES_REQUESTED", "author": None}]}),
     ("stop", {"threads": [thread(True), thread(False)]}),
     ("stop", {"statuses": [status("failure"), status("success")]}),
     ("stop", {"statuses": [status("error")]}),
@@ -67,7 +69,7 @@ def test_merges_only_when_nothing_is_unresolved(expected, changes):
 @pytest.fixture
 def github(monkeypatch):
     """A pretend GitHub that remembers merges. Tests change its answers."""
-    fake = SimpleNamespace(threads=[], more_threads=False, statuses=[[status()], [status()]],
+    fake = SimpleNamespace(threads=[], reviews=[], statuses=[[status()], [status()]],
                            merges=[], paths=[], files=[{"filename": "README.md"}], started=[], failures=0,
                            body=None, issues=[], issue_result=0, merged=True, pushes=[], open_pulls=[],
                            default_branch="main", push_error=None,
@@ -92,10 +94,10 @@ def github(monkeypatch):
         path = command[2]
         fake.paths.append(path)
         if path == "graphql":
-            answer = {"data": {"repository": {"pullRequest": {
-                "latestOpinionatedReviews": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-                "reviewThreads": {"nodes": fake.threads, "pageInfo": {"hasNextPage": fake.more_threads}},
-            }}}}
+            assert "--paginate" in command and "--slurp" in command
+            items = fake.threads if any("reviewThreads" in part for part in command) else fake.reviews
+            answer = [{"data": {"repository": {"pullRequest": {"found": {"nodes": page}}}}}
+                      for page in ([], items)]
         elif path.endswith("/merge"):
             fake.merges.append(command)
             answer = {"merged": fake.merged}
@@ -125,6 +127,7 @@ def github(monkeypatch):
     monkeypatch.setenv("GH_REPO", "owner/repo")
     monkeypatch.setenv("PR_NUMBER", "7")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     return fake
 
 
@@ -224,6 +227,77 @@ def test_after_the_time_limit_merges_only_if_ready(github, monkeypatch, statuses
         with pytest.raises(SystemExit, match="Waiting for the Approval bot"):
             merge_pr.main()
     assert len(github.merges) == merges
+
+
+@pytest.mark.parametrize("name, facts", [
+    ("person", {"reviews": [review("CHANGES_REQUESTED")], "threads": [thread(False)]}),
+    ("comment", {"reviews": [review("CHANGES_REQUESTED", "Bot")], "threads": [thread(False)]}),
+    ("other", {"reviews": [review("CHANGES_REQUESTED", "Bot")]}),
+    ("comment", {"threads": [thread(False)], "checks": [check(conclusion="failure")]}),
+    ("comment", {"threads": [thread(False)], "pr": pull(draft=True)}),
+    ("tests", {"checks": [check(conclusion="failure")], "pr": pull(draft=True)}),
+    ("other", {"pr": pull(draft=True)}),
+    ("tests", {"checks": [check(conclusion="failure")]}),
+    ("tests", {"checks": [check(conclusion="timed_out")]}),
+    ("other", {"checks": [check(conclusion="skipped")]}),
+    ("waiting", {"checks": []}),
+    ("waiting", {"checks": [check("in_progress", None)], "statuses": [status("pending"), status()]}),
+    # The order also holds for reasons that do not come from the owner.
+    ("waiting", {"checks": [], "reviews": [review("CHANGES_REQUESTED", "Bot")]}),
+    ("tests", {"checks": [check(conclusion="failure")], "statuses": [status(login="someone")]}),
+    ("tests", {"checks": [check(conclusion="failure")], "statuses": [status("failure"), status()]}),
+    ("other", {"statuses": []}),
+    ("other", {"statuses": [status("error")]}),
+])
+def test_a_stopped_merge_leaves_a_fixed_name_for_the_reason(github, monkeypatch, tmp_path, name, facts):
+    decide, newest_test, output = merge_pr.decide, merge_pr.newest_test, tmp_path / "output"
+    given = {"pr": pull(), "reviews": [], "threads": [], "statuses": [status()], "checks": [check()], **facts}
+    monkeypatch.setattr(merge_pr, "decide", lambda *_: decide(**given))
+    monkeypatch.setattr(merge_pr, "newest_test", lambda _: newest_test(given["checks"]))
+    monkeypatch.setattr(merge_pr, "WAIT_MINUTES", -1)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    with pytest.raises(SystemExit, match="Not merged"):
+        merge_pr.main()
+    assert output.read_text() == f"blocked={name}\n"
+    assert not github.merges
+
+
+@pytest.mark.parametrize("name, facts, minutes", [
+    ("comment", {"threads": [thread(False)]}, 15),
+    ("tests", {"checks": [check(conclusion="failure")]}, 15),
+    ("other", {"checks": []}, 15),  # The attempt stopped at once, so it did not wait for the tests.
+    ("waiting", {"checks": []}, -1),
+])
+@pytest.mark.parametrize("sha, message", [("new", "requirements changed"), ("old", "another commit")])
+def test_a_change_during_the_attempt_does_not_hide_what_the_owner_can_fix(
+        github, monkeypatch, tmp_path, name, facts, minutes, sha, message):
+    decide, newest_test, output = merge_pr.decide, merge_pr.newest_test, tmp_path / "output"
+    given = {"pr": pull(), "reviews": [], "threads": [], "statuses": [status()], "checks": [check()], **facts}
+
+    def changed(*_):
+        raise merge_pr.Problem("The Issue's requirements changed")
+
+    monkeypatch.setattr(merge_pr, "decide", lambda *_: decide(**given))
+    monkeypatch.setattr(merge_pr, "newest_test", lambda _: newest_test(given["checks"]))
+    monkeypatch.setattr(merge_pr, "verified_issue", changed)
+    monkeypatch.setattr(merge_pr, "WAIT_MINUTES", minutes)
+    monkeypatch.setenv("SHA", sha)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    with pytest.raises(SystemExit, match=message):
+        merge_pr.main()
+    assert output.read_text() == f"blocked={name}\n"
+    assert not github.merges
+
+
+def test_an_attempt_merges_only_the_commit_that_was_approved(github, monkeypatch):
+    monkeypatch.setenv("SHA", "old")
+    with pytest.raises(SystemExit, match="another commit"):
+        merge_pr.main()
+    assert not github.merges
+    github.statuses = [[status()]]
+    monkeypatch.setenv("SHA", "new")
+    merge_pr.main()
+    assert len(github.merges) == 1
 
 
 def test_check_only_reports(github, monkeypatch, capsys):
@@ -410,9 +484,14 @@ def test_releases_start_for_the_same_files_as_their_workflows(name):
     assert listed == [path + "**" if path.endswith("/") else path for path in merge_pr.PROJECT.releases[name]]
 
 
-@pytest.mark.parametrize("changes", [{"threads": [thread(False)]}, {"more_threads": True}])
-def test_does_not_merge_with_unresolved_or_unread_comments(github, changes):
-    vars(github).update(changes)
-    with pytest.raises(SystemExit):
+@pytest.mark.parametrize("name, reviews, threads", [
+    ("comment", [], [thread(False)]),
+    ("person", [review("CHANGES_REQUESTED")], [thread(False)]),
+])
+def test_does_not_merge_with_an_open_request_on_any_page(github, monkeypatch, tmp_path, name, reviews, threads):
+    github.reviews, github.threads = reviews, threads
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    with pytest.raises(SystemExit, match="Not merged"):
         merge_pr.main()
+    assert (tmp_path / "output").read_text() == f"blocked={name}\n"
     assert not github.merges

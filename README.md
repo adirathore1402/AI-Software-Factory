@@ -199,7 +199,9 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Waiting to start | The Issue was opened without `ready`. | Add `ready`. |
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
-| Stopped | The run ended without a PR. | Follow the next step in the comment. |
+| Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
+| Merged | The PR was merged. | Nothing. |
+| Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
 
 When a run ends, the comment also lists the results in order: the plan was made, each failed try with its cause, the tests passed, and the Reviewer agent approved. A try fails when it breaks the file rules, fails its tests or needs changes from the Reviewer agent. A stopped run shows one reason:
 
@@ -212,6 +214,19 @@ When a run ends, the comment also lists the results in order: the plan was made,
 | The reason is not known. | Check the run log. |
 
 The agents' job cannot write to the Issue. It leaves a list of fixed names, and the last job checks them again. If the list is missing or not possible in one run, the comment says that the results are not available.
+
+After the PR is opened, `approve.yml` updates the comment when a review or a merge attempt ends. It adds the approval and the merge below the results. If the PR stops, the comment shows the first reason that applies:
+
+| Reason | Next |
+| --- | --- |
+| The Approver agent found the tests too weak, found that the code does not do what the Issue asks, or asked for changes that a person needs to check. | Push a correction to the PR. |
+| A person asked for changes, or a comment on the PR is unresolved. | Settle or resolve it, then start the approval workflow again. |
+| The review broke off without a verdict. | Check the PR, then start the approval workflow again. |
+| The tests failed. | Fix what failed, then start the approval workflow again. |
+| The tests gave no result within 15 minutes. | Wait until they finish, then start the approval workflow again. |
+| The merge had another problem. | Check the PR, then start the approval workflow again. |
+
+To start it again, open the workflow linked in the comment, choose **Run workflow** and enter the PR number. A new commit starts a review by itself. PRs that no factory run opened change no Issue. The review comment on the PR still shows only the verdict.
 
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
