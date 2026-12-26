@@ -204,6 +204,9 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                         options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
                         if validation and agent == "Spec-Validator":
                             client = client.with_options(timeout=60, max_retries=0)
+                        elif agent == "Approver":
+                            client = client.with_options(max_retries=0)
+                            options["max_output_tokens"] = 8192
                         response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
@@ -217,6 +220,14 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
+                if agent == "Approver" and (
+                    response.status != "completed" or getattr(response, "error", None) is not None
+                    or getattr(response, "incomplete_details", None) is not None
+                    or any(getattr(item, "status", None) not in (None, "completed")
+                           if item.type == "reasoning" else getattr(item, "status", None) != "completed"
+                           for item in response.output)
+                ):
+                    raise Stopped("Incomplete Approver response")
                 return response
 
         def ask(agent, message):

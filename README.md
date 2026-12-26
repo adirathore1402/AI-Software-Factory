@@ -236,7 +236,17 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
-`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Developer and Approver use GPT-6.2 Sol; the other agents use GPT-6 Luna, both Global Standard as configured in the infrastructure template. These are estimates, not Azure charges. The [Azure retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) checked on 2026-12-23 per million ordinary input, cached input and output tokens were $0.10/$0.01/$0.50 (short) and $0.20/$0.02/$0.75 (long) for Luna, and $2/$0.10/$10 (short) and $4/$0.20/$15 (long) for Sol. The factory uses this snapshot offline. Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
+`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 8192 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
+
+These are offline estimates, not Azure charges. [Azure Global Standard retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) in USD per million ordinary input / cached input / output tokens:
+
+| Model | Short | Long | Checked |
+|---|---|---|---|
+| Astra | 8 / 0.40 / 40 | 16 / 0.80 / 60 | 2026-12-26 |
+| Sol | 2 / 0.10 / 10 | 4 / 0.20 / 15 | 2026-12-23 |
+| Luna | 0.10 / 0.01 / 0.50 | 0.20 / 0.02 / 0.75 | 2026-12-23 |
+
+Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
 
 For an unpriced call, `cost_reason` gives the first applicable reason: `no_response`, `unknown_model`, `missing_usage`, `missing_cache_read`, `missing_cache_write`, `inconsistent_usage` or `cache_write`. Missing cache counts are not treated as zero. Priced calls omit the reason. The session parent omits both cost fields. Instead, `estimated_usd_by_model` totals the priced calls for each model, and `unpriced_calls` counts the calls left out of those totals. If a configured model is not deployed, the run stops and names it; it never switches to another model.
 

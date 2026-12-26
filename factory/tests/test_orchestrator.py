@@ -215,6 +215,7 @@ def foundry(monkeypatch):
     project.__enter__.return_value = project
     project.client = project.get_openai_client.return_value
     project.client.__enter__.return_value = project.client
+    project.client.with_options.return_value = project.client
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", MagicMock(return_value=project))
@@ -232,7 +233,7 @@ def response(*items):
     ]
     # Built the way the client does it, which lets through phases it does not know yet.
     return Response.construct(**{
-        "id": "r", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": False,
+        "id": "r", "object": "response", "created_at": 0, "status": "completed", "model": "m", "parallel_tool_calls": False,
         "tool_choice": "auto", "tools": [], "output": [{"type": "reasoning", "id": "t", "summary": []}, *messages],
     })
 
@@ -253,20 +254,41 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
     result = response()
     result.output.append(MagicMock(type="function_call"))
     client = foundry.client
-    client.with_options.return_value.responses.create.return_value = result
-    client.responses.create.side_effect = [response((None, "Independent")), result, result]
+    client.responses.create.side_effect = [result, response((None, "Independent")), result, result]
     with orchestrator.connect(validation=True) as ask:
         assert ask("Spec-Validator", "spec") is result
+        client.with_options.assert_called_once_with(timeout=60, max_retries=0)
+        client.responses.create.assert_called_once_with(input="spec", store=False)
         assert ask("Approver", "changes") == "Independent"
-    client.with_options.assert_called_once_with(timeout=60, max_retries=0)
-    client.with_options.return_value.responses.create.assert_called_once_with(input="spec", store=False)
+        client.with_options.assert_called_with(max_retries=0)
+        client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=8192)
     with orchestrator.connect(question=True) as ask:
         assert ask("Spec-Validator", "FACTORY QUESTION") is result
     with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
         ask("Spec-Validator", "spec")
     with orchestrator.connect(validation=True, question=True) as ask, pytest.raises(orchestrator.Stopped):
         ask("Spec-Validator", "spec")
-    assert client.responses.create.call_count == 3
+    assert client.responses.create.call_count == 4
+    assert client.with_options.call_count == 2
+
+
+@pytest.mark.parametrize("partial", ["envelope", "message", "reasoning", "details", "error"])
+def test_incomplete_approval_never_counts(foundry, partial):
+    result = response((None, "DECISION: APPROVE"))
+    if partial == "envelope":
+        result.status = "incomplete"
+    elif partial == "message":
+        result.output[-1].status = "incomplete"
+    elif partial == "reasoning":
+        result.output[0].status = "incomplete"
+    elif partial == "details":
+        result.incomplete_details = MagicMock()
+    else:
+        result.error = MagicMock()
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect(verbatim=True) as ask, pytest.raises(orchestrator.Stopped, match="Incomplete"):
+        ask("Approver", "Review")
+    foundry.client.responses.create.assert_called_once()
 
 
 def test_only_question_mode_receives_function_calls(foundry):
@@ -372,8 +394,33 @@ def test_each_model_is_priced_and_totalled_for_the_run(foundry, capsys):
     assert run["unpriced_calls"] == 1
 
 
+def test_astra_aliases_share_totals_and_do_not_double_count_cached_input(foundry, capsys):
+    def used(model, hits=0, outputs=0):
+        result = response((None, "Done"))
+        result.model = model
+        result.usage = ResponseUsage.construct(
+            input_tokens=100_000, output_tokens=outputs, total_tokens=100_000 + outputs,
+            input_tokens_details=InputTokensDetails(cached_tokens=hits, cache_write_tokens=0),
+        )
+        return result
+
+    foundry.client.responses.create.side_effect = [
+        used("gpt-6.3-astra"), used("gpt-6.3-astra-2026-12-11"),
+        used("gpt-6.3-astra", 50_000, 1000), used("gpt-6.3-astra-unknown"),
+    ]
+    with orchestrator.connect() as ask:
+        for _ in range(4):
+            ask("Approver", "Review")
+    first, second, mixed, unknown, run = map(json.loads, capsys.readouterr().out.splitlines())
+    assert first["estimated_usd"] == second["estimated_usd"] == {"short": 0.8, "long": 1.6}
+    assert mixed["estimated_usd"] == {"short": 0.46, "long": 0.90}
+    assert unknown["cost_reason"] == "unknown_model" and unknown["estimated_usd"] is None
+    assert run["estimated_usd_by_model"] == {"gpt-6.3-astra": {"short": 2.06, "long": 4.1}}
+    assert run["unpriced_calls"] == 1
+
+
 @pytest.mark.parametrize("agent, model", [
-    ("Developer", "gpt-6.2-sol"), ("Approver", "gpt-6.2-sol"), ("Planner", "gpt-6-luna"),
+    ("Developer", "gpt-6.2-sol"), ("Approver", "gpt-6.3-astra"), ("Planner", "gpt-6-luna"),
     ("Reviewer", "gpt-6-luna"), ("Security-Guard", "gpt-6-luna"), ("Spec-Validator", "gpt-6-luna"),
 ])
 def test_missing_model_stops_without_trying_another(foundry, agent, model):

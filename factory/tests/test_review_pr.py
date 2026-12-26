@@ -51,6 +51,20 @@ def test_unclear_answer_is_not_an_approval():
         review_pr.review(answer("Looks good. DECISION: APPROVE"), "Add add", "", DIFF, "")
 
 
+def test_ordinary_approval_preserves_wrapped_summary():
+    report = "SUMMARY: Changes the count.\r\nTests cover empty inputs.\r\nPROBLEMS: none"
+    ask = answer("DECISION: APPROVE\r\n" + report)
+    assert review_pr.review(ask, "Count", "", DIFF, "") == (True, report)
+
+
+@pytest.mark.parametrize("suffix", ["", "\nSUMMARY: Correct.", "\nSUMMARY: \nPROBLEMS: none",
+                                    "\nSUMMARY: Correct.\nDECISION: CHANGES\nPROBLEMS: none",
+                                    "\nSUMMARY: Correct.\nPROBLEMS: 1. Broken"])
+def test_ordinary_approval_requires_complete_report(suffix):
+    with pytest.raises(Stopped, match="ordinary approval"):
+        review_pr.review(answer("DECISION: APPROVE" + suffix), "Add add", "", DIFF, "")
+
+
 @pytest.mark.parametrize("title, description, diff, commits", [
     ("Add add", "", "", ""),
     ("Add add", "", DIFF + "Binary files a/x.png and b/x.png differ\n", ""),
@@ -66,7 +80,7 @@ def test_what_the_agent_cannot_check_is_refused(title, description, diff, commit
 def test_only_known_ids_and_noreply_addresses_are_allowed():
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
-    ask = answer("DECISION: APPROVE")
+    ask = answer("DECISION: APPROVE\nSUMMARY: Adds a public role.\nPROBLEMS: none")
     public = "Co-authored-by: Bot <1+Bot@" + f"users.noreply.github.com>\nvar userRoleId = '{role}'\n"
     assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
@@ -322,7 +336,7 @@ def test_edited_description_does_not_reopen_rejected_head(run_main):
 def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):
     monkeypatch.setenv("SHA", "b" * 40)
     run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "error"}]]
-    _, state = run_main(answer("DECISION: APPROVE"))
+    _, state = run_main(answer("DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none"))
     assert run_main.path == f"commits/{'b' * 40}/statuses?per_page=100"
     assert state == "state=success\n"
 
@@ -374,11 +388,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
-    create = client.__enter__.return_value.responses.create
+    opened = client.__enter__.return_value
+    create = opened.with_options.return_value.responses.create
     lookup = SimpleNamespace(type="function_call", name="get_task_context", status="completed",
                              call_id="opaque-id", arguments="{}")
 
-    def respond(*, input, store, include):
+    def respond(*, input, store, include, max_output_tokens):
+        assert max_output_tokens == 8192
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
@@ -403,6 +419,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
 
     create.side_effect = respond
     comment, state = run_main(None)
+    assert [call.kwargs for call in opened.with_options.call_args_list] == [{"max_retries": 0}] * 2
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("CHANGES (AC-07)" in comment) == (display == "''")
     assert ("AC-07 (output): Correct the behavior" in comment) == (display == "''")
@@ -444,7 +461,7 @@ def test_spec_requires_an_explicit_pass_before_approval(run_main, monkeypatch, v
     def ask(agent, text):
         called.append(agent)
         if agent == "Approver":
-            return "DECISION: APPROVE"
+            return "DECISION: APPROVE\nSUMMARY: Clear spec.\nPROBLEMS: none"
         if verdict.startswith("DECISION:"):
             return verdict
         call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
@@ -476,7 +493,7 @@ def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, gi
 
     def ask(agent, message):
         asked.append(message)
-        return "DECISION: APPROVE"
+        return "DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none"
 
     run_main.comments = [
         {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, "Handle zero", "abcdef1234")}
@@ -487,7 +504,8 @@ def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, gi
 
 
 @pytest.mark.parametrize("reply, heading, result", [
-    ("DECISION: APPROVE\nPROBLEMS: none", "approved", "state=success\n"),
+    ("DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none", "approved", "state=success\n"),
+    ("DECISION: APPROVE\nPROBLEMS: none", "changes needed", "state=failure\n"),
     ("DECISION: CHANGES\nPROBLEMS: 1. Fix it", "changes needed", "state=failure\n"),
     ("Looks good", "changes needed", "state=failure\n"),
 ])
