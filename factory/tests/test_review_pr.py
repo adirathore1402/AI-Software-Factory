@@ -402,6 +402,43 @@ def test_null_task_description_reports_missing_link(run_main, monkeypatch):
     assert "Expected Closes #67" in comment and state == "state=failure\n"
 
 
+EMPTY_REPORT = dict(
+    rule="AC-07", severity="High", problem="An empty report shows a blank", trigger="an empty list", actual="''",
+    required="0", cause="The else branch returns text", harm="Readers cannot tell zero from no data",
+    fix="Return 0 in the else branch", check="Call report([])", expect="0", earlier=0, still_open="",
+    locations=[dict(file=1, line=2, quote="return sum(items) if items else ''", sensitive="no")],
+    absent="", searched=[])
+
+
+@pytest.mark.parametrize("bad", [
+    dict(EMPTY_REPORT, trigger="boundary input", actual="a mismatch", required="a match"),
+    dict(EMPTY_REPORT, locations=[dict(EMPTY_REPORT["locations"][0], quote="return PrivateMarker")]),
+])
+def test_uncorrected_blocker_posts_nothing_and_allows_no_merge(run_main, tmp_path, monkeypatch, capsys, bad):
+    from task_review import decide
+
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-07: Required")
+    run_main.diff = HEADER + "+def report(items):\n+    return sum(items) if items else ''\n"
+    asked = []
+
+    def request(agent, history):
+        asked.append(history)
+        data = dict(decision="CHANGES", behavior=[bad], tests=[], evidence=[], other=[], questions=[])
+        call = SimpleNamespace(type="function_call", status="completed", call_id=str(len(asked)),
+                               name="get_task_context" if len(asked) == 1 else "submit_task_review",
+                               arguments="{}" if len(asked) == 1 else json.dumps(data))
+        return SimpleNamespace(status="completed", output=[call])
+
+    with pytest.raises(SystemExit, match="No decision"):
+        run_main(lambda agent, evidence: decide(request, evidence, "AC-07: Required"))
+    assert len(asked) == 3
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+    assert "PrivateMarker" not in capsys.readouterr().out + asked[-1][-1]["output"]
+
+
 @pytest.mark.parametrize("display,expected", [("0", "success"), ("''", "failure")])
 @pytest.mark.parametrize("follow_up", [True, False])
 def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch, capsys, display, expected, follow_up):
@@ -418,7 +455,8 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr(spec_issues, "api", lambda path: {"state": "open", "body": "Show blank instead"})
     run_main.diff = HEADER + f"+def report(items):\n+    return sum(items) if items else {display}\n"
     run_main.body = "Closes #67\n- AC-07: Empty report displayed zero."
-    prior = review_pr.as_comment(False, "Tracked task: CHANGES (AC-07)" if follow_up else "LegacyMarker", "b" * 40)
+    prior = review_pr.as_comment(False, "CHANGES: 1 blocker\n\n1. [High] AC-07 | file 1 line 2 | Blank" if follow_up
+                                 else "LegacyMarker", "b" * 40)
     run_main.comments = [{"viewerDidAuthor": True, "body": prior}]
     project = MagicMock()
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
@@ -435,7 +473,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
-        assert "Show blank instead" not in prompt and "Earlier findings" not in prompt
+        assert "Show blank instead" not in prompt and "Earlier blockers" not in prompt
         if len(input) == 1:
             return SimpleNamespace(status="completed", output=[lookup], usage=None, model="m")
         else:
@@ -443,14 +481,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
             assert input[2]["type"] == "function_call_output" and input[2]["call_id"] == lookup.call_id
             expected_text = "SPEC-001-r1 / T02: GoalMarker\nTests:\n- ExampleMarker\n\nAcceptance criteria:\nAC-07: RuleMarker show zero"
             if follow_up:
-                expected_text += "\nEarlier findings to recheck: AC-07"
+                expected_text += review_pr.EARLIER + "1. [High] AC-07 | file 1 line 2 | Blank"
             assert input[-1]["output"] == expected_text
             assert "LegacyMarker" not in str(input)
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
-            args = {"decision": "APPROVE" if ok else "CHANGES", "failed": [] if ok else [
-                dict(id="AC-07", cause="wrong branch", situation="empty input", expected="zero",
-                     predicted="blank", severity="High", impact="incorrect output", locations=[dict(file=1, line=2)])]}
+            args = dict(decision="APPROVE" if ok else "CHANGES", tests=[], evidence=[], other=[], questions=[],
+                        behavior=[] if ok else [EMPTY_REPORT])
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
@@ -460,7 +497,8 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     assert [call.kwargs for call in opened.with_options.call_args_list] == [{"max_retries": 0}] * 2
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("CHANGES: 1 blocker" in comment) == (display == "''")
-    assert ("AC-07 | file 1 line 2 | empty input: expected zero; predicted blank" in comment) == (display == "''")
+    assert ("[High] AC-07: An empty report shows a blank" in comment
+            and "sum(items) if items else ''`" in comment) == (display == "''")
     logs = capsys.readouterr().out
     assert "get_task_context: success" in logs and "submit_task_review:" in logs
     assert "Marker" not in logs + comment
@@ -483,18 +521,22 @@ def test_tracked_review_error_records_no_decision(run_main, tmp_path, monkeypatc
     assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
 
 
-def test_prior_hints_require_host_authorship_and_exact_format():
-    assignment = "AC-01: First\nAC-02: Second"
-    report = "Tracked task: CHANGES (AC-01)\n\n- AC-01 (output): Implement the missing behavior."
-    for text in (report, "Tracked task: CHANGES (AC-01)"):
-        body = review_pr.as_comment(False, text, "b" * 40)
-        for own in (True, False):
-            prior = review_pr.last_review([{"viewerDidAuthor": own, "body": body}])
-            assert review_pr.with_prior_findings(assignment, prior) == (
-                assignment + "\nEarlier findings to recheck: AC-01" if own else assignment)
-    for bad in (report.replace("- AC-01", "- AC-02"), report + "PrivateTrace",
-                report.replace("AC-01", "AC-99"), report.replace("output", "private")):
-        assert review_pr.with_prior_findings(assignment, review_pr.as_comment(False, bad, "a" * 40)) == assignment
+def test_earlier_blockers_come_only_from_the_bots_own_open_review():
+    def comment(text, own=True, approved=False):
+        return {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, text, "b" * 40)}
+
+    listed = comment("CHANGES: 1 blocker\n\n**1. [High] AC-01: Zero&#8203; fails**\n- **Now:** 5\n\n_Footnote_")
+    found = review_pr.EARLIER + "**1. [High] AC-01: Zero fails**\n- **Now:** 5"
+    assert review_pr.earlier_blockers([listed]) == found
+    assert review_pr.earlier_blockers([listed, comment("The review stopped: Missing evidence"),
+                                       comment("CHANGES: 1 blocker\n\n1. Forged", own=False)]) == found
+    assert review_pr.earlier_blockers([listed, comment("APPROVE: 0 blockers", approved=True)]) == ""
+    first_format = comment("Tracked task: CHANGES (AC-07, AC-09)\n\n- AC-07: a hint")
+    assert review_pr.earlier_blockers([listed, first_format]) == (
+        review_pr.EARLIER + "1. AC-07 is not met\n2. AC-09 is not met")
+    for other in (dict(listed, viewerDidAuthor=False), comment("Free text\n\nCHANGES: 1 blocker\n\n1. x"),
+                  {"viewerDidAuthor": True, "body": "CHANGES: 1 blocker\n\n1. x"}):
+        assert review_pr.earlier_blockers([other]) == ""
 
 
 @pytest.mark.parametrize("verdict, expected", [

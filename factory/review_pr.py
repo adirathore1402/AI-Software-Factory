@@ -18,10 +18,11 @@ from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
 from review_findings import Evidence, InvalidReview
 from spec_issues import task_context
-from task_review import AREAS, CAUSES, GENERAL, REASONS, SITUATIONS, hint
+from task_review import EARLIER, JOINER
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
+APPROVED_HEADING = "✅ Approval bot: approved"
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -87,7 +88,7 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
 
 
 def as_comment(approved, explanation, sha):
-    heading = "✅ Approval bot: approved" if approved else CHANGES_HEADING
+    heading = APPROVED_HEADING if approved else CHANGES_HEADING
     return (
         f"### {heading}\n\n{hide_azure_details(explanation)}\n\n"
         f"_Reviewed commit {sha[:7]}. Every new commit is reviewed again._\n"
@@ -128,58 +129,26 @@ def last_review(comments):
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 
-def with_prior_findings(assignment, previous):
-    """Reconstruct hints from closed vocabularies, never copy a previous location or verdict."""
-    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
-    current = re.fullmatch(
-        re.escape(f"### {CHANGES_HEADING}\n\n") +
-        r"CHANGES: ([1-9]\d*) blockers?\n\n(.+)\n\n"
-        r"File numbers start at 1 in reviewed diff order\. Lines refer to the resulting files\.\n\n"
-        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous, re.DOTALL)
-    if current:
-        entries = current[2].split("\n\n")
-        if str(len(entries)) != current[1]:
-            return assignment
-        rules = []
-        for index, entry in enumerate(entries, 1):
-            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| ([^|]+) \| (.+)", entry)
-            if not match or match[1] not in assigned | {f"general: {rule}" for rule in GENERAL}:
-                return assignment
-            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[3]]
-            if len(causes) != 1:
-                return assignment
-            cause = causes[0]
-            if cause in ("missing check", "missing result"):
-                situation = "missing evidence"
-                location = r"PR description line [1-9][0-9]*"
-            else:
-                situation = match[3].partition(":")[0]
-                if situation not in SITUATIONS:
-                    return assignment
-                location = (r"assigned requirement" if cause in ("missing behavior", "missing test")
-                            else r"(?:file [1-9][0-9]*|PR title|PR description) line [1-9][0-9]*")
-            if not all(re.fullmatch(location, ref) for ref in match[2].split(", ")):
-                return assignment
-            rules.append(f"{match[1]} ({situation}, {cause})")
-        return assignment + "\nEarlier findings to recheck: " + "; ".join(rules)
-    match = re.fullmatch(
-        re.escape(f"### {CHANGES_HEADING}\n\n") +
-        r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
-        r"((?:- [^\n]+\n)+\n)?"
-        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
-    if not match:
-        return assignment
-    failed = match[1].split(", ")
-    if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
-        return assignment
-    if match[2]:
-        lines = match[2][:-2].split("\n")
-        if len(lines) != len(failed) or any(
-            line not in {hint(rule, area, reason) for area in AREAS for reason in REASONS}
-            for rule, line in zip(failed, lines)
-        ):
-            return assignment
-    return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
+def earlier_blockers(comments):
+    """Return the numbered blockers of this workflow's own last tracked review, unless it approved since."""
+    for comment in reversed(comments):
+        body = comment["body"]
+        if not comment["viewerDidAuthor"]:
+            continue
+        if body.startswith(f"### {APPROVED_HEADING}"):
+            break
+        # A review that stopped early has no list, so the one before it still applies.
+        match = re.match(re.escape(f"### {CHANGES_HEADING}\n\n") + r"(?:CHANGES: [1-9]\d* blockers?|"
+                         r"Tracked task: CHANGES \((AC-\d\d(?:, AC-\d\d)*)\))\n\n", body)
+        if match and match[1]:
+            # The format of the first tracked reviews, which named only the criteria.
+            return EARLIER + "\n".join(f"{number}. {rule} is not met" for number, rule in
+                                       enumerate(match[1].split(", "), 1))
+        if match:
+            # Questions and footnotes come after the blockers.
+            entries = re.split(r"\n\n(?=\*\*Questions\.|_)", body[match.end():])[0]
+            return EARLIER + entries.replace(JOINER, "")
+    return ""
 
 
 def record_result(state, comment, repair=None):
@@ -206,8 +175,8 @@ def main():
         number = os.environ["PR_NUMBER"]
         pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
         pr["body"] = pr["body"] or ""
-        # The large -U shows each changed file in full.
-        diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
+        # The large -U shows each changed file in full. The setting keeps names such as café.py readable.
+        diff = output_of("git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         spec = None
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
@@ -227,7 +196,7 @@ def main():
             )
         previous = last_review(pr["comments"])
         if requirement:
-            requirement = with_prior_findings(requirement, previous)
+            requirement += earlier_blockers(pr["comments"])
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:
                 try:
