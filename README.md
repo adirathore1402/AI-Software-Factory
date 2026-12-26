@@ -262,6 +262,14 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
 
+## Preview linked work
+
+Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report. A task counts as unstarted only if no PR from its branch in this repository targets `main`, open or closed. If GitHub no longer knows where such a PR came from, the preview stops.
+
+Use one plain closing line, such as `Closes #N`, matching GitHub's sole closing reference. Factory review accepts only `Closes`. A second closing directive for the same Issue still counts as a duplicate, even inside a sentence. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. Markdown hard breaks can separate these lines. The preview compares GitHub's own rendering of the description with renderings in which candidate lines are tagged. The converter it uses is stateless and stores nothing. A line counts only if GitHub shows its tag in a plain Markdown paragraph, not raw HTML, the source has the same literal text, and the tag changed nothing else that readers see. Quotes, code, tables, links and other formatted examples neither supply evidence nor count as duplicates. Raw HTML text without formatting and escaped or encoded text look like plain lines to readers, so even beside a genuine line they make the closing invalid or the authorship unknown. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
+
+For later edits, the preview checks that the comparison starts at the tagged proposal and ends at the PR head. It will not attribute work from a comparison for another revision.
+
 ## Check agent releases
 
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
