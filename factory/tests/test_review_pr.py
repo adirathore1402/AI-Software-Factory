@@ -51,7 +51,14 @@ def test_unclear_answer_is_not_an_approval():
         review_pr.review(answer("Looks good. DECISION: APPROVE"), "Add add", "", DIFF, "")
 
 
+def test_ordinary_approval_preserves_wrapped_summary():
+    report = "SUMMARY: Changes the count.\r\nTests cover empty inputs.\r\nPROBLEMS: none"
+    ask = answer("DECISION: APPROVE\r\n" + report)
+    assert review_pr.review(ask, "Count", "", DIFF, "") == (True, report)
+
+
 @pytest.mark.parametrize("suffix", ["", "\nSUMMARY: Correct.", "\nSUMMARY: \nPROBLEMS: none",
+                                    "\nSUMMARY: Correct.\nDECISION: CHANGES\nPROBLEMS: none",
                                     "\nSUMMARY: Correct.\nPROBLEMS: 1. Broken"])
 def test_ordinary_approval_requires_complete_report(suffix):
     with pytest.raises(Stopped, match="ordinary approval"):
