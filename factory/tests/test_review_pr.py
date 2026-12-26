@@ -370,6 +370,20 @@ def test_edited_description_does_not_reopen_rejected_head(run_main):
     assert state == "state=failure\n" and "new commit" in comment
 
 
+@pytest.mark.parametrize("problems", ["CHANGES: 1 blocker\n\n**1. [High] AC-01: Zero&#8203; fails**\n- **Now:** 5",
+                                      "Tracked task: CHANGES (AC-07)\n\n- AC-07: a hint"])
+def test_stopped_reviews_keep_the_last_blockers_for_the_next_one(run_main, problems):
+    run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "failure"}]]
+    comment = first = review_pr.as_comment(False, problems, "a" * 40)
+    for _ in range(2):  # Each run replaces the only comment.
+        run_main.comments = [{"viewerDidAuthor": True, "body": comment}]
+        comment, _ = run_main(never_asked)
+        assert "The review stopped: " in comment and comment.count(problems) == 1
+        assert comment.count("_Reviewed commit ") == 1
+    earlier = [review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": body}]) for body in (first, comment)]
+    assert earlier[0] and earlier[0] == earlier[1]
+
+
 def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):
     monkeypatch.setenv("SHA", "b" * 40)
     run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "error"}]]

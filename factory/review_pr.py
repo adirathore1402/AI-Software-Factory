@@ -23,6 +23,8 @@ from task_review import EARLIER, JOINER
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
 APPROVED_HEADING = "✅ Approval bot: approved"
+# The bot has one comment. A review that stops, such as after an edited description, must not erase its blockers.
+KEPT = "Blockers from the last complete review:"
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -129,26 +131,33 @@ def last_review(comments):
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 
-def earlier_blockers(comments):
-    """Return the numbered blockers of this workflow's own last tracked review, unless it approved since."""
+def blocker_list(comments):
+    """Return the text of this workflow's own last tracked rejection, unless it approved since."""
     for comment in reversed(comments):
         body = comment["body"]
         if not comment["viewerDidAuthor"]:
             continue
         if body.startswith(f"### {APPROVED_HEADING}"):
             break
-        # A review that stopped early has no list, so the one before it still applies.
-        match = re.match(re.escape(f"### {CHANGES_HEADING}\n\n") + r"(?:CHANGES: [1-9]\d* blockers?|"
-                         r"Tracked task: CHANGES \((AC-\d\d(?:, AC-\d\d)*)\))\n\n", body)
-        if match and match[1]:
-            # The format of the first tracked reviews, which named only the criteria.
-            return EARLIER + "\n".join(f"{number}. {rule} is not met" for number, rule in
-                                       enumerate(match[1].split(", "), 1))
+        match = re.match(re.escape(f"### {CHANGES_HEADING}\n\n") + rf"(?:The review stopped: .*?\n\n{KEPT}\n\n)?"
+                         r"((?:CHANGES: [1-9]\d* blockers?|Tracked task: CHANGES \(AC-\d\d(?:, AC-\d\d)*\))\n\n.*)",
+                         body, re.S)
         if match:
-            # Questions and footnotes come after the blockers.
-            entries = re.split(r"\n\n(?=\*\*Questions\.|_)", body[match.end():])[0]
-            return EARLIER + entries.replace(JOINER, "")
+            return match[1].rpartition("\n\n_Reviewed commit ")[0]
     return ""
+
+
+def earlier_blockers(comments):
+    """Return the numbered blockers for the next review to check."""
+    heading, _, entries = blocker_list(comments).partition("\n\n")
+    if not heading:
+        return ""
+    # The first tracked reviews named only the criteria.
+    failed = re.findall(r"AC-\d\d", heading)
+    if failed:
+        return EARLIER + "\n".join(f"{number}. {rule} is not met" for number, rule in enumerate(failed, 1))
+    # Questions and footnotes come after the blockers.
+    return EARLIER + re.split(r"\n\n(?=\*\*Questions\.|_)", entries)[0].replace(JOINER, "")
 
 
 def record_result(state, comment, repair=None):
@@ -166,15 +175,17 @@ def main():
     sha = os.environ["SHA"]
     repair = None
     requirement = ""
+    listed = ""
     try:
-        if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
-            raise Problem(REJECTION)
-
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
         number = os.environ["PR_NUMBER"]
         pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
         pr["body"] = pr["body"] or ""
+        listed = blocker_list(pr["comments"])
+        if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
+            raise Problem(REJECTION)
+
         # The large -U shows each changed file in full. The setting keeps names such as café.py readable.
         diff = output_of("git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
@@ -223,7 +234,7 @@ def main():
     except (Stopped, Problem) as reason:
         if requirement and isinstance(reason, Stopped):
             raise SystemExit("Tracked review incomplete. No decision was recorded.") from None
-        approved, explanation = False, f"The review stopped: {reason}"
+        approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{KEPT}\n\n{listed}" if listed else "")
     except (AzureError, OpenAIError) as error:
         if requirement:
             raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None

@@ -14,5 +14,5 @@ Places with secrets or other private text are shown only by number. Files are nu
 ## How a review ends
 
 - `APPROVE` with no blockers passes. Up to three questions may be listed. They do not block.
-- `CHANGES` lists at least one blocker, most severe first. On the next version the Approver checks each earlier blocker again and then reviews everything.
+- `CHANGES` lists at least one blocker, most severe first. On the next version the Approver checks each earlier blocker again and then reviews everything. If a review stops before that, for example after an edit to the description, the comment keeps the list.
 - An invalid submission gets one correction. It may fix or withdraw blockers but not add any. If it is still invalid, or no blocker is left, the review ends as an error without a decision and can be run again.

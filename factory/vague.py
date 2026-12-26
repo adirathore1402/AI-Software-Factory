@@ -19,14 +19,14 @@ conditions scenario scenarios situation situations state error errors exception 
 failed failing issue issues problem problems bug bugs code function functions method file files line lines test tests
 testing tested assertion assertions assert asserts check checks logic implementation system thing things something
 anything data requirement requirements criterion criteria handler module class branch path call caller block parameter
-argument variable field
+argument variable field prevent prevents avoid avoids regression regressions coverage cover covers
 """.split())
 
 UNSURE = re.compile(r"\b(?:may|might|could) (?:\w+ )?(?:fail|break|pass)\b"
                     r"|\bpass(?:es)? or fails?\b|\bfails? or pass(?:es)?\b", re.I)
 PHRASES = re.compile(
     UNSURE.pattern + r"|\bmismatch|\ba match\b|\b(?:wrong|incorrect|unexpected|invalid) (?:result|value|output|outcome|behaviou?r)"
-    r"|\bedge cases?\b"
+    r"|\b(?:edge|boundary) (?:case|input|value|condition)s?\b"
     r"|\bhandl(?:e|es|ing) (?:the |this |all |any )?(?:failure|error|exception|case)s?\b|\berror handling\b"
     r"|\badd (?:an? |the |more |some )?(?:\w+ )?(?:assertion|test|check)s?\b|\bas needed\b|\bwhere appropriate\b", re.I)
 
@@ -46,6 +46,9 @@ def is_name(token):
 
 def vague(text, *, short=False):
     """True if nothing is left after removing general words. A name alone does not make a phrase specific."""
+    if short and not re.search(r"\w", text):
+        # A sign such as @ can be the exact value.
+        return not text.strip(" .?!…-–—")
     names, details = 0, 0
     for token in TOKEN.findall(text):
         token = token.rstrip(".")

@@ -133,8 +133,8 @@ class Evidence:
                 paths[file] = same[1] if same else ""
                 line = None
                 prompt.append(f"File {file}:")
-            elif line is None and file and row.startswith(("+++ b/", "rename to ")):
-                paths[file] = row.removeprefix("+++ b/").removeprefix("rename to ").rstrip("\t")
+            elif line is None and file and (name := re.match(r"(?:\+\+\+ b/|rename to )(.+?)\t?$", row)):
+                paths[file] = name[1]
             elif match := re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", row):
                 line = int(match[1])
             elif line is not None and file and row.startswith((" ", "+")):

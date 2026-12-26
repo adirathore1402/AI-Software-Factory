@@ -68,8 +68,7 @@ WEAK = dict(
     harm="A release that never gives the discount would pass", fix="Compare the result with 5 in this test",
     check="Return 0 from discount() and run the test", expect="The test fails",
     locations=[place("tests/test_pricing.py", 7, "isinstance(discount(10), int)")], absent="", searched=[])
-PROOF = dict(COMMON, rule="AC-03", missing="result", check="Run the limit test and read the last line",
-             expect="1 passed", locations=[place(0, 3, "run the limit test")])
+PROOF = dict(rule="AC-03", missing="result", earlier=0, locations=[place(0, 3, "run the limit test")])
 UNRELATED = dict(
     COMMON, rule="scope", severity="Medium", problem="The login timeout changes together with the discount",
     conflict="AC-01 asks only for a discount", required="Only the discount changes here",
@@ -205,15 +204,15 @@ def test_missing_result_points_to_its_line_and_does_not_judge_the_code():
 - **Required:** The check that was made for AC-03 and the result that was seen
 - **Harm:** Nobody can tell from the description whether AC-03 was checked
 - **Fix:** Add the result of this check to this line
-- **Check:** Run the limit test and read the last line
-- **Expect:** 1 passed"""
+- **Check:** Read this line of the description again
+- **Expect:** It names the check that was made for AC-03 and the result that was seen"""
     assert "has no check for AC-03" in run(submission(evidence=[dict(PROOF, missing="check")]))[0]
-    for bad in (dict(PROOF, check="See that 0 is wrong at 10 items"), dict(PROOF, expect="5 instead of 0"),
-                dict(PROOF, locations=[place(0, 2, "9 passed")]), dict(PROOF, rule="reliability"),
+    for bad in (dict(PROOF, locations=[place(0, 2, "9 passed")]), dict(PROOF, rule="reliability"),
                 dict(PROOF, locations=[])):
         refused(submission(evidence=[bad]), submission(evidence=[bad]))
-    with pytest.raises(Problem):
-        run(submission(evidence=[dict(PROOF, problem="The code returns 0 at 10 items")]))
+    for name in ("problem", "check", "expect", "still_open"):
+        with pytest.raises(Problem):
+            run(submission(evidence=[{**PROOF, name: "The code returns 0 at 10 items"}]))
 
 
 def test_unrelated_change_needs_no_failing_case():
@@ -264,6 +263,9 @@ def test_correction_cannot_swap_in_another_problem_but_can_change_the_list():
     misquoted = dict(BOUNDARY, locations=[place("pricing.py", 18, "count >= 10")])
     for other in (dict(LEAK, rule="AC-01"), dict(BOUNDARY, problem="Carts of 9 are free", cause="A return is missing")):
         refused(submission(behavior=[misquoted]), submission(behavior=[other]))
+    unclear = dict(misquoted, problem="wrong result", cause="a mismatch")
+    run(submission(behavior=[unclear]), submission(behavior=[BOUNDARY]))
+    refused(submission(behavior=[unclear]), submission(behavior=[dict(LEAK, rule="AC-01")]))
 
     wrong_list = dict(UNRELATED, rule="test coverage", problem=WEAK["problem"], locations=WEAK["locations"])
     moved = dict(WEAK, rule="test coverage")
@@ -273,12 +275,13 @@ def test_correction_cannot_swap_in_another_problem_but_can_change_the_list():
 
 
 def test_one_reply_names_every_fault():
-    places = [place("pricing.py", 18, "count >= 10"), place("cart.py", 42, "items >= 10")]
-    bad = {name: text for name, text in dict(BOUNDARY, locations=places, fix="").items() if name != "harm"}
+    places = [place("pricing.py", 18, "count >= 10"), *[place("cart.py", 42, "items >= 10")] * 2]
+    bad = {name: text for name, text in dict(BOUNDARY, locations=places, fix="", absent="a limit").items()
+           if name != "harm"}
     _, ask = run(submission(behavior=[bad]), submission(behavior=[BOUNDARY]))
-    assert [line.partition(" is ")[0].partition(" has ")[0] for line in told(ask).splitlines()[1:]] == [
-        "- behavior 1, harm:", "- behavior 1, fix:", "- behavior 1, locations: place 1",
-        "- behavior 1, locations: place 2"]
+    assert [line[2:].split(":")[0] for line in told(ask).splitlines()[1:]] == [
+        f"behavior 1, {name}" for name in ("harm", "fix", "absent", *["locations"] * 4)]
+    assert "place 1 has a quote" in told(ask) and "place 3 has a quote" in told(ask)
 
 
 @pytest.mark.parametrize("change_one", [
@@ -321,6 +324,9 @@ def test_same_cause_must_be_merged_instead_of_repeated():
                 for number, where in enumerate(BOUNDARY["locations"]))
     comment, ask = run(submission(behavior=[one, two]), submission(behavior=[BOUNDARY]))
     assert "- behavior 2, cause: repeats behavior 1" in told(ask) and "CHANGES: 1 blocker\n" in comment
+    again = dict(WEAK, problem="Nothing checks the 5 at 10 items")
+    _, ask = run(submission(tests=[WEAK, again]), submission(tests=[WEAK]))
+    assert "- tests 2, assertion: repeats tests 1" in told(ask)
 
 
 def test_rejection_without_a_blocker_is_never_a_decision():
@@ -332,7 +338,7 @@ def test_rejection_without_a_blocker_is_never_a_decision():
 
 @pytest.mark.parametrize("rule,severity", [
     ("test coverage", "Medium"), ("reliability", "Medium"), ("scope", "High"), ("maintainability", "Medium"),
-    ("description accuracy", "High"), ("privacy", "Low"), ("permissions", "Medium"),
+    ("description accuracy", "High"),     ("privacy", "Low"), ("permissions", "High"),
 ])
 def test_other_blockers_cannot_skip_the_failing_case_or_change_their_severity(rule, severity):
     entry = dict(UNRELATED, rule=rule, severity=severity)
@@ -365,6 +371,7 @@ def test_absent_work_names_the_searched_files_instead_of_a_line():
 @pytest.mark.parametrize("rows,name", [
     ("diff --git a/old.py b/old.py\ndeleted file mode 100644\n--- a/old.py\n+++ /dev/null", "old.py"),
     ("diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py", "new.py"),
+        ("diff --git a/old.py b/rename to new.py\nrename from old.py\nrename to rename to new.py", "rename to new.py"),
 ])
 def test_file_without_new_lines_can_be_named_as_searched(rows, name):
     files = diff({"kept.py": {1: "x = 1"}}) + "\n" + rows
@@ -412,6 +419,21 @@ def test_mark_covers_the_whole_line_and_survives_a_correction(capsys):
     assert "file 1 line 1 (withheld" in comment and "Amber" not in comment + capsys.readouterr().out
 
 
+@pytest.mark.parametrize("line,quote", [
+    ("DOOR 731", "731"), ("# diag\tAmber Finch", "# diag\tAmber Finch"), ("# diag Amber Finch" + "." * 120,
+                                                                         "# diag Amber Finch" + "." * 120),
+])
+def test_marked_text_stays_private_after_a_malformed_or_withdrawn_place(line, quote):
+    evidence = change({"a.py": {1: line}, **FILES})
+    secret = "731" if quote == "731" else "Amber Finch"
+    where = [dict(place(1, 1, quote, "personal data"))]
+    marked = dict(BOUNDARY, locations=where, problem="The door is listed at 10", cause="It is in the source text")
+    kept = dict(BOUNDARY, locations=[dict(place, file=place["file"] + 1) for place in BOUNDARY["locations"]])
+    first = submission(behavior=[dict(marked, harm=""), kept])
+    assert "withheld" not in run(first, submission(behavior=[kept]), evidence=evidence)[0]
+    refused(first, submission(behavior=[dict(kept, harm=f"Everyone sees {secret} here")]), evidence=evidence)
+
+
 def test_quote_cannot_join_text_around_a_hidden_comment():
     evidence = change(description="Closes #1\n- AC-03: run<!--note-->pytest")
     for quote in ("runpytest", "note"):
@@ -422,9 +444,9 @@ def test_quote_cannot_join_text_around_a_hidden_comment():
 
 def test_signs_and_upper_case_can_be_the_whole_difference():
     evidence = change({"a.py": {1: "@"}})
-    comment, _ = run(submission(behavior=[dict(BOUNDARY, locations=[place(1, 1, "@")], actual="'@'", required="'`'")]),
+    comment, _ = run(submission(behavior=[dict(BOUNDARY, locations=[place(1, 1, "@")], actual="@", required="`")]),
                      evidence=evidence)
-    assert "`a.py:1` `@`" in comment and "- **Required:** '\\`'\n" in comment
+    assert "`a.py:1` `@`" in comment and "- **Required:** \\`\n" in comment
     assert "**Now:** Ready\n" in run(submission(behavior=[dict(BOUNDARY, actual="Ready", required="READY")]))[0]
 
 
@@ -471,9 +493,18 @@ def test_follow_up_says_what_still_fails_and_then_clears():
     second, ask = run(submission(behavior=[left]), evidence=half, assignment=assignment)
     assert "- **Still open (earlier blocker 1):** cart.py still compares with \\> 10\n" in second
     assert ask.call_args.args[1][-1]["output"] == assignment and passed not in ask.call_args.args[1][0]["content"]
-    for bad in (dict(left, still_open=""), dict(left, still_open=BOUNDARY["problem"]), dict(left, earlier=3)):
+    for bad in (dict(left, still_open=""), dict(left, still_open=BOUNDARY["problem"]), dict(left, earlier=3),
+                dict(left, earlier=0, still_open="")):
         refused(submission(behavior=[bad]), submission(behavior=[bad]), evidence=half, assignment=assignment)
     assert "APPROVE: 0 blockers" in run(APPROVE, assignment=ASSIGNMENT + earlier(second))[0]
+
+
+def test_missing_result_that_is_still_missing_is_not_new():
+    assignment = ASSIGNMENT + earlier(run(submission(evidence=[PROOF]))[0])
+    comment, ask = run(submission(evidence=[PROOF]), submission(evidence=[dict(PROOF, earlier=1)]),
+                       assignment=assignment)
+    assert "- evidence 1, earlier: must be the number" in told(ask)
+    assert "- **Still open (earlier blocker 1):** The description still has no result for AC-03\n" in comment
 
 
 def test_earlier_comment_cannot_add_a_criterion():
@@ -486,6 +517,7 @@ def test_earlier_comment_cannot_add_a_criterion():
     "boundary input", "a mismatch", "1 mismatch", "a match", "wrong result", "an edge case", "may fail",
     "handle the failure", "handle the exception in pricing.py", "add an assertion", "add an assertion in test_cart()",
     "a mismatch in pricing.py", "a mismatch in src/shop/pricing.py", "wrong result from discount()", "unexpected output", "", "discount()",
+        "add an assertion to prevent regressions", "boundary input for checkout", "...",
 ])
 def test_general_phrases_are_vague_even_with_a_name(text):
     assert vague(text, short=True) and vague(text)
