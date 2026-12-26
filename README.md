@@ -328,7 +328,7 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
-`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 8192 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
+`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 16,384 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The limit does not guarantee that every PR fits. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
 
 These are offline estimates, not Azure charges. [Azure Global Standard retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) in USD per million ordinary input / cached input / output tokens:
 

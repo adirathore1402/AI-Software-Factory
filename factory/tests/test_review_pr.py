@@ -395,7 +395,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
                              call_id="opaque-id", arguments="{}")
 
     def respond(*, input, store, include, max_output_tokens):
-        assert max_output_tokens == 8192
+        assert max_output_tokens == 16_384
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
