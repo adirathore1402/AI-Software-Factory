@@ -16,7 +16,7 @@ def code(*findings, decision=None):
 
 
 def finding(**changes):
-    return dict(dict(severity="Medium", rule="Addition", situation="Add 2 and 3",
+    return dict(dict(kind="code", severity="Medium", rule="Addition", situation="Add 2 and 3",
                      expected="5", predicted="-1", cause="Subtracting the second input",
                      impact="The sum is wrong", correction="Add both values", verification="2 plus 3 gives 5",
                      locations=[dict(file=1, line=2, quote="a - b")]), **changes)

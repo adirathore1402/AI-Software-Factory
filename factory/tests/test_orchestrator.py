@@ -145,6 +145,8 @@ def test_reviewer_cannot_reuse_old_citation_after_a_correction(monkeypatch):
     code(finding(locations=[dict(file=1, line=2, quote="")])), "DECISION: CHANGES",
     code(ISSUE, dict(ISSUE, cause=ISSUE["cause"].upper())), code(dict(ISSUE, predicted="")),
     code(dict(ISSUE, locations=[dict(file=True, line=2, quote="a + b")])),
+    code(dict(ISSUE, locations=[dict(file=0, line=1, quote="")])),
+    code(dict(ISSUE, kind="missing")),
 ])
 def test_bad_review_stops_before_retry(monkeypatch, reply):
     monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
@@ -156,7 +158,7 @@ def test_bad_review_stops_before_retry(monkeypatch, reply):
 
 def test_ordered_blockers_with_request_and_multiple_locations(monkeypatch):
     monkeypatch.setattr(orchestrator, "run_tests", lambda _: (True, ""))
-    missing = finding(cause="Missing requested behavior", severity="High",
+    missing = finding(kind="missing", cause="Missing requested behavior", severity="High",
                       locations=[dict(file=0, line=1, quote="")])
     repeated = dict(ISSUE, locations=[*ISSUE["locations"], dict(file=2, line=5, quote="add(2, 3)")])
     team = Team(reviewer=[code(repeated, missing), APPROVE])
@@ -394,6 +396,14 @@ def test_only_question_mode_receives_function_calls(foundry):
         ask("Planner", "Plan this")
     with orchestrator.connect(question=True) as ask:
         assert ask("Planner", "FACTORY QUESTION") is result
+
+
+def test_proposal_tool_is_not_executed_by_the_approver_or_question_host(foundry):
+    foundry.client.responses.create.return_value = APPROVE
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
+        ask("Approver", "REVIEW MODE: PROPOSAL\n")
+    with orchestrator.connect(question=True) as ask:
+        assert ask("Reviewer", "FACTORY QUESTION\n{}") is APPROVE
 
 
 @pytest.mark.parametrize("agent,options", [

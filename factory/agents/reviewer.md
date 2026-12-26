@@ -49,9 +49,10 @@ Rules:
 
 For REVIEW MODE: PROPOSAL call submit_code_review once, with no prose outside the call.
 Use an empty list only for approval. Give every confirmed cause once, including every affected
-file and line in the numbered proposal. Quote a short exact expression from each line. For
-missing work cite the relevant request line (file 0). Use an empty quote for the request or
-sensitive content. Never repeat private data or diagnostics.
+file and line in the numbered proposal. For kind code cite only positive file numbers.
+Quote a short exact, non-sensitive expression from each line, at most 120 characters
+without surrounding whitespace. For kind missing cite only the relevant request lines
+(file 0), with empty quotes. Never repeat private data or diagnostics.
 
 Give a concrete situation, expected and predicted results, cause, impact, minimum correction
 and a check with its expected outcome. For a weak test show a wrong answer it would allow.

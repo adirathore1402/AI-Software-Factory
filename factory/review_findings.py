@@ -76,6 +76,7 @@ TEXT = {"type": "string"}
 NUMBER = {"type": "integer"}
 CODE_TOOL = "submit_code_review"
 CODE_FINDING = fields(
+    kind=choice(("code", "missing")),
     severity=choice(SEVERITIES), rule=TEXT, situation=TEXT, expected=TEXT, predicted=TEXT,
     cause=TEXT, impact=TEXT, correction=TEXT, verification=TEXT,
     locations=many(fields(file=NUMBER, line=NUMBER, quote=TEXT)),
@@ -114,9 +115,11 @@ class Evidence:
     @classmethod
     def proposal(cls, request, files):
         paths = {0: "Request"}
+        request = request.replace("\r\n", "\n").replace("\r", "\n")
         lines = {(0, i): text for i, text in enumerate(request.split("\n"), 1)}
         prompt = [f"Request:\n{numbered(request)}"]
         for file, (path, content) in enumerate(sorted(files.items()), 1):
+            content = content.replace("\r\n", "\n").replace("\r", "\n")
             paths[file] = path
             prompt.append(f"File {file}: {path}\n{numbered(content)}")
             lines.update({(file, i): text for i, text in enumerate(content.split("\n"), 1)})
@@ -145,7 +148,7 @@ def code_review(response, evidence):
     causes = set()
 
     def render(item):
-        details = [v for k, v in item.items() if k not in ("locations", "severity")]
+        details = [v for k, v in item.items() if k not in ("locations", "severity", "kind")]
         require(all(v.strip() and safe_text(v) for v in details))
         require(not any(re.search(r"\b(?:tests? (?:ran|passed|failed)|I ran|observed result)\b", v, re.I)
                         for v in details))
@@ -157,16 +160,16 @@ def code_review(response, evidence):
         labels = []
         for ref, ((file, line), source) in zip(locations, checked):
             path, quote = evidence.paths[file], ref["quote"]
-            if file <= 0:
-                require(not quote)
+            if item["kind"] == "missing":
+                require(file == 0 and not quote)
                 labels.append(f"{path} line {line}")
                 continue
-            require(not quote or (quote.strip() and quote in source))
+            require(file > 0 and 0 < len(quote.strip()) <= 120 and quote == quote.strip() and quote in source)
             label = f"`{path}:{line}`" if safe_text(path) else f"file {file} line {line}"
-            if quote and safe_text(quote):
+            if safe_text(quote):
                 label += f" `{quote}`"
             else:
-                require(not safe_text(source))
+                label += " (expression withheld)"
             labels.append(label)
         # User-facing prose is plain text, not agent-supplied Markdown.
         clean = {k: re.sub(r"([\\<>\[\]*_])", r"\\\1", v) for k, v in item.items() if k != "locations"}

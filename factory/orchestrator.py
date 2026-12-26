@@ -280,16 +280,17 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
 
                 return decide(request, message, assignment)
             response = request(agent, message)
-            if question or (agent in ("Approver", "Reviewer") and not verbatim
-                            and message.startswith("REVIEW MODE: ")):
+            if question:
                 return response
-            if any(item.type == "function_call" for item in response.output):
-                raise Stopped("Unexpected tool request outside question mode")
             # Azure can also report these in a normal reply.
             if response.status == "failed":
                 raise Stopped("Azure could not answer", "azure")
             if getattr(getattr(response, "incomplete_details", None), "reason", None) == "content_filter":
                 raise Stopped("Azure's safety filter blocked this", "blocked")
+            if agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n"):
+                return response
+            if any(item.type == "function_call" for item in response.output):
+                raise Stopped("Unexpected tool request outside question mode")
             return final_answer(response, verbatim=verbatim)
 
         yield ask
