@@ -206,7 +206,8 @@ hand off only its returned bytes. A `PackageError` means stop, including when ob
 unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
 rejects overlong path components, Windows short-name patterns such as `CALCUL~1.PY`,
 control and format characters, line and paragraph separators, and names that collide after
-case folding and Unicode normalization.
+Unicode normalization and case folding. A committed empty directory under `product/src`
+also fails rather than disappearing from the file-only ZIP.
 Neither call deploys or authorizes a release.
 
 ## Check agent releases

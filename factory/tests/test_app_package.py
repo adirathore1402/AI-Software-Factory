@@ -107,6 +107,31 @@ def test_reject_misplaced_object(revision, target, other):
         build(revision)
 
 
+def test_reject_canonically_equivalent_names_before_case_folding(revision):
+    oid = git("rev-parse", "HEAD:product/app.py")
+    for suffix in ("a\u0345\u0300", "a\u0300\u0345"):
+        git("update-index", "--add", "--cacheinfo", "100644", oid, "product/src/" + suffix)
+    git("commit", "-m", "equivalent names with reordered combining marks")
+    with pytest.raises(PackageError, match="Conflicting"):
+        build(git("rev-parse", "HEAD"))
+
+
+def test_reject_empty_tree_instead_of_silently_omitting_it(revision):
+    calculator = git("rev-parse", "HEAD:product/src/calculator.py")
+    app = git("rev-parse", "HEAD:product/app.py")
+
+    def tree(entries):
+        return subprocess.run(["git", "mktree"], input=entries.encode(),
+                              capture_output=True, check=True).stdout.strip().decode()
+
+    src = tree(f"100644 blob {calculator}\tcalculator.py\n040000 tree {tree('')}\tempty\n")
+    product = tree(f"100644 blob {app}\tapp.py\n040000 tree {src}\tsrc\n")
+    root = tree(f"040000 tree {product}\tproduct\n")
+    selected = git("commit-tree", root, "-m", "empty non-file input")
+    with pytest.raises(PackageError):
+        build(selected)
+
+
 @pytest.mark.parametrize("path,mode", [
     ("app.py", None), ("src/calculator.py", None), ("src/calculator.py", "120000"),
     ("src/linked", "160000"), ("src/data.", "100644"), ("src/NUL.txt", "100644"),

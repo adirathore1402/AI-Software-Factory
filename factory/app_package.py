@@ -50,7 +50,8 @@ def _key(name):
                 or stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
                 or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
             raise PackageError("Unsafe package path.")
-    return unicodedata.normalize("NFC", name.casefold())
+    # Order combining marks before folding can turn a mark into a letter.
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
 
 
 def _sources(revision):
@@ -71,7 +72,8 @@ def _sources(revision):
             raise PackageError("Conflicting package paths.")
         seen.add(key)
         if mode == "040000" and kind == "tree" and name != "app.py":
-            _object("tree", oid)
+            if not _object("tree", oid):
+                raise PackageError("Empty package directory.")
             continue
         if mode not in ("100644", "100755") or kind != "blob" or name == "src":
             raise PackageError("Expected a regular file.")
