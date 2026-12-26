@@ -282,8 +282,50 @@ def test_previously_rejected_product_head_cannot_request_another_repair(run_main
     assert output == "state=failure\n"
 
 
+@pytest.mark.parametrize("change", [
+    {"state": "closed"}, {"title": "Different title"}, {"body": "Return 200"},
+    {"body": "someone@" + "company.com"}, {"id": 20}, {"user": {"id": 43}},
+])
+def test_restoring_the_issue_allows_review_of_the_same_commit(run_main, product, tmp_path, change):
+    issue = product["issues/7"]
+    original = issue.copy()
+    issue.update(change)
+    bot = {"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}}
+    for _ in range(2):
+        comment, output = run_main(never_asked)
+        assert output == "state=error\n"
+        assert "paused" in comment and "changes needed" not in comment
+        assert not any(value in comment for value in ("Return", "endpoint", "Different", "someone"))
+        assert not hasattr(run_main, "verbatim")
+        (tmp_path / "output").unlink()
+        run_main.pages = [[{**bot, "state": "pending"}], [{**bot, "state": "error"}]]
+
+    issue.update(original)
+    calls = []
+
+    def approve(agent, message):
+        calls.append(agent)
+        assert "Status endpoint" in message and "Return 204 with no body" in message
+        return "DECISION: APPROVE"
+
+    _, output = run_main(approve)
+    assert output == "state=success\n" and calls == ["Approver"]
+    assert run_main.path == f"commits/{'a' * 40}/statuses?per_page=100"
+
+
+def test_restoring_the_request_cannot_erase_a_rejection(run_main, product, tmp_path):
+    issue = product["issues/7"]
+    bot = {"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}}
+    run_main.pages = [[{**bot, "state": "pending"}], [{**bot, "state": "failure"}]]
+    for state in ("closed", "open"):
+        issue["state"] = state
+        comment, result = run_main(never_asked)
+        assert "new commit" in comment and result == "state=failure\n"
+        (tmp_path / "output").unlink()
+
+
 @pytest.mark.parametrize("failure", [
-    "branch", "link", "extra_link", "hidden_link", "ancestry", "duplicate", "malformed", "changed", "closed", "pr", "identity",
+    "branch", "link", "extra_link", "hidden_link", "ancestry", "duplicate", "malformed", "pr",
 ])
 def test_invalid_request_never_reaches_approver(run_main, product, failure):
     issue = product["issues/7"]
@@ -303,14 +345,8 @@ def test_invalid_request_never_reaches_approver(run_main, product, failure):
         record["message"] += "\n" + record["message"]
     elif failure == "malformed":
         record["message"] += "x"
-    elif failure == "changed":
-        issue["body"] = "Return 200"
-    elif failure == "closed":
-        issue["state"] = "closed"
-    elif failure == "pr":
-        issue["pull_request"] = {}
     else:
-        issue["id"] += 1
+        issue["pull_request"] = {}
     comment, state = run_main(never_asked)
     assert state == "state=failure\n" and "Return 2" not in comment
 

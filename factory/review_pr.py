@@ -15,7 +15,7 @@ from checks import Problem, check_secrets
 from github_api import api_list
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
-from product_request import verified_issue
+from product_request import RequestPaused, verified_issue
 from review_findings import Evidence, InvalidReview
 from spec_issues import task_context
 from task_review import AREAS, CAUSES, GENERAL, REASONS, SITUATIONS, hint
@@ -182,6 +182,14 @@ def with_prior_findings(assignment, previous):
     return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
 
 
+def record_result(state, comment, repair=None):
+    Path(os.environ["COMMENT_FILE"]).write_text(comment, encoding="utf-8")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"state={state}\n")
+        if repair:
+            output.write(f"repair={repair}\n")
+
+
 def main():
     from azure.core.exceptions import AzureError
     from openai import OpenAIError
@@ -238,6 +246,9 @@ def main():
                 # Free-form replies can quote even a fragment of a private requirement.
                 explanation = ("Product review passed." if approved else
                                "Product review did not pass. Check the original Issue and the proposed changes.")
+    except RequestPaused:
+        return record_result("error", "### ⏸️ Approval bot: review paused\n\n"
+                             f"No verdict for commit {sha[:7]}. See the product Issue.\n")
     except InvalidReview:
         raise SystemExit("Invalid review. No decision was recorded.") from None
     except (Stopped, Problem) as reason:
@@ -249,11 +260,7 @@ def main():
             raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None
         raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
 
-    Path(os.environ["COMMENT_FILE"]).write_text(as_comment(approved, explanation, sha), encoding="utf-8")
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"state={'success' if approved else 'failure'}\n")
-        if repair:
-            output.write(f"repair={repair}\n")
+    record_result("success" if approved else "failure", as_comment(approved, explanation, sha), repair)
 
 
 if __name__ == "__main__":
