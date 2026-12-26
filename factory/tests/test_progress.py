@@ -57,7 +57,9 @@ def issue(monkeypatch):
     return issue
 
 
-def show(monkeypatch, state, run, pr="12"):
+def show(monkeypatch, state, run, pr="12", record=""):
+    # GitHub leaves an output empty when nothing was recorded.
+    monkeypatch.setenv("PROGRESS", record)
     monkeypatch.setenv("GITHUB_RUN_NUMBER", str(run))
     # IDs are not in order, unlike run numbers.
     monkeypatch.setenv("GITHUB_RUN_ID", str(1000 - run))
@@ -74,12 +76,20 @@ def text(run, now, step):
 
 
 WORKING = text(55, f"⏳ **Working** in [this run]({PROJECT}/actions/runs/945)", "Nothing for you to do.")
+STOPPED = f"⛔ **Stopped** in [this run]({PROJECT}/actions/runs/945)\n\n"
+OPENED = f"✅ **PR opened**: [open PR #12]({PROJECT}/pull/12)\n\n"
+FOLLOW = "Follow the PR from here."
+CLARIFY = "Clarify the Issue, then add the `ready` label again."
+AGAIN = "Add the `ready` label again."
+CHECK = "Check the end of the run log."
+PLAN, TESTED = "- ✅ Plan made", "- ✅ Tests passed"
+APPROVED = "- ✅ Approved by the Reviewer agent"
+MISSING = "The results are not available."
 
 
 @pytest.mark.parametrize("end, expected", [
-    ("stopped", text(55, f"⛔ **Stopped** in [this run]({PROJECT}/actions/runs/945)",
-                     "Check the end of the run log for the reason.")),
-    ("opened", text(55, f"✅ **PR opened**: [open PR #12]({PROJECT}/pull/12)", "Follow the PR from here.")),
+    ("stopped", text(55, f"{STOPPED}The reason is not known.\n\n{MISSING}", CHECK)),
+    ("opened", text(55, f"{OPENED}{MISSING}", FOLLOW)),
 ])
 def test_one_comment_follows_the_issue(issue, monkeypatch, end, expected):
     show(monkeypatch, "waiting", 54)
@@ -88,6 +98,54 @@ def test_one_comment_follows_the_issue(issue, monkeypatch, end, expected):
     assert issue.shown() == WORKING
     show(monkeypatch, end, 55)
     assert issue.shown() == expected
+
+
+@pytest.mark.parametrize("names, lines", [
+    ("plan failed tested approved", [PLAN, "- 🔁 Try 1 failed: its tests failed", TESTED, APPROVED]),
+    ("plan format tested changes tested approved",
+     [PLAN, "- 🔁 Try 1 failed: it broke the file rules",
+      "- 🔁 Try 2 failed: the Reviewer agent asked for changes", TESTED, APPROVED]),
+])
+def test_an_opened_pr_lists_what_the_agents_finished(issue, monkeypatch, names, lines):
+    show(monkeypatch, "opened", 55, record=names)
+    assert issue.shown() == text(55, OPENED + "\n".join(lines), FOLLOW)
+
+
+@pytest.mark.parametrize("names, reason, lines, step", [
+    ("stop-blocked", "The safety check refused the request or its code.", [], CLARIFY),
+    ("stop-no-plan", "The Planner agent gave no usable plan.", [], CLARIFY),
+    ("plan stop-no-change", "The Developer agent changed no code.", [PLAN], CLARIFY),
+    ("plan failed failed format tested changes stop-retries",
+     "All 4 tries were used. On the last one, the Reviewer agent asked for changes.",
+     [PLAN, "- 🔁 Try 1 failed: its tests failed", "- 🔁 Try 2 failed: its tests failed",
+      "- 🔁 Try 3 failed: it broke the file rules", "- 🔁 Try 4 failed: the Reviewer agent asked for changes"],
+     CLARIFY),
+    ("plan tested stop-refused", "The Reviewer agent refused the change.", [PLAN, TESTED], CLARIFY),
+    ("plan stop-unclear", "An agent gave no clear decision.", [PLAN], AGAIN),
+    ("stop-azure", "The Azure service had a problem.", [], AGAIN),
+    ("plan tested approved", "The code was approved, but its PR could not be opened.",
+     [PLAN, TESTED, APPROVED], CHECK),
+    ("plan", "The reason is not known.", [PLAN], CHECK),
+])
+def test_a_stop_shows_its_reason_and_next_step(issue, monkeypatch, names, reason, lines, step):
+    show(monkeypatch, "stopped", 55, record=names)
+    assert issue.shown() == text(55, "\n\n".join([STOPPED.strip(), reason, *filter(None, ["\n".join(lines)])]), step)
+
+
+@pytest.mark.parametrize("record", [
+    "plan <b>private</b>", "plan  tested", "plan\n", "tested", "plan approved", "plan changes",
+    "stop-azure plan", "plan stop-retries", "plan stop-refused", "plan stop-not-opened",
+    "plan tested stop-no-change", "plan failed failed failed failed tested",
+])
+def test_nothing_from_an_impossible_record_is_shown(issue, monkeypatch, record):
+    show(monkeypatch, "stopped", 55, record=record)
+    assert issue.shown() == text(55, f"{STOPPED}The reason is not known.\n\n{MISSING}", CHECK)
+
+
+@pytest.mark.parametrize("record", ["plan", "plan tested stop-refused", "unexpected"])
+def test_a_pr_is_shown_without_a_record_that_does_not_fit(issue, monkeypatch, record):
+    show(monkeypatch, "opened", 55, record=record)
+    assert issue.shown() == text(55, f"{OPENED}{MISSING}", FOLLOW)
 
 
 @pytest.mark.parametrize("late", ["waiting", "opened", "stopped"])

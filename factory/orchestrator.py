@@ -26,11 +26,32 @@ RETRY = ContextVar("retry", default=0)
 
 
 class Stopped(Exception):
-    """The factory stopped and a person needs to look."""
+    """The factory stopped and a person needs to look. `code` is safe to publish, the reason is not."""
+
+    def __init__(self, reason, code=None):
+        super().__init__(reason)
+        self.code = code
 
 
 class RetriesExhausted(Stopped):
     """The full reason includes private test or review feedback."""
+
+
+def recorder():
+    """Return `note(event)`. After every step it leaves the fixed event names for progress.py."""
+    path, events = os.environ.get("GITHUB_OUTPUT"), []
+
+    def note(event):
+        events.append(event)
+        if path:
+            try:
+                # GitHub keeps the last value.
+                with open(path, "a", encoding="utf-8") as output:
+                    output.write(f"progress={' '.join(events)}\n")
+            except OSError:
+                print("The progress record could not be saved")
+
+    return note
 
 
 def ask_attempt(ask, agent, message, attempt):
@@ -42,10 +63,11 @@ def ask_attempt(ask, agent, message, attempt):
         RETRY.reset(token)
 
 
-def build(ask, request, existing):
+def build(ask, request, existing, note=lambda event: None):
     """Return the approved files. `ask(agent, message)` returns an agent's reply."""
     guard(ask, f"{folders()}\n\nRequest: {request}")
     plan = ask_for_plan(ask, request)
+    note("plan")
 
     current, problems = dict(existing), ""
     for attempt in range(MAX_RETRIES + 1):
@@ -53,18 +75,19 @@ def build(ask, request, existing):
         try:
             changed, _ = parse_files(reply)
             if not changed:
-                raise Stopped("The Developer made no changes")
+                raise Stopped("The Developer made no changes", "no-change")
             candidate = {**current, **changed}
             check_secrets(candidate)
             check_safe_to_run(candidate)
         except Problem as problem:
             problems = str(problem)
+            note("format")
             continue
         current = candidate
 
         changes = {path: text for path, text in current.items() if existing.get(path) != text}
         if not changes:
-            raise Stopped("The Developer's files are the same as the ones already there")
+            raise Stopped("The Developer's files are the same as the ones already there", "no-change")
         review = f"Request: {request}\n\n"
         if existing:
             review += f"Files before the change:\n{show(existing)}\n\n"
@@ -76,24 +99,28 @@ def build(ask, request, existing):
         print("Tests passed" if passed else "Tests failed")
         if not passed:
             problems = f"The tests failed:\n{output}"
+            note("failed")
             continue
+        note("tested")
 
         verdict, reply = ask_for_decision(
             ask, "Reviewer", f"{review}\n\nTest results: all passed", ["APPROVE", "CHANGES", "REJECT"]
         )
         if verdict == "APPROVE":
+            note("approved")
             return changes
         if verdict == "REJECT":
-            raise Stopped("The Reviewer rejected this change")
+            raise Stopped("The Reviewer rejected this change", "refused")
         problems = f"The Reviewer asked for changes:\n{reply}"
+        note("changes")
 
-    raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}")
+    raise RetriesExhausted(f"Still not right after {MAX_RETRIES} retries. Last problem:\n{problems}", "retries")
 
 
 def guard(ask, message):
     verdict, _ = ask_for_decision(ask, "Security-Guard", message, ["ALLOW", "BLOCK"])
     if verdict == "BLOCK":
-        raise Stopped("The Security Guard blocked this")
+        raise Stopped("The Security Guard blocked this", "blocked")
 
 
 def ask_for_decision(ask, agent, message, allowed):
@@ -103,7 +130,7 @@ def ask_for_decision(ask, agent, message, allowed):
         for word in allowed:
             if first_line == f"DECISION: {word}":
                 return word, reply
-    raise Stopped(f"{agent} did not give a clear decision")
+    raise Stopped(f"{agent} did not give a clear decision", "unclear")
 
 
 def ask_for_plan(ask, request):
@@ -111,7 +138,7 @@ def ask_for_plan(ask, request):
         plan = ask_attempt(ask, "Planner", request, attempt)
         if plan.startswith("1."):
             return plan
-    raise Stopped("The Planner did not give a numbered plan")
+    raise Stopped("The Planner did not give a numbered plan", "no-plan")
 
 
 def folders():
@@ -211,12 +238,12 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 except BadRequestError as error:
                     if error.code != "content_filter":
                         raise
-                    raise Stopped("Azure's safety filter blocked this") from None
+                    raise Stopped("Azure's safety filter blocked this", "blocked") from None
                 except NotFoundError as error:
                     if error.code != "DeploymentNotFound":
                         raise
                     # Never retry on another model: that would change quality and cost unnoticed.
-                    raise Stopped(f"Model {agent_model(agent)} is not deployed in Foundry") from None
+                    raise Stopped(f"Model {agent_model(agent)} is not deployed in Foundry", "azure") from None
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
@@ -247,6 +274,11 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 return response
             if any(item.type == "function_call" for item in response.output):
                 raise Stopped("Unexpected tool request outside question mode")
+            # Azure can also report these in a normal reply.
+            if response.status == "failed":
+                raise Stopped("Azure could not answer", "azure")
+            if getattr(getattr(response, "incomplete_details", None), "reason", None) == "content_filter":
+                raise Stopped("Azure's safety filter blocked this", "blocked")
             return final_answer(response, verbatim=verbatim)
 
         yield ask
@@ -260,14 +292,27 @@ def main():
         raise SystemExit('Usage: python factory/orchestrator.py "what you want built"')
     sys.stdout.reconfigure(errors="replace")
 
+    note, connected = recorder(), False
     try:
         with connect() as ask:
-            files = build(ask, sys.argv[1].strip(), read_files())
+            connected = True
+            # Recorded here, because signing out can fail too and would hide the first reason.
+            try:
+                files = build(ask, sys.argv[1].strip(), read_files(), note)
+            except Stopped as reason:
+                if reason.code:
+                    note(f"stop-{reason.code}")
+                raise
+            except (AzureError, OpenAIError):
+                note("stop-azure")
+                raise
     except RetriesExhausted:
         raise SystemExit(f"\nSTOPPED: Still not right after {MAX_RETRIES} retries") from None
     except Stopped as reason:
         raise SystemExit(f"\nSTOPPED: {reason}") from None
     except (AzureError, OpenAIError) as error:
+        if not connected:
+            note("stop-azure")
         raise SystemExit(f"\nAZURE ERROR: {hide_azure_details(str(error))}") from None
 
     print("\nAPPROVED")

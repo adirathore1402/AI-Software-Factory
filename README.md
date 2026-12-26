@@ -199,7 +199,19 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Waiting to start | The Issue was opened without `ready`. | Add `ready`. |
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
-| Stopped | The run ended without a PR. | Check the linked run. |
+| Stopped | The run ended without a PR. | Follow the next step in the comment. |
+
+When a run ends, the comment also lists the results in order: the plan was made, each failed try with its cause, the tests passed, and the Reviewer agent approved. A try fails when it breaks the file rules, fails its tests or needs changes from the Reviewer agent. A stopped run shows one reason:
+
+| Reason | Next |
+| --- | --- |
+| The safety check refused the request or its code. Azure's own safety filter counts too. | Clarify the Issue and add `ready` again. |
+| There was no usable plan, no code changed, all tries were used, or the Reviewer agent refused the change. | Clarify the Issue and add `ready` again. |
+| An agent gave no clear decision, or the Azure service had a problem. | Add `ready` again. |
+| The code was approved, but its PR could not be opened. | Check the run log. |
+| The reason is not known. | Check the run log. |
+
+The agents' job cannot write to the Issue. It leaves a list of fixed names, and the last job checks them again. If the list is missing or not possible in one run, the comment says that the results are not available.
 
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
