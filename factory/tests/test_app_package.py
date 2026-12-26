@@ -56,6 +56,12 @@ def test_path_matching_preferences_do_not_change_package_inputs(revision, monkey
     assert verify(revision, payload, digest) == payload
 
 
+def test_log_output_encoding_does_not_change_snapshot(revision):
+    payload, digest = build(revision)
+    git("config", "i18n.logOutputEncoding", "UTF-16")
+    assert verify(revision, payload, digest) == payload
+
+
 def test_wrong_payload_digest_or_commit(revision):
     payload, digest = build(revision)
     git("commit", "--allow-empty", "-m", "same inputs")

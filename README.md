@@ -71,6 +71,32 @@ From the repository root, run `python -m pytest factory` for [factory tests](fac
 
 CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
 
+## Verify an app package offline
+
+From the repository root, use Python with a local Git installation supporting `--no-lazy-fetch`.
+Use a full lowercase commit ID, not a branch or a short ID:
+
+```python
+from factory.app_package import build, verify
+
+revision = input("Local commit ID: ")
+payload, digest = build(revision)
+verified = verify(revision, payload, digest)
+```
+
+`build` reads committed `product/app.py` and `product/src` without executing them.
+The ZIP timestamp comes from the selected commit alone, independent of Git's log output
+encoding. No parent history is required.
+It uses literal paths even when the calling shell enables Git globbing or case-insensitive matching. It adds
+`version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
+hand off only its returned bytes. A `PackageError` means stop, including when objects are
+unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
+rejects overlong path components, Windows short-name patterns such as `CALCUL~1.PY`,
+control and format characters, line and paragraph separators, and names that collide after
+Unicode normalization and case folding. A committed empty directory under `product/src`
+also fails rather than disappearing from the file-only ZIP.
+Neither call deploys or authorizes a release.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
@@ -184,31 +210,6 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
 On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
-
-## Verify an app package offline
-
-From the repository root, use Python with a local Git installation supporting `--no-lazy-fetch`.
-Use a full lowercase commit ID, not a branch or a short ID:
-
-```python
-from factory.app_package import build, verify
-
-revision = input("Local commit ID: ")
-payload, digest = build(revision)
-verified = verify(revision, payload, digest)
-```
-
-`build` reads committed `product/app.py` and `product/src` without executing them.
-The ZIP timestamp comes from the selected commit alone; no parent history is required.
-It uses literal paths even when the calling shell enables Git globbing or case-insensitive matching. It adds
-`version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
-hand off only its returned bytes. A `PackageError` means stop, including when objects are
-unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
-rejects overlong path components, Windows short-name patterns such as `CALCUL~1.PY`,
-control and format characters, line and paragraph separators, and names that collide after
-Unicode normalization and case folding. A committed empty directory under `product/src`
-also fails rather than disappearing from the file-only ZIP.
-Neither call deploys or authorizes a release.
 
 ## Check agent releases
 
