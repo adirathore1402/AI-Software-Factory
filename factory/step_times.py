@@ -104,8 +104,8 @@ def task_pulls(branch, issue):
     """Return the PRs from the task's branch in this repository, oldest first."""
     pulls = []
     for pull in api_list(f"pulls?state=all&head={OWNER}:{branch}&per_page=100"):
-        # GitHub drops the source of a deleted fork, so such a PR cannot be placed.
-        source = pull["head"]["repo"]["full_name"]
+        # A deleted fork has no source left, so its PR is not from this repository.
+        source = (pull["head"]["repo"] or {"full_name": ""})["full_name"]
         if source.casefold() == FACTORY_REPO.casefold() and pull["head"]["ref"] == branch:
             visible = re.sub(r"<!--.*?-->", "", pull["body"] or "", flags=re.DOTALL)
             if set(re.findall(rf"{CLOSING_WORD}\s+#(\d+)", visible)) != {str(issue)}:
@@ -176,7 +176,8 @@ def measure(key, part, sha, review, spec_link):
     links.extend(f"PR [#{pull['number']}]({URL}/pull/{pull['number']})" for pull in pulls)
     opened = moment(pulls[0].get("created_at"))
     steps.append(finished(STEPS[2], created, opened))
-    merged = [pull for pull in pulls if pull["merged_at"]]
+    # A PR merged into another branch has not put the change on main.
+    merged = [pull for pull in pulls if pull["merged_at"] and pull["base"]["ref"] == "main"]
     if not merged:
         return Change(key, part, [*steps, Step(STEPS[3], UNFINISHED, opened), Step(STEPS[4], NOT_STARTED)], links)
     first = min(merged, key=lambda pull: pull["merged_at"])
@@ -190,7 +191,7 @@ def measure(key, part, sha, review, spec_link):
 
 
 def changes(key):
-    """Return one change per task, or None if the spec or its records cannot be confirmed."""
+    """Return one change per task, or None if the spec is not merged or its records disagree."""
     try:
         sha, spec = merged_spec(key)
         try:
@@ -198,6 +199,9 @@ def changes(key):
         except NO_ANSWER:
             review, link = Step(STEPS[0], UNAVAILABLE), None
         return [measure(key, part, sha, review, link) for part in spec.tasks]
+    except NO_ANSWER:
+        # Without the spec its tasks are not known, so it is shown once.
+        return [Change(key, "", [Step(name, UNAVAILABLE) for name in STEPS])]
     except UNREADABLE:
         return None
 
@@ -251,7 +255,8 @@ def report(keys, now=None):
         if measured is None:
             lines += [f"## {key}", "", "Not confirmed", ""]
         for change in measured or []:
-            lines += [f"## {change.key} / {change.task}", "", " | ".join(change.links), "",
+            lines += ["## " + " / ".join(filter(None, (change.key, change.task))), "",
+                      *([" | ".join(change.links), ""] if change.links else []),
                       "| Step | Start (UTC) | End (UTC) | Time |", "| --- | --- | --- | --- |",
                       *(row(step, now) for step in change.steps), "", longest(change.steps, now), ""]
     measured = [change for group in found.values() for change in group or []]

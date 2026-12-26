@@ -185,13 +185,15 @@ def test_code_review_runs_from_the_first_pr_to_the_merged_one(github):
     pulls = github.pulls(B, "T01")
     renamed = dict(ref=f"task/{B}/T01", repo=dict(full_name=s.FACTORY_REPO.upper()))
     pulls[:] = [pull(B, 24, "11:20", "11:30"), pull(B, 23, "11:00", base=dict(ref="other"), head=renamed),
-                pull(B, 19, "10:10", head=dict(ref=f"task/{B}/T01", repo=dict(full_name="someone/fork")))]
+                pull(B, 25, "11:05", "11:10", base=dict(ref="other")),
+                pull(B, 19, "10:10", head=dict(ref=f"task/{B}/T01", repo=dict(full_name="someone/fork"))),
+                pull(B, 18, "10:09", head=dict(ref=f"task/{B}/T01", repo=None))]
     github.runs(24)
     text = s.report([B], NOW)
     table = rows(text, f"{B} / T01")
     assert table["Coding"][-1] == "56 min" and table["Code review"][-1] == "30 min"
     assert table["Release"] == ["2026-01-01 11:30:00", "-", "No release run found"]
-    assert "pull/23)" in text and "pull/24)" in text and "pull/19)" not in text
+    assert "pull/23)" in text and "pull/24)" in text and "pull/19)" not in text and "pull/18)" not in text
 
 
 @pytest.mark.parametrize("status, ends, shown", [
@@ -235,6 +237,15 @@ def test_unreadable_times_are_unavailable_and_left_out(github):
     assert [second[name][-1] for name in s.STEPS[2:]] == ["Unavailable"] * 3
     table = rows(text, "Totals of finished steps")
     assert table["Spec review"] == ["3 min", "1"] and table["Release"] == ["-", "0"]
+
+
+@pytest.mark.parametrize("record", ["commits?path=specs/{}.md&sha=main&per_page=2", "contents/specs/{}.md?ref=" + sha(2)])
+def test_a_spec_that_github_does_not_return_is_unavailable(github, record):
+    del github.data[record.format(B)]
+    text = s.report([B, A], NOW)
+    assert [cells[-1] for cells in rows(text, B).values()] == ["Unavailable"] * 5 and "Not confirmed" not in text
+    assert rows(text, f"{A} / T01")["Release"][-1] == "10 min"
+    assert rows(text, "Totals of finished steps")["Spec review"] == ["5 min", "1"]
 
 
 def test_a_missing_time_hides_only_the_steps_that_need_it(github):
