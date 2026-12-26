@@ -111,6 +111,8 @@ def test_the_change_goes_to_the_repo_in_project_dir(tmp_path, ready, conflict):
     (["saved lib/double.py", LINK], "12"),
     ([LINK, "saved lib/double.py", "saved checks/pull/99"], "12"),
     (["saved lib/double.py", "saved checks/pull/99"], ""),
+    ([LINK.replace("project", "other"), LINK + "/files", f"See {LINK}", LINK[:-2] + "0"], ""),
+    ([LINK, LINK[:-1] + "3"], ""),
 ])
 def test_the_printed_link_decides_what_the_run_starts_and_shows(tmp_path, printed, number):
     """Runs the real steps of the workflow. Only the programs that they start are replaced."""
@@ -119,7 +121,8 @@ def test_the_printed_link_decides_what_the_run_starts_and_shows(tmp_path, printe
     output.touch()
     (tmp_path / "progress.py").touch()
     env = {**os.environ, "FACTORY": tmp_path.as_posix(), "RUNNER_TEMP": tmp_path.as_posix(),
-           "GITHUB_OUTPUT": output.as_posix(), "ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main"}
+           "GITHUB_OUTPUT": output.as_posix(), "ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main",
+           "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "owner/project"}
 
     def step(job, name, python='echo "python ${1##*/} $2"', **more):
         [found] = [step for step in jobs[job]["steps"] if step.get("name") == name]
