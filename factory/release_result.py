@@ -24,17 +24,15 @@ def wait_for(releases, pr):
             if name in results:
                 continue
             if run == 0:
-                # The merge update already tried to recover the receipt. Make one final check
-                # at the deadline so a late listing can still give the owner a link and result.
-                if left > 0:
-                    continue
                 releases[name] = run = started_run(name, branch, sha)
                 if not run:
                     continue
             try:
-                found = api(f"actions/runs/{run}/attempts/1", timeout=10)
+                path = f"actions/runs/{run}/attempts/1"
+                # On the last poll a transient read error has no next poll to recover it.
+                found = api(path, timeout=10) if left > 0 else read(lambda: api(path, timeout=10))
             except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
-                continue  # GitHub can answer the next time.
+                continue
             if (found.get("id") != run or found.get("run_attempt") != 1
                     or not matches_release(found, name, branch, sha)):
                 results[name] = "unverified"

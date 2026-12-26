@@ -498,6 +498,20 @@ def merge_with(issue, monkeypatch, releases):
     follow(monkeypatch, issue, "merged", [bot("success")], merged=True, RELEASES=json.dumps(releases))
 
 
+def test_a_review_that_sees_the_merge_does_not_announce_completion_before_dispatch(issue, monkeypatch):
+    show(monkeypatch, "opened", 55, record="plan tested approved")
+    follow(monkeypatch, issue, "reviewed", [bot("success")], merged=True)
+    assert "Nothing is left to do" not in issue.shown()
+    follow(monkeypatch, issue, "merged", [bot("success")], merged=True, RELEASES='{"api.yml":101}')
+    assert "Release running" in issue.shown() and f"{RUNS}/101" in issue.shown()
+
+
+def test_a_verified_merge_without_releases_repairs_a_missing_comment(issue, monkeypatch):
+    follow(monkeypatch, issue, "merged", [bot("success")], merged=True, RELEASES="{}")
+    assert "**Merged**" in issue.shown() and "Nothing is left to do." in issue.shown()
+    assert LINK in issue.shown() and "Release running" not in issue.shown()
+
+
 def test_the_comment_shows_a_running_release_and_then_its_success(issue, monkeypatch):
     releases = {"api.yml": 101, "web.yml": 102}
     merge_with(issue, monkeypatch, releases)
@@ -544,6 +558,15 @@ def test_a_late_read_counts_when_the_release_ended(issue, monkeypatch, minutes, 
     github.now += 45 * 60
     release(monkeypatch, {"api.yml": 101})
     assert github.labels == {label}
+
+
+def test_a_temporary_read_error_at_the_deadline_does_not_hide_a_timely_release(issue, monkeypatch):
+    merge_with(issue, monkeypatch, {"api.yml": 101})
+    github = Releases(issue, monkeypatch, {101: (40, "success")})
+    github.now += 40 * 60
+    github.unavailable = ["actions/runs/101/attempts/1"]
+    release(monkeypatch, {"api.yml": 101})
+    assert github.labels == {"done"} and "**Released**" in issue.shown()
 
 
 @pytest.mark.parametrize("other", [
@@ -666,6 +689,17 @@ def test_a_lost_receipt_is_checked_without_another_dispatch(issue, monkeypatch, 
     else:
         assert github.now == github.merged + 40 * 60 and github.labels == {"blocked"}
         assert "Check for an existing run" in issue.shown() and "No confirmation" in issue.shown()
+
+
+def test_a_late_receipt_is_not_ignored_until_the_deadline(issue, monkeypatch):
+    monkeypatch.setattr(progress, "started_run", lambda *_: 0)
+    merge_with(issue, monkeypatch, {"api.yml": 0})
+    github = Releases(issue, monkeypatch, {101: (2, "success")})
+    monkeypatch.setattr(release_result, "started_run", lambda *_: 101 if github.now >= github.merged + 60 else 0)
+    release(monkeypatch, {"api.yml": 0})
+    assert github.now == github.merged + 120
+    assert "**Released**" in issue.shown() and f"{RUNS}/101" in issue.shown()
+    assert (github.state, github.labels) == ("closed", {"done"})
 
 
 @pytest.mark.parametrize("conclusion, state, label", [("success", "closed", "done"), ("failure", "open", "blocked")])

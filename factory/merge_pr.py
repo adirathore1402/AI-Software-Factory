@@ -172,9 +172,10 @@ def dispatch(name, branch):
 
 def receipts(names, branch, sha):
     """Try every start before retrying refusals. For uncertain starts only repeat reads."""
-    runs = dict.fromkeys(names)
     deadline = time.monotonic() + 120
-    for attempt, wait in enumerate((0, 5, 10, 20, 10, 10, 10)):
+    # The retry budget must not prevent another workflow's first dispatch.
+    runs = {name: dispatch(name, branch) for name in names}
+    for attempt, wait in enumerate((5, 10, 20, 10, 10, 10), 1):
         if all(runs.values()) or (attempt >= 4 and 0 not in runs.values()) or time.monotonic() + wait >= deadline:
             break
         time.sleep(wait)
@@ -208,7 +209,8 @@ def start_releases(names, branch, sha=None):
         failed = untracked_releases(names, branch)
     else:
         runs = receipts(names, branch, sha)
-        if runs and (output := os.environ.get("GITHUB_OUTPUT")):
+        # An empty map means a verified product merge that needs no releases.
+        if output := os.environ.get("GITHUB_OUTPUT"):
             with open(output, "a", encoding="utf-8") as results:
                 print(f"releases={json.dumps(runs)}", file=results)
         uncertain = [name for name, run in runs.items() if run == 0]

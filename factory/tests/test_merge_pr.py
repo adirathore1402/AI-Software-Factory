@@ -442,7 +442,7 @@ def test_an_uncertain_start_is_not_repeated_or_guessed(github, monkeypatch, tmp_
 
 def test_two_lost_answers_fit_in_the_time_left_after_waiting_for_tests(monkeypatch, tmp_path):
     clock, starts = [0], []
-    monkeypatch.setattr(merge_pr, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda t: clock.append(t)))
+    monkeypatch.setattr(merge_pr, "time", SimpleNamespace(monotonic=lambda: sum(clock), sleep=clock.append))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
 
     def github(path, *options, **kwargs):
@@ -460,6 +460,21 @@ def test_two_lost_answers_fit_in_the_time_left_after_waiting_for_tests(monkeypat
     assert starts.count("api.yml") == starts.count("web.yml") == 4
     assert sum(clock) <= 120
     assert (tmp_path / "output").read_text() == 'releases={"api.yml": 0, "web.yml": 0}\n'
+
+
+def test_a_slow_first_round_does_not_skip_a_required_release(monkeypatch):
+    names = [f"release-{index}.yml" for index in range(13)]
+    starts = []
+
+    def dispatch(name, branch):
+        starts.append(name)
+        return len(starts)
+
+    monkeypatch.setattr(merge_pr, "dispatch", dispatch)
+    monkeypatch.setattr(merge_pr, "time", SimpleNamespace(monotonic=lambda: len(starts) * 9.9, sleep=lambda _: None))
+    runs = merge_pr.receipts(names, "main", "merged")
+    assert starts == names
+    assert runs[names[-1]] == 13
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -488,7 +503,7 @@ def test_a_release_that_never_starts_is_named_and_does_not_stop_the_others(githu
 @pytest.mark.parametrize("built, path, failures, closed, releases", [
     (True, "product/app.py", 0, False, {"release.yml": 101}),
     (True, "product/app.py", 4, False, {"release.yml": None}),
-    (True, "README.md", 0, True, None),
+    (True, "README.md", 0, True, {}),
     (False, "product/app.py", 0, True, None),
 ])
 def test_only_a_factory_pr_with_a_release_leaves_its_issue_open(
@@ -507,7 +522,7 @@ def test_only_a_factory_pr_with_a_release_leaves_its_issue_open(
     assert bool(github.issues) == closed
     assert github.started == (["release.yml"] if path == "product/app.py" and not failures else [])
     written = output.read_text() if output.exists() else ""
-    assert written == (f"releases={json.dumps(releases)}\n" if releases else "")
+    assert written == (f"releases={json.dumps(releases)}\n" if releases is not None else "")
 
 
 def test_on_a_pc_starts_no_releases(github):

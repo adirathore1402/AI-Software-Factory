@@ -203,13 +203,14 @@ def show_releases(issue, number, previous, releases, results):
 
 def follow_pr(state, issue, number, project):
     """Show how a review or a merge attempt ended. Reads the PR again, so a late update is still right."""
-    releases = json.loads(os.environ.get("RELEASES") or "{}") if state == "merged" else {}
-    pr = api(f"pulls/{number}") if releases else None
+    receipt = os.environ.get("RELEASES") if state == "merged" else None
+    releases = json.loads(receipt or "{}")
+    pr = api(f"pulls/{number}") if receipt else None
     comment, order, shown = find_comment(issue, pr and pr["created_at"])
     link = f"[open PR #{number}]({project}/pull/{number})"
     # The comment names the PR that belongs to this Issue. A newer run or another PR leaves it alone.
-    # Only a verified product merge passes releases and may replace a missing comment.
-    if link not in shown and (shown or not releases):
+    # Only a verified product merge passes a receipt and may replace a missing comment.
+    if link not in shown and (shown or not receipt):
         return
     # Once the releases are shown, any other update about this PR is late.
     if any(line.startswith(tuple(RELEASES.values())) for line in shown.splitlines()):
@@ -225,6 +226,9 @@ def follow_pr(state, issue, number, project):
 
     verdict, reviewed, started = os.environ["REVIEW"], os.environ["SHA"], int(os.environ["STARTED"])
     pr = pr or api(f"pulls/{number}")
+    if pr["merged"] and state == "reviewed":
+        # The merge job runs alongside this review update. Only it knows which releases are needed.
+        return
     head = pr["head"]["sha"]
     mark = REVIEW_MARK.match(shown)
     shown_review = int(mark[1]) if mark else 0

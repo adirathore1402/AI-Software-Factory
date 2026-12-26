@@ -288,7 +288,7 @@ jobs:
   # Do not hold the Issue's progress group while waiting. Even a failed merge job can have dispatched releases.
   watch:
     needs: [review, merge, merged]
-    if: always() && needs.review.outputs.issue && needs.merge.outputs.releases
+    if: always() && needs.review.outputs.issue && needs.merge.outputs.releases && needs.merge.outputs.releases != '{}'
     runs-on: ubuntu-24.04
     # The script waits until 40 minutes after the merge.
     timeout-minutes: 50
