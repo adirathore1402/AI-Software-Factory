@@ -44,3 +44,8 @@ def percent_of(percent, total):
             total = Decimal(str(total))
         return (percent / Decimal(100)) * total
     return (percent / 100) * total
+
+
+def average(a, b):
+    """Return the number halfway between a and b."""
+    return (a + b) / 2

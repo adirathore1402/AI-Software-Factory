@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from calculator import add, divide, multiply, percent_of, subtract
+from calculator import add, average, divide, multiply, percent_of, subtract
 
 
 def test_add():
@@ -69,3 +69,8 @@ def test_percent_of_decimal_values():
     assert percent_of(25, Decimal("200")) == Decimal("50")
     assert percent_of(Decimal("12.5"), 80) == Decimal("10.0")
     assert percent_of(Decimal("12.5"), Decimal("80")) == Decimal("10.0")
+
+
+@pytest.mark.parametrize("a, b, expected", [(2, 4, 3), (1, 2, 1.5), (-4, 4, 0)])
+def test_average(a, b, expected):
+    assert average(a, b) == expected
