@@ -48,7 +48,7 @@ def closing_issues(description):
 def verified_issue(branch, description, head):
     record = request_record(branch, description, head)
     if record:
-        issue, _, _ = record
+        issue, _, _, _ = record
         require(issue["state"] == "open", "Expected the open product Issue")
         return issue
     return None
@@ -68,6 +68,7 @@ def request_record(branch, description, head):
     original = tag["sha"]
     require(tag["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", original),
             "Invalid original request tag")
+    comparison = None
     if original != head:
         comparison = api(f"compare/{original}...{head}")
         require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == original,
@@ -80,4 +81,4 @@ def request_record(branch, description, head):
     issue = api(f"issues/{number}")
     require(issue["number"] == int(number) and issue["state"] in ("open", "closed"), "Wrong product Issue")
     require(markers[0] == f"Factory-request: {fingerprint(issue)}", "Product requirements changed")
-    return issue, ref, commit
+    return issue, ref, commit, comparison

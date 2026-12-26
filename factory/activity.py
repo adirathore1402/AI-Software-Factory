@@ -231,13 +231,17 @@ def preview(branch, number=None):
         writer = "Chat-assisted (reported)" if declaration == "Implementation: Chat-assisted" else "unknown"
     else:
         # GitHub's closing reference is verified, so any closing keyword identifies the request.
-        _, ref, commit = request_record(branch, f"Closes #{issue}", sha)
+        _, ref, commit, comparison = request_record(branch, f"Closes #{issue}", sha)
         original = ref["object"]["sha"]
         require(ref["ref"] == f"refs/tags/factory-request/issue-{issue}" and commit["sha"] == original,
                 "Inconsistent proposal records")
         source = f"[Original proposal]({URL}/commit/{original})"
         writer = "factory Developer (original proposal)"
         if sha != original:
+            # The unpaginated comparison ends with the latest commit even for long histories.
+            commits = comparison["commits"]
+            require(comparison["base_commit"]["sha"] == original and isinstance(commits, list)
+                    and commits and commits[-1]["sha"] == sha, "Inconsistent proposal comparison")
             writer += "; later edits unknown"
     report = [f"Issue [#{issue}]({URL}/issues/{issue}) | {source}", "",
               f"PR [#{number}]({URL}/pull/{number}) at [{sha[:8]}]({URL}/commit/{sha})",

@@ -476,9 +476,16 @@ def test_product_history_is_not_authorization(work):
     with pytest.raises(Problem, match="Closes #20"):
         product.verified_issue(branch, pr["body"], HEAD)
     pr["head"]["sha"] = data["closing"]["headRefOid"] = PIN
-    comparison = data[f"compare/{HEAD}...{PIN}"] = dict(status="ahead", merge_base_commit=dict(sha=HEAD))
+    comparison = data[f"compare/{HEAD}...{PIN}"] = dict(
+        status="ahead", merge_base_commit=dict(sha=HEAD), base_commit=dict(sha=HEAD),
+        commits=[dict(sha=MERGE), dict(sha=PIN)])
     body = a.preview(branch, 21)[1]
     assert "later edits unknown" in body and f"Original proposal]({a.URL}/commit/{HEAD})" in body
+    for key, wrong in (("base_commit", dict(sha=MERGE)), ("commits", [dict(sha=MERGE)]), ("commits", [])):
+        right, comparison[key] = comparison[key], wrong
+        with pytest.raises(SystemExit, match="comparison"):
+            a.preview(branch, 21)
+        comparison[key] = right
     comparison["status"] = "diverged"
     with pytest.raises(Problem, match="descend"):
         a.preview(branch, 21)
