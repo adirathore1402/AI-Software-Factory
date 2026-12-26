@@ -23,6 +23,7 @@ from project import FACTORY, PROJECT, ROOT, real_path
 from review_findings import Evidence, InvalidReview, code_review
 
 MAX_RETRIES = 3
+APPROVER_OUTPUT_LIMIT = 16_384
 RETRY = ContextVar("retry", default=0)
 
 
@@ -243,7 +244,7 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                             client = client.with_options(timeout=60, max_retries=0)
                         elif agent == "Approver":
                             client = client.with_options(max_retries=0)
-                            options["max_output_tokens"] = 8192
+                            options["max_output_tokens"] = APPROVER_OUTPUT_LIMIT
                         response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
@@ -257,6 +258,10 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
+                if agent == "Approver":
+                    tokens = getattr(getattr(response, "usage", None), "output_tokens", None)
+                    if type(tokens) is int and tokens >= APPROVER_OUTPUT_LIMIT:
+                        raise Stopped("Approver reached its output limit", "output-limit")
                 if agent == "Approver" and (
                     response.status != "completed" or getattr(response, "error", None) is not None
                     or getattr(response, "incomplete_details", None) is not None

@@ -377,7 +377,7 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
         client.responses.create.assert_called_once_with(input="spec", store=False)
         assert ask("Approver", "changes") == "Independent"
         client.with_options.assert_called_with(max_retries=0)
-        client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=8192)
+        client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=16_384)
     with orchestrator.connect(question=True) as ask:
         assert ask("Spec-Validator", "FACTORY QUESTION") is result
     with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
@@ -405,6 +405,27 @@ def test_incomplete_approval_never_counts(foundry, partial):
     with orchestrator.connect(verbatim=True) as ask, pytest.raises(orchestrator.Stopped, match="Incomplete"):
         ask("Approver", "Review")
     foundry.client.responses.create.assert_called_once()
+
+
+@pytest.mark.parametrize("tokens,incomplete,allowed", [
+    (8_193, False, True), (16_383, False, True), (16_384, False, False),
+    (16_384, True, False), (16_385, False, False),
+])
+def test_approver_output_boundary_does_not_retry(foundry, tokens, incomplete, allowed):
+    result = response((None, "DECISION: APPROVE"))
+    result.usage = ResponseUsage.construct(input_tokens=28_000, output_tokens=tokens, total_tokens=28_000 + tokens)
+    if incomplete:
+        result.status = "incomplete"
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect(verbatim=True) as ask:
+        if not allowed:
+            with pytest.raises(orchestrator.Stopped) as stopped:
+                ask("Approver", "Review")
+            assert stopped.value.code == "output-limit"
+        else:
+            assert ask("Approver", "Review") == "DECISION: APPROVE"
+    foundry.client.with_options.assert_called_once_with(max_retries=0)
+    foundry.client.responses.create.assert_called_once_with(input="Review", store=False, max_output_tokens=16_384)
 
 
 def test_only_question_mode_receives_function_calls(foundry):
