@@ -58,6 +58,16 @@ def test_lost_reply_and_unrelated_or_incomplete_proof_keep_both_blocked(capsys):
     assert capsys.readouterr() == ("", "")
 
 
+def test_stopped_run_does_not_wait_for_operation_settlement():
+    record = dict(app(), attempted=False)
+    for snapshot, outcome in (("previous", "stopped"), ("intended", "unchanged")):
+        state = record[snapshot]
+        proof = receipt(record, dict(state, served=state["revision"], smoke=True))
+        result = replay(record, dict(proof, settled=False))
+        assert result["outcome"] == outcome and not result["blocked"]
+        assert result["verified"] == ["app"] and result["unresolved"] == []
+
+
 @pytest.mark.parametrize("snapshot", ["previous", "intended"])
 def test_pending_operation_is_not_resolved_by_exact_app_observation(snapshot):
     record = app()

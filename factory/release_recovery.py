@@ -126,14 +126,12 @@ def replay(record, evidence=None):
         if record["attempted"] and matches & changed:
             report["outcome"] = "partial"
         return report
-    if not evidence["settled"]:
-        if not record["attempted"] and current == intended:
-            report["outcome"] = "unchanged"
-        return dict(report, next_action="Block app and agent activation; wait for settlement and observe again.")
     if not record["attempted"]:
         if current != intended:
             return dict(report, blocked=False, next_action="Review the stopped run.")
         outcome = "unchanged"
+    elif not evidence["settled"]:
+        return dict(report, next_action="Block app and agent activation; wait for settlement and observe again.")
     else:
         outcome = "restored" if current == previous else "activated"
     return dict(report, outcome=outcome, blocked=False,

@@ -110,7 +110,7 @@ Evidence must independently identify that same kind, run, revision and operation
 
 An incomplete stop record stays blocked. `affected` lists planned changes only. For an observation, `verified` and `unresolved` cover the app or all six roles, including unchanged ones. A complete predecessor match verifies the predecessor. Otherwise each target is compared with the intended state. Missing, unavailable, draft and mismatched roles remain unresolved. When any planned change is confirmed but the full snapshot does not match, the outcome is `partial`.
 
-`verified` and `unresolved` describe targets, not settlement. A pending operation with an exact snapshot can have no unresolved targets and still be `uncertain` and `blocked`. Wait for settlement and observe again. Never decide whether to proceed from the target lists alone.
+`verified` and `unresolved` describe targets, not settlement. Settlement applies only after a change was attempted; a stopped run with an exact predecessor or intended snapshot does not wait for it. A pending attempted operation with an exact snapshot can have no unresolved targets and still be `uncertain` and `blocked`. Wait for settlement and observe again. Never decide whether to proceed from the target lists alone.
 
 ## Run the tests
 
