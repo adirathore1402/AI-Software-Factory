@@ -18,11 +18,13 @@ AGENTS = {"Security-Guard", "Planner", "Developer", "Reviewer", "Approver", "Spe
 RATES = {
     "gpt-6-luna": {"short": (100, 10, 500), "long": (200, 20, 750)},
     "gpt-6.2-sol": {"short": (2000, 100, 10000), "long": (4000, 200, 15000)},
+    "gpt-6.3-astra": {"short": (8000, 400, 40000), "long": (16000, 800, 60000)},
 }
 # Model names Foundry reports, with and without the deployed version.
 RATE_CARDS = {
     "gpt-6-luna": "gpt-6-luna", "gpt-6-luna-2026-09-22": "gpt-6-luna",
     "gpt-6.2-sol": "gpt-6.2-sol", "gpt-6.2-sol-2026-11-17": "gpt-6.2-sol",
+    "gpt-6.3-astra": "gpt-6.3-astra", "gpt-6.3-astra-2026-12-11": "gpt-6.3-astra",
 }
 
 

@@ -374,11 +374,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
-    create = client.__enter__.return_value.responses.create
+    opened = client.__enter__.return_value
+    create = opened.with_options.return_value.responses.create
     lookup = SimpleNamespace(type="function_call", name="get_task_context", status="completed",
                              call_id="opaque-id", arguments="{}")
 
-    def respond(*, input, store, include):
+    def respond(*, input, store, include, max_output_tokens):
+        assert max_output_tokens == 8192
         assert not store and include == ["reasoning.encrypted_content"]
         prompt = input[0]["content"]
         assert prompt.startswith("REVIEW MODE: TRACKED TASK\n") and "Marker" not in prompt
@@ -403,6 +405,7 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
 
     create.side_effect = respond
     comment, state = run_main(None)
+    assert [call.kwargs for call in opened.with_options.call_args_list] == [{"max_retries": 0}] * 2
     assert create.call_count == 2 and state == f"state={expected}\n"
     assert ("CHANGES (AC-07)" in comment) == (display == "''")
     assert ("AC-07 (output): Correct the behavior" in comment) == (display == "''")
