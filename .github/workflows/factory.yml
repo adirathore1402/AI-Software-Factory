@@ -67,23 +67,47 @@ jobs:
       github.event.label.name == 'ready' &&
       github.event.sender.id == github.event.repository.owner.id &&
       github.event.issue.user.id == github.event.repository.owner.id
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: write
+      checks: read
+      contents: read
       issues: write
+      pull-requests: read
+      statuses: read
     outputs:
       attempt: ${{ github.run_attempt }}
+      generate: ${{ steps.start.outputs.generate }}
     steps:
-      - name: Mark the Issue as in progress
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Start new work or resume the existing PR
+        id: start
         env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
-        run: gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label blocked --add-label in-progress
+        run: python "$FACTORY/ready.py"
 
   # Runs beside the build, so it cannot stop or delay the agents.
   # Running only this job again must not hide how the run ended.
   working:
     needs: start
-    if: needs.start.outputs.attempt == github.run_attempt
+    if: needs.start.outputs.generate == 'true' && needs.start.outputs.attempt == github.run_attempt
     concurrency:
       group: factory-progress-${{ github.event.issue.number }}
       queue: max
@@ -115,6 +139,7 @@ jobs:
   # Can call the agents. Cannot change anything in the repo.
   build:
     needs: start
+    if: needs.start.outputs.generate == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: factory
@@ -231,7 +256,7 @@ jobs:
 
   stopped:
     needs: [start, build, open-pr]
-    if: always() && needs.start.result != 'skipped' && needs.open-pr.result != 'success'
+    if: always() && needs.start.outputs.generate == 'true' && needs.open-pr.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -245,7 +270,7 @@ jobs:
   # Comes after "working", even if that failed. A pull request counts even if its checks did not start.
   finished:
     needs: [start, working, build, open-pr]
-    if: always() && needs.start.result != 'skipped'
+    if: always() && needs.start.outputs.generate == 'true'
     concurrency:
       group: factory-progress-${{ github.event.issue.number }}
       queue: max

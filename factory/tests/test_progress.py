@@ -202,7 +202,8 @@ def test_only_a_pr_number_becomes_a_link(issue, monkeypatch, number):
 
 LINK = f"[open PR #12]({PROJECT}/pull/12)"
 PUSH = "Push a correction to the PR."
-AGAIN_FROM = f"Then start the [approval workflow]({PROJECT}/actions/workflows/approve.yml) again with PR number 12."
+AGAIN_FROM = ("Then add `ready` again on this Issue or restart the "
+              f"[approval workflow]({PROJECT}/actions/workflows/approve.yml) with PR number 12.")
 BY_APPROVER, MERGED = "- ✅ Approved by the Approver agent", "- ✅ Merged"
 RESULTS = [PLAN, TESTED, APPROVED]
 OTHER = "The merge had another problem."

@@ -198,8 +198,8 @@ def follow_pr(state, issue, number, project):
             if state == "reviewed" and cause not in ("person", "comment"):
                 cause = "no-verdict"
             now, (reason, fix) = f"⛔ **Stopped**: {link}", BLOCKS.get(cause, BLOCKS["other"])
-        step = (f"{fix} Then start the [approval workflow]({project}/actions/workflows/approve.yml) again "
-                f"with PR number {number}.")
+        step = (f"{fix} Then add `ready` again on this Issue or restart the "
+                f"[approval workflow]({project}/actions/workflows/approve.yml) with PR number {number}.")
 
     # After a merge this can be a late update about another commit, so its verdict does not count.
     approved = ((pr["merged"] or verdict != "failure") and not rejected(found)
