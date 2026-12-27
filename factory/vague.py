@@ -26,13 +26,14 @@ UNSURE = re.compile(r"\b(?:may|might|could) (?:\w+ )?(?:fail|break|pass)\b"
                     r"|\bpass(?:es)? or fails?\b|\bfails? or pass(?:es)?\b", re.I)
 PHRASES = re.compile(
     UNSURE.pattern + r"|\bmismatch|\ba match\b|\b(?:wrong|incorrect|unexpected|invalid) (?:result|value|output|outcome|behaviou?r)"
-    r"|\b(?:edge|boundary) (?:case|input|value|condition)s?\b"
+    r"|\b(?:edge|boundary)[ -](?:case|input|value|condition)s?\b"
     r"|\bhandl(?:e|es|ing) (?:the |this |all |any )?(?:failure|error|exception|case)s?\b|\berror handling\b"
     r"|\badd (?:an? |the |more |some )?(?:\w+ )?(?:assertion|test|check)s?\b|\bas needed\b|\bwhere appropriate\b", re.I)
 
-# A path is one name, and a quoted sign such as '@' is a value.
+# A path is one name. A quoted sign such as '@', or one that stands alone, is a value.
 TOKEN = re.compile(r"''|\"\"|'[^\w\s']{1,3}'|\"[^\w\s\"]{1,3}\"|\[\]|\{\}|\d+(?:\.\d+)?|[<>=!]=|[<>]"
-                   r"|[^\W\d][\w.-]*(?:/[\w.-]+)+|[^\W\d][\w.]*\(?")
+                   r"|(?<!\S)(?![-–—.,;:?!/()]+(?!\S))[^\w\s]{1,3}(?!\S)"
+                   r"|[^\W\d][\w.-]*(?:/[\w.-]+)+|[^\W\d][\w.]*(?:-[\w.]+)*\(?")
 
 
 def is_name(token):
@@ -49,12 +50,14 @@ def vague(text, *, short=False):
     if short and not re.search(r"\w", text):
         # A sign such as @ can be the exact value.
         return not text.strip(" .?!…-–—")
+    # A quoted text is an exact value, even if it looks like a name of code.
+    literal = short and re.fullmatch(r"'[^']+'|\"[^\"]+\"", text.strip())
     names, details = 0, 0
     for token in TOKEN.findall(text):
         token = token.rstrip(".")
-        if token.rstrip("(").casefold() in FILLER:
+        if all(part in FILLER for part in token.rstrip("(").casefold().split("-")):
             continue
-        if is_name(token):
+        if is_name(token) and not literal:
             names += 1
         else:
             details += 1

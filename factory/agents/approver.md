@@ -124,8 +124,9 @@ For every entry:
 - Merge symptoms with the same cause and list all their places. Keep different causes separate.
 - Severity is High for exposed private data, a missing permission or safety check, lost data, failed
   work reported as success or a broken main behavior, and Medium for other wrong or missing behavior.
-  Rules `privacy` and `permissions` are always High, and `permissions` always belongs in `behavior`. In `other`, `scope` is Medium, and
-  `description accuracy` and `maintainability` are Low.
+  Rules `privacy` and `permissions` are always High, and `permissions` always belongs in `behavior`.
+  Rules `scope`, `description accuracy`, `maintainability` and `independent review` belong only in
+  `other`, where `scope` is Medium, and `description accuracy` and `maintainability` are Low.
 - Set `sensitive` for a place or searched file whose path or line holds a secret, personal data, private
   Issue text or private diagnostics. The comment then hides it. Do not repeat that text or path anywhere else.
 

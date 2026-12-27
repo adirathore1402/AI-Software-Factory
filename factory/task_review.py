@@ -9,7 +9,7 @@ from checks import SECRETS
 from orchestrator import hide_azure_details
 from review_findings import (NUMBER, SEVERITIES, TEXT, InvalidReview, choice, completed_call,
                              fields, many, require, validate)
-from vague import UNSURE, vague
+from vague import FILLER, UNSURE, vague
 
 READ = "get_task_context"
 SUBMIT = "submit_task_review"
@@ -33,13 +33,15 @@ KINDS = {
     "evidence": fields(missing=choice(("check", "result")), **BASE),
     "other": fields(severity=choice(SEVERITIES), conflict=TEXT, **COMMON),
 }
-# A corrected entry must keep one of these, unless both were at fault.
-IDENTITY = {"behavior": ("problem", "cause"), "tests": ("problem", "assertion"),
-            "other": ("problem", "conflict"), "evidence": ()}
+# What makes an entry the same blocker after a correction: the first of these that was not at fault.
+IDENTITY = {"behavior": ("cause", "problem"), "tests": ("assertion", "problem"),
+            "other": ("conflict", "problem"), "evidence": ()}
 FIXED = {"privacy": "High", "permissions": "High", "scope": "Medium", "description accuracy": "Low",
          "maintainability": "Low"}
-# Blockers of the other kinds need a failing case, so they must not hide here.
+# Blockers of the other kinds need a failing case, so they must not hide here. These need none.
 OTHER_RULES = ("privacy", "independent review", "scope", "description accuracy", "maintainability")
+# Stands for a malformed place, so that the places after it keep their numbers.
+BROKEN = dict(file=-2, line=0, quote="", sensitive="no")
 QUESTION = fields(location=PLACE, question=TEXT, settles=TEXT)
 SCHEMA = fields(decision=choice(("APPROVE", "CHANGES")),
                 **{kind: many(form) for kind, form in KINDS.items()}, questions=many(QUESTION))
@@ -88,6 +90,7 @@ def private_type(text):
 
 def repeats(piece, text):
     """A short piece, such as a number, counts only as a whole word."""
+    piece, text = piece.casefold(), text.casefold()
     return piece in text if len(piece) > 3 else bool(re.search(rf"(?<!\w){re.escape(piece)}(?!\w)", text))
 
 
@@ -103,8 +106,7 @@ def withhold(data, dropped, evidence, hidden, pieces):
             private_type(evidence.lines.get(key, "")) or private_type(evidence.paths.get(key[0], "")))
         if kind:
             hidden[key] = kind
-    pieces |= {place["quote"].strip() for place in cited
-               if (place["file"], place["line"]) in hidden and len(place["quote"].strip()) > 1}
+    pieces |= {place["quote"].strip() for place in cited if (place["file"], place["line"]) in hidden}
     parts = [evidence.paths.get(file, "") for file, _ in hidden if file > 0]
     for key in hidden:
         line = evidence.lines.get(key, "")
@@ -113,10 +115,15 @@ def withhold(data, dropped, evidence, hidden, pieces):
         parts += re.findall(r"[=:]\s*([^\s=:]+)\s*$", line)
         # Two words in a row, as in a comment or a sentence.
         parts += [part for part in re.findall(r"\b(?=(\w+[\s,;]+\w+))", line) if len(part) > 7]
-    pieces |= {part.strip() for part in parts if len(part.strip()) > 3}
+    pieces |= {part.strip() for part in parts}
+    # Common words and single characters say nothing, and without them no text could be written.
+    pieces -= {piece for piece in pieces if len(piece) < 2 or piece.casefold() in FILLER}
     for place in cited:
         if any(repeats(piece, place["quote"]) for piece in pieces):
             hidden.setdefault((place["file"], place["line"]), "private text")
+    for file, path in evidence.paths.items():
+        if file > 0 and any(repeats(piece, path) for piece in pieces):
+            hidden.setdefault((file, 0), "private text")
 
 
 def salvage(place):
@@ -154,15 +161,22 @@ def shape_faults(data):
             value = entry.get(name)
             if valid(value, field):
                 continue
+            if name == "locations" and isinstance(value, list):
+                faults += [(label, name, f"place {number} has a missing field, or a quote with a line break or tab "
+                                         "or over 400 characters")
+                           for number, item in enumerate(value, 1) if not valid(item, field["items"])]
+                dropped += [salvage(item) for item in value if not valid(item, field["items"])]
+                entry[name] = [item if valid(item, field["items"]) else BROKEN for item in value]
+                continue
             faults.append((label, name, "is missing, is not an allowed value, is over 400 characters "
                                         "or contains a line break or tab"))
             if field["type"] == "array":
                 items = value if isinstance(value, list) else []
                 entry[name] = [item for item in items if valid(item, field["items"])]
-                dropped += [salvage(item) for item in items if not valid(item, field["items"])]
+                dropped += [dict(salvage(item), line=0) for item in items if not valid(item, field["items"])]
             elif field["type"] == "object":
                 dropped.append(salvage(value))
-                entry[name] = dict(file=-2, line=0, quote="", sensitive="no")
+                entry[name] = BROKEN
             else:
                 entry[name] = 0 if field["type"] == "integer" else field.get("enum", [""])[-1]
         usable[kind].append(entry)
@@ -174,8 +188,7 @@ def place_fault(place, evidence):
     quote = place["quote"]
     if source is None:
         return "names a file or line that is not in the new version"
-    if not quote or len(quote) > 120 or quote != quote.strip() or (
-            not re.search(r"\w", quote) and quote != source.strip()):
+    if not quote or len(quote) > 120 or quote != quote.strip():
         return "needs a quote of 1 to 120 characters, copied from the line without outer spaces"
     if quote not in source:
         return "has a quote that is not on the cited line"
@@ -198,10 +211,12 @@ def location_faults(kind, entry, evidence):
     faults = []
     if entry.get("absent") or entry.get("searched"):
         faults.append(("absent", "must be empty, with an empty searched list, when a location is given"))
-    keys = [(place["file"], place["line"], place["quote"]) for place in cited]
+    keys = [(place["file"], place["line"], place["quote"]) for place in cited if place is not BROKEN]
     if len(set(keys)) != len(keys):
         faults.append(("locations", "lists the same place twice"))
     for number, place in enumerate(cited, 1):
+        if place is BROKEN:
+            continue
         fault = place_fault(place, evidence)
         file = place["file"]
         if fault:
@@ -260,25 +275,33 @@ def content_faults(data, evidence, assigned, earlier, pieces):
         elif kind == "other" and rule in GENERAL and rule not in OTHER_RULES:
             faults.append((label, "list", "is not for this rule. Move the entry to behavior or tests, "
                                           "with the same problem and a failing case"))
+        elif kind in ("behavior", "tests") and rule in OTHER_RULES and rule != "privacy":
+            faults.append((label, "list", "is not for this rule. Move the entry to other, with the same problem"))
         fixed = FIXED.get(rule)
-        if fixed and (kind == "other" or kind == "behavior" and fixed == "High") and entry["severity"] != fixed:
+        if fixed and entry.get("severity", fixed) != fixed:
             faults.append((label, "severity", f"must be {fixed} for this rule"))
         faults += [(label, *fault) for fault in location_faults(kind, entry, evidence)]
         outcome = {"behavior": "actual", "tests": "wrong_result"}.get(kind)
         # Upper and lower case can be the whole difference.
         if outcome and entry[outcome].strip() == entry["required"].strip():
             faults.append((label, outcome, "is the same as the required result"))
-        for name in ("cause", "problem", "assertion", *(["rule"] if kind == "evidence" else [])):
-            text = name, normal(entry.get(name, ""))
-            if text[1] and text in seen:
-                faults.append((label, name, f"repeats {seen[text]}. Report one cause once, with every place"))
-            seen.setdefault(text, label)
+        keys = {name: normal(entry.get(name, "")) for name in ("cause", "problem", "assertion")}
+        if keys["assertion"]:
+            # Two tests can use the same words for different inputs.
+            keys["assertion"] += "\n" + normal(entry["trigger"])
+        if kind == "evidence":
+            keys["rule"] = normal(rule)
+        for name, text in keys.items():
+            if text and (name, text) in seen:
+                faults.append((label, name, f"repeats {seen[name, text]}. Report one cause once, with every place"))
+            seen.setdefault((name, text), label)
         count, previous = earlier
         problem = normal(plain(entry["problem"] if "problem" in entry else proof_texts(entry)["problem"]))
-        title = rf": {re.escape(problem.replace(JOINER, ''))}\.?\*\*"
+        same = [int(number) for number, title in re.findall(r"^\*\*(\d+)\. \[\w+\] [^:\n]+: (.+?)\*\*$", previous, re.M)
+                if problem and normal(title) == problem.replace(JOINER, "")]
         if not 0 <= entry["earlier"] <= count:
             faults.append((label, "earlier", "is not the number of an earlier blocker. Use 0 for a new one"))
-        elif not entry["earlier"] and problem and re.search(title, normal(previous)):
+        elif same and entry["earlier"] not in same:
             faults.append((label, "earlier", "must be the number of the earlier blocker with the same problem"
                            + ("" if kind == "evidence" else ". Say in still_open what still fails on this version")))
         elif kind == "evidence":
@@ -300,20 +323,24 @@ def only_corrected(before, after, faults):
     def same(first, second):
         label, kind, entry = first
         _, now, other = second
-        if kind != now and not ((label, "list") in flagged and now in ("behavior", "tests")):
+        if kind != now and not ((label, "list") in flagged and "evidence" not in (kind, now)):
             return False
+        moved = (label, "locations") in flagged
+        known, where = ({(place["file"], place["line"]) for place in item["locations"]} for item in (entry, other))
+        if kind == "evidence":
+            named = (label, "rule") not in flagged
+            return (not named or entry["rule"] == other["rule"]) and (named and moved or bool(known & where))
         if (label, "rule") not in flagged and entry["rule"] != other["rule"]:
             return False
-        kept = [name for name in IDENTITY[kind] if (label, name) not in flagged]
-        if kept and not any(normal(entry[name]) == normal(other.get(name, "")) for name in kept):
+        kept = [name for name in IDENTITY[kind] if (label, name) not in flagged and name in other]
+        if kept and normal(entry[kept[0]]) != normal(other[kept[0]]):
             return False
-        linked = bool(kept) or (kind == "evidence" and (label, "rule") not in flagged) or any(
-            (label, name) not in flagged and text.strip() and text == other.get(name)
-            for name, text in texts(kind, entry).items())
-        if any((label, name) in flagged for name in ("locations", "absent", "searched")):
+        # What was not at fault must stay, so at least one of these texts shows that it is the same blocker.
+        steady = [name for name, text in texts(kind, entry).items() if (label, name) not in flagged and text.strip()]
+        linked = bool(kept) or any(entry[name] == other.get(name) for name in steady)
+        if moved or any((label, name) in flagged for name in ("absent", "searched")):
             return linked
-        known, where = ({(place["file"], place["line"]) for place in item["locations"]} for item in (entry, other))
-        return bool(known & where) or (linked and known == where)
+        return (linked and bool(known & where)) or (known == where and (linked or bool(known and not steady)))
 
     owner = {}
 
@@ -443,7 +470,8 @@ def decide(request, evidence, assignment):
         require(call_id not in used)
         used.append(call_id)
         faults, data, dropped = shape_faults(data)
-        named = {(label, name) for label, name, _ in faults}
+        # Each place has its own faults, so one malformed place does not hide the others.
+        named = {(label, name) for label, name, fault in faults if not fault.startswith("place ")}
         # These depend on the other field, so they mean nothing while that one is missing.
         named |= {(label, also) for label, name in named for also in {
             "earlier": ["still_open"], "locations": ["absent"], "searched": ["absent"]}.get(name, ())}

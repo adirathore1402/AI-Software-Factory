@@ -4,6 +4,7 @@ Reads the pull request as text and never runs its code.
 Writes the comment to COMMENT_FILE and the result for the approval check to GITHUB_OUTPUT.
 """
 
+import io
 import json
 import os
 import re
@@ -99,14 +100,16 @@ def as_comment(approved, explanation, sha):
 
 def output_of(*command):
     """Return what a command prints. Stops reading at MAX_SIZE, so a huge change cannot fill the memory."""
-    with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as process:
-        output = process.stdout.read(MAX_SIZE + 1)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        # Text mode would turn a lone carriage return inside a line into a line that git does not have.
+        stream = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace", newline="")
+        output = stream.read(MAX_SIZE + 1)
         if len(output) > MAX_SIZE:
             process.kill()
             raise Problem("This is too big to review properly. Split it into smaller pull requests.")
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
-    return output
+    return output.replace("\r\n", "\n")
 
 
 def review_base():
@@ -119,7 +122,7 @@ def read_commits(sha):
     messages = output_of("git", "log", "--format=%B", commits)
     # Without -m, git leaves out what a merge commit changes.
     patches = output_of("git", "log", "--patch", "-m", "--no-ext-diff", "--no-textconv", "--format=", commits)
-    lines = patches.splitlines()
+    lines = patches.split("\n")
     added = [line[1:] for line in lines if line.startswith("+")]
     binary = [line for line in lines if re.search(BINARY_FILE, line)]
     return "\n".join([messages, *added, *binary])
@@ -218,6 +221,8 @@ def main():
                 ask, pr["title"], pr["body"], diff, commits, previous,
                 product=bool(issue), assignment=requirement,
             )
+            if requirement and not approved and not explanation.startswith("CHANGES: "):
+                raise Problem(explanation)
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:

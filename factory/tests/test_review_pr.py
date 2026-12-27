@@ -12,6 +12,7 @@ import product_request
 import review_pr
 from checks import Problem
 from orchestrator import Stopped
+from review_findings import Evidence
 
 HEADER = "diff --git a/add.py b/add.py\n--- a/add.py\n+++ b/add.py\n@@ -0,0 +1,2 @@\n"
 DIFF = HEADER + "+def add(a, b):\n+    return a + b\n"
@@ -119,6 +120,13 @@ def test_commits_include_messages_and_lines_that_were_removed_again(commit, monk
     assert all(text in commits for text in ("Add a line", "Take it out", "removed later"))
     assert "On main" not in commits
     assert "old line" not in commits
+
+
+def test_a_lone_carriage_return_does_not_start_a_new_line(commit):
+    commit("Add a line", b"old line\na = 1\rhidden = 2\nlast = 3\n")
+    diff = review_pr.output_of("git", "diff", "origin/main...HEAD")
+    assert Evidence.change("", "", diff).lines[1, 3] == "last = 3"
+    assert "hidden = 2" in review_pr.read_commits("HEAD")
 
 
 def test_binary_file_that_was_removed_again_is_refused(commit):
@@ -382,6 +390,19 @@ def test_stopped_reviews_keep_the_last_blockers_for_the_next_one(run_main, probl
         assert comment.count("_Reviewed commit ") == 1
     earlier = [review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": body}]) for body in (first, comment)]
     assert earlier[0] and earlier[0] == earlier[1]
+
+
+def test_a_change_that_is_refused_early_keeps_the_last_blockers(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: Rule")
+    problems = "CHANGES: 1 blocker\n\n**1. [High] AC-01: Zero fails**\n- **Now:** 5"
+    run_main.comments = [{"viewerDidAuthor": True, "body": review_pr.as_comment(False, problems, "a" * 40)}]
+    run_main.diff = ""
+    comment, state = run_main(never_asked)
+    assert "There are no changes to review." in comment and problems in comment and state == "state=failure\n"
+    assert review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": comment}])
 
 
 def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):

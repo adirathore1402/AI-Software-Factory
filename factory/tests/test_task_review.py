@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -266,12 +267,26 @@ def test_correction_cannot_swap_in_another_problem_but_can_change_the_list():
     unclear = dict(misquoted, problem="wrong result", cause="a mismatch")
     run(submission(behavior=[unclear]), submission(behavior=[BOUNDARY]))
     refused(submission(behavior=[unclear]), submission(behavior=[dict(LEAK, rule="AC-01")]))
+    # The same headline and place with another cause is another problem.
+    refused(submission(behavior=[dict(BOUNDARY, harm="")]),
+            submission(behavior=[dict(BOUNDARY, cause="The total is rounded down to 0")]))
+    refused(submission(tests=[dict(WEAK, harm="")]), submission(tests=[dict(WEAK, assertion="assert discount(3) == 0")]))
+
+    mistyped = dict(PROOF, rule="AC-99")
+    assert "AC-03" in run(submission(evidence=[mistyped]), submission(evidence=[PROOF]))[0]
+    refused(submission(evidence=[mistyped]), submission(evidence=[dict(PROOF, locations=[place(0, 4, "read the log")])]))
 
     wrong_list = dict(UNRELATED, rule="test coverage", problem=WEAK["problem"], locations=WEAK["locations"])
     moved = dict(WEAK, rule="test coverage")
     comment, ask = run(submission(other=[wrong_list]), submission(tests=[moved]))
     assert "- other 1, list: " in told(ask) and "general rule, test coverage: The discount test" in comment
     refused(submission(other=[wrong_list]), submission(tests=[dict(moved, problem="Another test is weak at 9")]))
+
+    # A rule with a fixed severity cannot use another list to avoid it.
+    hidden = dict(WEAK, rule="scope", problem=UNRELATED["problem"], locations=UNRELATED["locations"])
+    comment, ask = run(submission(tests=[hidden]), submission(other=[UNRELATED]))
+    assert "- tests 1, list: " in told(ask) and "[Medium] general rule, scope: " in comment
+    refused(submission(tests=[hidden]), submission(tests=[hidden]))
 
 
 def test_one_reply_names_every_fault():
@@ -283,9 +298,13 @@ def test_one_reply_names_every_fault():
         f"behavior 1, {name}" for name in ("harm", "fix", "absent", *["locations"] * 4)]
     assert "place 1 has a quote" in told(ask) and "place 3 has a quote" in told(ask)
 
+    places = [dict(file=3, line=18), place("cart.py", 42, "items >= 10")]
+    _, ask = run(submission(behavior=[dict(BOUNDARY, locations=places)]), submission(behavior=[BOUNDARY]))
+    assert "place 1 has a missing field" in told(ask) and "place 2 has a quote" in told(ask)
+
 
 @pytest.mark.parametrize("change_one", [
-    dict(quote="count >= 10"), dict(quote=" count"), dict(quote=">"), dict(quote=""), dict(quote="x" * 121),
+    dict(quote="count >= 10"), dict(quote=" count"), dict(quote=""), dict(quote="x" * 121),
     dict(line=19), dict(file=99), dict(file=0, line=1, quote="Closes"),
 ])
 def test_place_and_quote_must_exist(change_one):
@@ -327,6 +346,8 @@ def test_same_cause_must_be_merged_instead_of_repeated():
     again = dict(WEAK, problem="Nothing checks the 5 at 10 items")
     _, ask = run(submission(tests=[WEAK, again]), submission(tests=[WEAK]))
     assert "- tests 2, assertion: repeats tests 1" in told(ask)
+    other_input = dict(WEAK, problem="The refund test accepts any number", trigger="refund(3)")
+    assert "CHANGES: 2 blockers" in run(submission(tests=[WEAK, other_input]))[0]
 
 
 def test_rejection_without_a_blocker_is_never_a_decision():
@@ -338,7 +359,7 @@ def test_rejection_without_a_blocker_is_never_a_decision():
 
 @pytest.mark.parametrize("rule,severity", [
     ("test coverage", "Medium"), ("reliability", "Medium"), ("scope", "High"), ("maintainability", "Medium"),
-    ("description accuracy", "High"),     ("privacy", "Low"), ("permissions", "High"),
+    ("description accuracy", "High"), ("privacy", "Low"), ("permissions", "High"),
 ])
 def test_other_blockers_cannot_skip_the_failing_case_or_change_their_severity(rule, severity):
     entry = dict(UNRELATED, rule=rule, severity=severity)
@@ -347,8 +368,10 @@ def test_other_blockers_cannot_skip_the_failing_case_or_change_their_severity(ru
 
 def test_blockers_are_ordered_by_severity():
     low = dict(UNRELATED, rule="maintainability", severity="Low", problem="LOGIN_TIMEOUT holds minutes, not seconds")
-    comment, _ = run(submission(other=[low], tests=[WEAK], behavior=[LEAK]))
-    assert comment.index("1. [High]") < comment.index("2. [Medium]") < comment.index("3. [Low]")
+    comment, _ = run(submission(behavior=[BOUNDARY, LEAK], other=[low, UNRELATED]))
+    assert re.findall(r"^\*\*(\d\. \[\w+\]) .*?: (\S+)", comment, re.M) == [
+        ("1. [High]", "An"), ("2. [Medium]", "An"), ("3. [Medium]", "The"), ("4. [Low]", "LOGIN\\_TIMEOUT")]
+    assert comment.index("An unlisted") < comment.index("An order")
 
 
 def searched(*files, sensitive="no"):
@@ -371,7 +394,10 @@ def test_absent_work_names_the_searched_files_instead_of_a_line():
 @pytest.mark.parametrize("rows,name", [
     ("diff --git a/old.py b/old.py\ndeleted file mode 100644\n--- a/old.py\n+++ /dev/null", "old.py"),
     ("diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py", "new.py"),
-        ("diff --git a/old.py b/rename to new.py\nrename from old.py\nrename to rename to new.py", "rename to new.py"),
+    ("diff --git a/old.py b/rename to new.py\nrename from old.py\nrename to rename to new.py", "rename to new.py"),
+    ('diff --git "a/say\\"hi.py" "b/say\\"hi.py"\ndeleted file mode 100644', 'say"hi.py'),
+    ('diff --git a/old.py "b/say\\"hi.py"\nrename from old.py\nrename to "say\\"hi.py"', 'say"hi.py'),
+    ('diff --git "a/say\\"hi.py" "b/say\\"hi.py"\n--- "a/say\\"hi.py"\n+++ "b/say\\"hi.py"', 'say"hi.py'),
 ])
 def test_file_without_new_lines_can_be_named_as_searched(rows, name):
     files = diff({"kept.py": {1: "x = 1"}}) + "\n" + rows
@@ -419,6 +445,15 @@ def test_mark_covers_the_whole_line_and_survives_a_correction(capsys):
     assert "file 1 line 1 (withheld" in comment and "Amber" not in comment + capsys.readouterr().out
 
 
+def test_short_private_value_and_every_path_with_a_private_part_stay_hidden():
+    evidence = change({"a.py": {1: "PIN = 731"}, "code-731.py": {1: "x = 10"}})
+    marked = dict(BOUNDARY, locations=[place(1, 1, "PIN =", "a secret"), place(2, 1, "x = 10")])
+    comment, _ = run(submission(behavior=[marked]), evidence=evidence)
+    assert "file 2 line 1" in comment and "731" not in comment
+    repeated = submission(behavior=[dict(marked, harm="Everyone can open the door with 731")])
+    refused(repeated, repeated, evidence=evidence)
+
+
 @pytest.mark.parametrize("line,quote", [
     ("DOOR 731", "731"), ("# diag\tAmber Finch", "# diag\tAmber Finch"), ("# diag Amber Finch" + "." * 120,
                                                                          "# diag Amber Finch" + "." * 120),
@@ -447,6 +482,8 @@ def test_signs_and_upper_case_can_be_the_whole_difference():
     comment, _ = run(submission(behavior=[dict(BOUNDARY, locations=[place(1, 1, "@")], actual="@", required="`")]),
                      evidence=evidence)
     assert "`a.py:1` `@`" in comment and "- **Required:** \\`\n" in comment
+    assert "`pricing.py:18` `>`" in run(submission(behavior=[
+        dict(BOUNDARY, locations=[place("pricing.py", 18, ">")])]))[0]
     assert "**Now:** Ready\n" in run(submission(behavior=[dict(BOUNDARY, actual="Ready", required="READY")]))[0]
 
 
@@ -517,7 +554,8 @@ def test_earlier_comment_cannot_add_a_criterion():
     "boundary input", "a mismatch", "1 mismatch", "a match", "wrong result", "an edge case", "may fail",
     "handle the failure", "handle the exception in pricing.py", "add an assertion", "add an assertion in test_cart()",
     "a mismatch in pricing.py", "a mismatch in src/shop/pricing.py", "wrong result from discount()", "unexpected output", "", "discount()",
-        "add an assertion to prevent regressions", "boundary input for checkout", "...",
+    "add an assertion to prevent regressions", "boundary input for checkout", "...",
+    "wrong result in cart-total-limit.py", "edge-case", "'wrong result'",
 ])
 def test_general_phrases_are_vague_even_with_a_name(text):
     assert vague(text, short=True) and vague(text)
@@ -526,6 +564,7 @@ def test_general_phrases_are_vague_even_with_a_name(text):
 @pytest.mark.parametrize("text", [
     "10 items", "an empty cart", "None", "''", "5", "(5.5, 104.5)", "send() raises KeyError('user 42')", "full price",
     "add an assertion that discount(10) == 5", "wrong result: 100 instead of 95", "two requests at the same time",
+        "'@cart_total'", "Use @ instead of |",
 ])
 def test_named_inputs_and_results_are_specific(text):
     assert not vague(text, short=True)

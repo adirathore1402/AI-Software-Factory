@@ -109,6 +109,15 @@ def numbered(text):
     return "\n".join(f"{i}: {line}" for i, line in enumerate(text.split("\n"), 1))
 
 
+def git_name(name):
+    """Undo the quotes that git puts around a file name with special characters."""
+    if len(name) < 2 or name[0] != '"' or name[-1] != '"':
+        return name
+    special = {"t": "\t", "n": "\n", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+    return re.sub(r"\\([0-7]{3}|.)", lambda match: chr(int(match[1], 8)) if match[1].isdigit()
+                  else special.get(match[1], match[1]), name[1:-1])
+
+
 @dataclass
 class Evidence:
     prompt: str
@@ -129,12 +138,13 @@ class Evidence:
             if row.startswith("diff --git "):
                 file += 1
                 # A deleted, renamed or empty file has no "+++ b/" row.
-                same = re.fullmatch(r"diff --git a/(.+) b/\1", row)
-                paths[file] = same[1] if same else ""
+                same = re.fullmatch(r'diff --git ("?)a/(.+)\1 \1b/\2\1', row)
+                paths[file] = git_name(same[1] + same[2] + same[1]) if same else ""
                 line = None
                 prompt.append(f"File {file}:")
-            elif line is None and file and (name := re.match(r"(?:\+\+\+ b/|rename to )(.+?)\t?$", row)):
-                paths[file] = name[1]
+            elif line is None and file and (name := re.match(r'(?:\+\+\+ (?="?b/)|rename to )(.+?)\t?$', row)):
+                path = git_name(name[1])
+                paths[file] = path.removeprefix("b/") if row.startswith("+") else path
             elif match := re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", row):
                 line = int(match[1])
             elif line is not None and file and row.startswith((" ", "+")):
