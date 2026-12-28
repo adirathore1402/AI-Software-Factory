@@ -530,7 +530,8 @@ def test_follow_up_says_what_still_fails_and_then_clears():
     second, ask = run(submission(behavior=[left]), evidence=half, assignment=assignment)
     assert "- **Still open (earlier blocker 1):** cart.py still compares with \\> 10\n" in second
     assert ask.call_args.args[1][-1]["output"] == assignment and passed not in ask.call_args.args[1][0]["content"]
-    for bad in (dict(left, still_open=""), dict(left, still_open=BOUNDARY["problem"]), dict(left, earlier=3),
+    for bad in (dict(left, still_open=""), dict(left, still_open=BOUNDARY["problem"]),
+                dict(left, earlier=2), dict(left, earlier=3),
                 dict(left, earlier=0, still_open="")):
         refused(submission(behavior=[bad]), submission(behavior=[bad]), evidence=half, assignment=assignment)
     assert "APPROVE: 0 blockers" in run(APPROVE, assignment=ASSIGNMENT + earlier(second))[0]
