@@ -56,6 +56,17 @@ def test_unproven_spec_decision_is_an_error(reply):
         specs.decision(reply, text)
 
 
+def test_one_line_may_support_a_finding_with_different_phrases():
+    text = "# SPEC-001-r1\n\n## Product ask\nShow it once, then hide it.\n\n## Acceptance criteria\n- Never hide it."
+    places = [(4, "Show it once"), (4, "hide it"), (7, "Never hide it")]
+    result, report = specs.decision(spec("CONTRADICTION", places, situation="After the first view"), text)
+    assert result == "CONTRADICTION" and report.count("Product ask line 4") == 1
+    with pytest.raises(InvalidReview):
+        specs.decision(spec("CONTRADICTION", places[:2], situation="After the first view"), text)
+    with pytest.raises(InvalidReview):
+        specs.decision(spec("CONTRADICTION", [*places, places[0]], situation="After the first view"), text)
+
+
 def test_spec_report_orders_findings_but_does_not_publish_evidence():
     text = "# SPEC-001-r1\n\n## Product ask\nShow PrivateMarker and its cost.\n\n## Acceptance criteria\n- Reveal private data."
     missing = dict(reason="COVERAGE", subject="value", severity="Medium", situation="",

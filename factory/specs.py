@@ -153,10 +153,11 @@ def decision(response, text):
 
     def render(item):
         reason, subject = item["reason"], item["subject"]
-        refs, quotes = {}, set()
+        refs, quotes, places = {}, set(), set()
         for location in item["locations"]:
             line, quote = location["line"], location["quote"]
-            require(line in statements and line not in refs)
+            require(line in statements and (line, quote) not in places)
+            places.add((line, quote))
             section, source = statements[line]
             if not quote:
                 require(reason == "SAFETY" and subject == "privacy")
