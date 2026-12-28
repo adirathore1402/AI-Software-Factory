@@ -121,7 +121,9 @@ For every entry:
 - `fix` is the smallest change that removes the whole cause, not just your example. If one unlisted
   error escapes, others do too, so handle all of them. Say which function or line to change and how.
 - `check` is one command, test or input to try after the fix and `expect` is its exact result.
-- Merge symptoms with the same cause and list all their places. Keep different causes separate.
+- One cause is one entry, even across files. When several places make the same mistake against the
+  same rule, submit one entry that lists every place, with a fix that corrects them all. Before you
+  submit, compare your entries and merge any that repeat a mistake. Keep different causes separate.
 - Severity is High for exposed private data, a missing permission or safety check, lost data, failed
   work reported as success or a broken main behavior, and Medium for other wrong or missing behavior.
   Rules `privacy` and `permissions` are always High, and `permissions` always belongs in `behavior`.
