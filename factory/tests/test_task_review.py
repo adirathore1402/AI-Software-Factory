@@ -140,6 +140,18 @@ def test_broken_call_ends_the_review_without_a_correction(bad, capsys):
     assert "submit_task_review: failed" in logs and "Marker" not in logs + str(stopped.value)
 
 
+@pytest.mark.parametrize("error", [IndexError, KeyError])
+def test_request_decode_errors_do_not_expose_the_assignment(error, capsys):
+    from orchestrator import Stopped
+
+    ask = Mock(side_effect=error("PrivateMarker"))
+    with pytest.raises(Stopped) as failure:
+        decide(ask, change(), ASSIGNMENT)
+    assert (failure.value.stage, failure.value.code) == (READ, "provider-error")
+    assert "Marker" not in str(failure.value) + str(capsys.readouterr())
+    assert failure.value.__suppress_context__ and ask.call_count == 1
+
+
 def test_leak_quotes_both_lines_and_covers_every_unlisted_error():
     comment, _ = run(submission(behavior=[LEAK]))
     assert comment == """### ❌ Approval bot: changes needed

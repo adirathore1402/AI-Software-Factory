@@ -17,7 +17,7 @@ from github_api import api_list
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
-from review_findings import Evidence, InvalidReview
+from review_findings import Evidence, InvalidReview, diagnostic
 from spec_issues import task_context
 from task_review import EARLIER, JOINER
 
@@ -173,6 +173,7 @@ def record_result(state, comment, repair=None):
 
 def main():
     from azure.core.exceptions import AzureError
+    from httpx import HTTPError, InvalidURL
     from openai import OpenAIError
 
     sha = os.environ["SHA"]
@@ -234,15 +235,24 @@ def main():
     except RequestPaused:
         return record_result("error", "### ⏸️ Approval bot: review paused\n\n"
                              f"No verdict for commit {sha[:7]}. See the product Issue.\n")
-    except InvalidReview:
-        raise SystemExit("Invalid review. No decision was recorded.") from None
+    except InvalidReview as reason:
+        detail = " " + diagnostic(reason.stage, reason.check) if requirement else ""
+        raise SystemExit(f"Invalid review. No decision was recorded.{detail}") from None
     except (Stopped, Problem) as reason:
         if requirement and isinstance(reason, Stopped):
-            raise SystemExit("Tracked review incomplete. No decision was recorded.") from None
+            checks = {"output-limit": "output-limit", "blocked": "provider-blocked",
+                      "azure": "provider-error", "provider-error": "provider-error"}
+            check = checks.get(reason.code, "review-incomplete") if isinstance(reason.code, str) else "review-incomplete"
+            raise SystemExit("Tracked review incomplete. No decision was recorded. "
+                             + diagnostic(reason.stage, check)) from None
         approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{KEPT}\n\n{listed}" if listed else "")
-    except (AzureError, OpenAIError) as error:
+    except (AzureError, OpenAIError, HTTPError, InvalidURL, LookupError, OSError, ValueError,
+            TypeError, AttributeError, RuntimeError) as error:
         if requirement:
-            raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None
+            raise SystemExit("AZURE ERROR: Tracked task review did not finish. "
+                             "stage=model-request check=provider-error") from None
+        if not isinstance(error, (AzureError, OpenAIError)):
+            raise
         raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
 
     record_result("success" if approved else "failure", as_comment(approved, explanation, sha), repair)

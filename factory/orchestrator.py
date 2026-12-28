@@ -33,6 +33,11 @@ class Stopped(Exception):
     def __init__(self, reason, code=None):
         super().__init__(reason)
         self.code = code
+        self.stage = None
+
+    def at(self, stage):
+        self.stage = stage
+        return self
 
 
 class RetriesExhausted(Stopped):
@@ -221,13 +226,17 @@ def agent_model(agent):
 def connect(*, on_usage=None, verbatim=False, question=False, assignment="", validation=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
+    from azure.core.exceptions import AzureError
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
-    from openai import BadRequestError, NotFoundError
+    from httpx import HTTPError, InvalidURL
+    from openai import BadRequestError, NotFoundError, OpenAIError
     from telemetry import record_usage, trace_run
 
     # The factory's own settings, never those of the project.
     load_dotenv(FACTORY.parent / ".env")
+    if assignment and not os.environ.get("FOUNDRY_PROJECT_ENDPOINT", "").strip():
+        raise Stopped("Missing model configuration", "provider-error")
 
     with trace_run() as call, AzureCliCredential() as credential, AIProjectClient(
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
@@ -262,7 +271,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     tokens = getattr(getattr(response, "usage", None), "output_tokens", None)
                     if type(tokens) is int and tokens >= APPROVER_OUTPUT_LIMIT:
                         raise Stopped("Approver reached its output limit", "output-limit")
-                if agent == "Approver" and (
+                # Tracked reviews check the envelope, tool call and submission together.
+                if agent == "Approver" and not assignment and (
                     response.status != "completed" or getattr(response, "error", None) is not None
                     or getattr(response, "incomplete_details", None) is not None
                     or any(getattr(item, "status", None) not in (None, "completed")
@@ -271,6 +281,12 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 ):
                     raise Stopped("Incomplete Approver response")
                 return response
+
+        def tracked_request(agent, message):
+            try:
+                return request(agent, message)
+            except (AzureError, OpenAIError, HTTPError, InvalidURL):
+                raise Stopped("Tracked model request failed", "provider-error") from None
 
         def ask(agent, message):
             if validation:
@@ -283,7 +299,7 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     raise Stopped("Invalid tracked task mode")
                 from task_review import decide
 
-                return decide(request, message, assignment)
+                return decide(tracked_request, message, assignment)
             response = request(agent, message)
             if question:
                 return response

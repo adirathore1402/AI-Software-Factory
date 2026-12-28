@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from azure.core.exceptions import AzureError
+from httpx import InvalidURL
 
 import github_api
 import product_request
@@ -445,11 +446,11 @@ EMPTY_REPORT = dict(
     absent="", searched=[])
 
 
-@pytest.mark.parametrize("bad", [
-    dict(EMPTY_REPORT, trigger="boundary input", actual="a mismatch", required="a match"),
-    dict(EMPTY_REPORT, locations=[dict(EMPTY_REPORT["locations"][0], quote="return PrivateMarker")]),
+@pytest.mark.parametrize("bad,check", [
+    (dict(EMPTY_REPORT, trigger="boundary input", actual="a mismatch", required="a match"), "finding-rules"),
+    (dict(EMPTY_REPORT, locations=[dict(EMPTY_REPORT["locations"][0], quote="return PrivateMarker")]), "location"),
 ])
-def test_uncorrected_blocker_posts_nothing_and_allows_no_merge(run_main, tmp_path, monkeypatch, capsys, bad):
+def test_uncorrected_blocker_posts_nothing_and_allows_no_merge(run_main, tmp_path, monkeypatch, capsys, bad, check):
     from task_review import decide
 
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
@@ -467,7 +468,7 @@ def test_uncorrected_blocker_posts_nothing_and_allows_no_merge(run_main, tmp_pat
                                arguments="{}" if len(asked) == 1 else json.dumps(data))
         return SimpleNamespace(status="completed", output=[call])
 
-    with pytest.raises(SystemExit, match="No decision"):
+    with pytest.raises(SystemExit, match=f"No decision was recorded. stage=submit_task_review check={check}$"):
         run_main(lambda agent, evidence: decide(request, evidence, "AC-07: Required"))
     assert len(asked) == 3
     assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
@@ -539,8 +540,13 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
     assert "Marker" not in logs + comment
 
 
-@pytest.mark.parametrize("failure", [Stopped("PrivateMarker"), review_pr.InvalidReview("PrivateMarker")])
-def test_tracked_review_error_records_no_decision(run_main, tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("failure,check", [
+    (Stopped("PrivateMarker"), "review-incomplete"),
+    (review_pr.InvalidReview("PrivateMarker"), "invalid-review"),
+    (review_pr.InvalidReview("PrivateMarker", check="location").at("submit_task_review"), "location"),
+    (Stopped("PrivateMarker", "output-limit").at("submit_task_review"), "output-limit"),
+])
+def test_tracked_review_error_records_no_decision(run_main, tmp_path, monkeypatch, failure, check):
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
     monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
     monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
@@ -553,6 +559,109 @@ def test_tracked_review_error_records_no_decision(run_main, tmp_path, monkeypatc
     with pytest.raises(SystemExit, match="No decision") as stopped:
         run_main(ask)
     assert "PrivateMarker" not in str(stopped.value)
+    assert f"check={check}" in str(stopped.value)
+    assert f"stage={failure.stage or 'model-request'} check={check}" in str(stopped.value)
+    assert stopped.value.__suppress_context__
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("failure", [
+    ValueError("PrivateMarker"), RuntimeError("PrivateMarker"), InvalidURL("PrivateMarker"),
+    IndexError("PrivateMarker"), KeyError("PrivateMarker"),
+])
+def test_tracked_connection_error_is_not_a_verdict(run_main, tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: Required")
+    monkeypatch.setattr(review_pr, "connect", MagicMock(side_effect=failure))
+    with pytest.raises(SystemExit) as stopped:
+        run_main(None)
+    assert str(stopped.value) == (
+        "AZURE ERROR: Tracked task review did not finish. stage=model-request check=provider-error")
+    assert stopped.value.__suppress_context__
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+def test_tracked_missing_endpoint_stops_before_lookup(run_main, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: PrivateMarker")
+    monkeypatch.delenv("FOUNDRY_PROJECT_ENDPOINT", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *_: None)
+    project = MagicMock()
+    monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
+    with pytest.raises(SystemExit) as stopped:
+        run_main(None)
+    assert str(stopped.value) == (
+        "Tracked review incomplete. No decision was recorded. stage=model-request check=provider-error")
+    project.assert_not_called()
+    assert "PrivateMarker" not in str(capsys.readouterr())
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("fault,check", [
+    ("empty", "decision-rules"), ("limit", "output-limit"), ("transport", "provider-error"),
+    ("url", "provider-error"), ("missing", "missing-call"), ("extra", "extra-output"),
+    ("partial", "incomplete-response"), ("malformed", "submission-shape"),
+    ("index", "provider-error"), ("key", "provider-error"), ("failed", "provider-error"),
+    ("unknown", "incomplete-response"), ("duplicate", "call-shape"),
+])
+def test_tracked_submission_failure_through_public_entry_point(
+        run_main, tmp_path, monkeypatch, capsys, fault, check):
+    from review_replies import operation
+
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda _: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: PrivateMarker")
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.com")
+    monkeypatch.setattr("azure.identity.AzureCliCredential", MagicMock())
+    project = MagicMock()
+    monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
+    client = project.return_value.__enter__.return_value.get_openai_client.return_value
+    create = client.__enter__.return_value.with_options.return_value.responses.create
+    data = dict(decision="CHANGES", behavior=[], tests=[], evidence=[], other=[], questions=[])
+    submission = operation("submit_task_review", **data)
+    submission.output[0].call_id = "second"
+    if fault == "limit":
+        submission.status = "incomplete"
+        submission.incomplete_details = {"reason": "max_output_tokens"}
+    elif fault == "transport":
+        submission = RuntimeError("PrivateMarker")
+    elif fault in ("index", "key"):
+        submission = (IndexError if fault == "index" else KeyError)("PrivateMarker")
+    elif fault == "failed":
+        submission.status = "failed"
+        submission.error = SimpleNamespace(message="PrivateMarker")
+        submission.incomplete_details = {"reason": "max_output_tokens"}
+    elif fault == "unknown":
+        submission.status = "incomplete"
+        submission.incomplete_details = {"reason": "PrivateMarker"}
+    elif fault == "duplicate":
+        submission.output[0].call_id = "one"
+    elif fault == "url":
+        submission = InvalidURL("PrivateMarker")
+    elif fault == "missing":
+        submission.output.clear()
+    elif fault == "extra":
+        submission.output.append(SimpleNamespace(type="message", text="PrivateMarker"))
+    elif fault == "partial":
+        submission.output[0].status = "in_progress"
+    elif fault == "malformed":
+        submission.output[0].arguments = "PrivateMarker"
+    answers = [operation("get_task_context"), submission]
+    if fault == "empty":
+        correction = operation("submit_task_review", **data)
+        correction.output[0].call_id = "third"
+        answers.append(correction)
+    create.side_effect = answers
+    with pytest.raises(SystemExit) as stopped:
+        run_main(None)
+    assert create.call_count == len(answers) and stopped.value.__suppress_context__
+    assert str(stopped.value).endswith(f"No decision was recorded. stage=submit_task_review check={check}")
+    assert "PrivateMarker" not in str(stopped.value) + str(capsys.readouterr())
     assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
 
 

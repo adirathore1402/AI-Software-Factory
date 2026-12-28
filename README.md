@@ -305,6 +305,8 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 See [how tracked tasks are reviewed](docs/tracked-task-review.md).
 
+A tracked review error is **not a verdict**. Check `stage=model-request`, `get_task_context` or `submit_task_review` in the job log. `check=provider-error` or `provider-blocked` means the service call failed or was blocked. `output-limit` means a reported limit; `incomplete-response` means the response did not finish. `missing-call`, `extra-output`, `call-shape` and `submission-shape` identify protocol problems. `criterion`, `location`, `finding-rules`, `decision-rules`, `correction` and `report-size` identify rejected evidence. No new comment is posted. A review error can be retried; a rejected commit still needs a new commit.
+
 ## Preview linked work
 
 Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report. A task counts as unstarted only if no PR from its branch in this repository targets `main`, open or closed. If GitHub no longer knows where such a PR came from, the preview stops.

@@ -7,13 +7,34 @@ from dataclasses import dataclass
 from checks import Problem, check_secrets
 
 
+STAGES = ("model-request", "get_task_context", "submit_task_review")
+CHECKS = ("invalid-review", "review-incomplete", "provider-error", "provider-blocked", "output-limit",
+          "incomplete-response", "missing-call", "extra-output", "call-shape", "submission-shape",
+          "criterion", "location", "finding-rules", "decision-rules", "correction", "report-size")
+
+
+def diagnostic(stage, check):
+    stage = stage if stage in STAGES else "model-request"
+    check = check if check in CHECKS else "invalid-review"
+    return f"stage={stage} check={check}"
+
+
 class InvalidReview(Problem):
     """A bad submission is not a decision about the submitted work."""
 
+    def __init__(self, message="Review evidence is invalid. No decision was recorded.", *, check="invalid-review"):
+        super().__init__(message)
+        self.check = check
+        self.stage = None
 
-def require(condition):
+    def at(self, stage):
+        self.stage = stage
+        return self
+
+
+def require(condition, check="invalid-review"):
     if not condition:
-        raise InvalidReview("Review evidence is invalid. No decision was recorded.")
+        raise InvalidReview(check=check)
 
 
 def fields(**properties):
@@ -33,44 +54,56 @@ def validate(value, schema):
     """Enforce the same closed shapes locally, even for a stale agent definition."""
     kind = schema["type"]
     if kind == "object":
-        require(isinstance(value, dict) and value.keys() == schema["properties"].keys())
+        require(isinstance(value, dict) and value.keys() == schema["properties"].keys(), "submission-shape")
         for key, field in schema["properties"].items():
             validate(value[key], field)
     elif kind == "array":
-        require(isinstance(value, list))
+        require(isinstance(value, list), "submission-shape")
         for item in value:
             validate(item, schema["items"])
     elif kind == "integer":
-        require(type(value) is int)
+        require(type(value) is int, "submission-shape")
     else:
-        require(kind == "string" and isinstance(value, str) and value.isprintable() and len(value) <= 400)
+        require(kind == "string" and isinstance(value, str) and value.isprintable() and len(value) <= 400,
+                "submission-shape")
         if "enum" in schema:
-            require(value in schema["enum"])
+            require(value in schema["enum"], "submission-shape")
 
 
 def unique_fields(pairs):
     result = dict(pairs)
-    require(len(result) == len(pairs))
+    require(len(result) == len(pairs), "submission-shape")
     return result
 
 
 def completed_call(response, name, schema=None):
     """Return the call ID and arguments. Without a schema the caller must check the shape itself."""
     try:
-        require(response.status == "completed" and getattr(response, "error", None) is None
-                and getattr(response, "incomplete_details", None) is None)
+        require(response.status != "failed" and getattr(response, "error", None) is None, "provider-error")
+        details = getattr(response, "incomplete_details", None)
+        reason = details.get("reason") if isinstance(details, dict) else getattr(details, "reason", None)
+        require(response.status == "completed" and details is None,
+                "output-limit" if response.status == "incomplete" and reason == "max_output_tokens"
+                else "incomplete-response")
         calls = [item for item in response.output if item.type != "reasoning"]
-        require(len(calls) == 1 and all(getattr(item, "status", None) in (None, "completed")
-                                       for item in response.output))
+        require(any(item.type == "function_call" for item in calls), "missing-call")
+        require(len(calls) == 1, "extra-output")
         call = calls[0]
-        require(call.type == "function_call" and call.status == "completed" and call.name == name
-                and isinstance(call.call_id, str) and call.call_id.strip() and isinstance(call.arguments, str))
+        require(call.name == name and isinstance(call.call_id, str) and call.call_id.strip()
+                and isinstance(call.arguments, str), "call-shape")
+        require(call.status == "completed" and all(getattr(item, "status", None) in (None, "completed")
+                                                   for item in response.output), "incomplete-response")
         data = json.loads(call.arguments, object_pairs_hook=unique_fields)
         if schema is not None:
             validate(data, schema)
         return call.call_id, data
-    except (ValueError, RecursionError, TypeError, AttributeError, InvalidReview):
-        raise InvalidReview("Reviewer returned an invalid decision. No decision was recorded.") from None
+    except InvalidReview as error:
+        check = error.check
+    except (ValueError, RecursionError):
+        check = "submission-shape"
+    except (TypeError, AttributeError, LookupError):
+        check = "call-shape"
+    raise InvalidReview("Reviewer returned an invalid decision. No decision was recorded.", check=check) from None
 
 
 SEVERITIES = ("High", "Medium", "Low")
