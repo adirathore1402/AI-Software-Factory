@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from urllib.parse import quote as urlquote
 
 from checks import Problem, check_secrets
 
@@ -119,8 +120,9 @@ CODE_FINDING = fields(
 )
 
 
-def code_schema():
-    return fields(decision=choice(("APPROVE", "CHANGES", "REJECT")), findings=many(CODE_FINDING))
+def code_schema(reviewer=True):
+    decisions = ("APPROVE", "CHANGES", "REJECT") if reviewer else ("APPROVE", "CHANGES")
+    return fields(decision=choice(decisions), findings=many(CODE_FINDING))
 
 
 def report(decision, findings, render):
@@ -216,20 +218,36 @@ def safe_text(text):
         check_secrets({"Review": text})
     except Problem:
         return False
-    return not re.search(r"@|`|https?://|\.azure[\w.-]*\b|\.windows\.net|\bTraceback\b", text, re.I)
+    return not re.search(r"@|`|://|\.azure[\w.-]*\b|\.windows\.net|\b(?:Traceback|Bearer|"
+                         r"stdout|stderr|stack trace|private key)\b|\b(?:[a-z]*Error|authorization):|"
+                         r"(?:password|secret|token|api_?key)\s*['\"]?\s*[:=]", text, re.I)
 
 
-def code_review(response, evidence):
-    _, data = completed_call(response, CODE_TOOL, code_schema())
+def exact_quote(quote, source):
+    if not quote or quote != quote.strip() or len(quote) > 120:
+        return False
+    exact = (r"(?<!\w)" if re.match(r"\w", quote) else "") + re.escape(quote)
+    if re.search(r"\w$", quote):
+        exact += r"(?!\w)"
+    return re.search(exact, source) is not None
+
+
+def code_review(response, evidence, *, reviewer=True, repo="", sha=""):
+    _, data = completed_call(response, CODE_TOOL, code_schema(reviewer))
     causes = set()
 
     def render(item):
         details = [v for k, v in item.items() if k not in ("locations", "severity", "kind")]
         require(all(v.strip() and safe_text(v) for v in details))
-        require(not any(re.search(r"\b(?:tests? (?:ran|passed|failed)|I ran|observed result)\b", v, re.I)
+        for key in ("rule", "situation", "cause", "impact", "correction", "verification"):
+            require(not re.fullmatch(r"(?i)(?:n/?a|unknown|none|tbd|fix it|wrong|bad|test it|check it|[?.-]+)",
+                                     item[key].strip()))
+        require(not any(re.search(r"\b(?:(?:tests?|checks?|pytest|suite) (?:ran|passed|failed|returned)|"
+                                  r"(?:I|we) ran|observed result|\d+ (?:passed|failed))\b", v, re.I)
                         for v in details))
         cause = " ".join(item["cause"].casefold().split())
         require(item["expected"].strip() != item["predicted"].strip() and cause not in causes)
+        require(len({item[k].strip().casefold() for k in ("cause", "correction", "verification")}) == 3)
         causes.add(cause)
         locations = item["locations"]
         checked = list(evidence.references(locations))
@@ -237,12 +255,20 @@ def code_review(response, evidence):
         for ref, ((file, line), source) in zip(locations, checked):
             path, quote = evidence.paths[file], ref["quote"]
             if item["kind"] == "missing":
-                require(file == 0 and not quote)
+                require(file <= 0 and not quote)
                 labels.append(f"{path} line {line}")
                 continue
-            require(file > 0 and 0 < len(quote.strip()) <= 120 and quote == quote.strip() and quote in source)
-            label = f"`{path}:{line}`" if safe_text(path) else f"file {file} line {line}"
-            if safe_text(quote):
+            require((file > 0 or not reviewer) and exact_quote(quote, source))
+            if file <= 0:
+                labels.append(f"{path} line {line}")
+                continue
+            printable = safe_text(quote) and (reviewer or safe_text(source.replace("`", "")))
+            visible = (safe_text(path) and re.fullmatch(r"[\w. /-]+", path) and ".." not in path.split("/")
+                       and (reviewer or printable))
+            label = f"`{path}:{line}`" if visible else f"file {file} line {line}"
+            if visible and not reviewer and re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and re.fullmatch("[0-9a-f]{40}", sha):
+                label = f"[{label}](https://github.com/{repo}/blob/{sha}/{urlquote(path)}#L{line})"
+            if printable and (visible or reviewer):
                 label += f" `{quote}`"
             else:
                 label += " (expression withheld)"

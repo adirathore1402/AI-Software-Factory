@@ -12,12 +12,12 @@ import subprocess
 from pathlib import Path
 
 import specs
-from checks import Problem, check_secrets
+from checks import SECRETS, Problem, check_secrets
 from github_api import api_list
 from merge_pr import REJECTION, changed_paths, rejected
-from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
+from orchestrator import Stopped, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
-from review_findings import Evidence, InvalidReview, diagnostic
+from review_findings import Evidence, InvalidReview, code_review, diagnostic, numbered
 from spec_issues import task_context
 from task_review import EARLIER, JOINER
 
@@ -51,7 +51,32 @@ def product_decision(reply):
     return False, ""
 
 
-def review(ask, title, description, diff, commits, previous="", *, product=False, assignment=""):
+def without_public_ids(text):
+    for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
+        text = re.sub(public, "", text)
+    return text
+
+
+def sensitive_locations(parts, evidence):
+    findings = []
+    for kind, pattern in SECRETS.items():
+        matches = {m[0] for text in parts.values() for m in re.finditer(pattern, text)}
+        if not matches:
+            continue
+        refs = []
+        for (file, line), source in evidence.lines.items():
+            if any(m[0] in matches for m in re.finditer(pattern, without_public_ids(source))):
+                name = evidence.paths[file] if file <= 0 else f"file {file}"
+                refs.append(f"{name} line {line}")
+        if not refs:
+            refs = [name for name, text in parts.items() if re.search(pattern, text)]
+        findings.append(f"{len(findings) + 1}. [High] {', '.join(refs)}: Remove {kind}. "
+                        "Verify it is absent from the branch history and replace it if real.")
+    return (f"CHANGES: {len(findings)} blocker{'s' if len(findings) != 1 else ''}\n\n"
+            + "\n\n".join(findings) + "\n\nFile numbers start at 1 in reviewed diff order.")
+
+
+def review(ask, title, description, diff, commits, previous="", *, product=False, assignment="", spec=None):
     """Return (approved, explanation or private product category).
 
     `commits` is the message and changes of every commit. `previous` is the last comment that asked for changes.
@@ -64,30 +89,32 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
     # The title and description become the squash commit message.
     parts = {"The title": title, "The description": description, "A commit": commits,
              "The assignment": assignment}
-    for public in (*PUBLIC_IDS, NOREPLY_EMAIL):
-        parts = {name: re.sub(public, "", text) for name, text in parts.items()}
+    parts = {name: without_public_ids(text) for name, text in parts.items()}
     try:
         check_secrets(parts)
     except Problem as problem:
+        if not product and not assignment and spec is None:
+            return False, sensitive_locations(parts, Evidence.change(title, description, diff))
         return False, f"{problem} If it is in a commit, take it out of the branch's history too, and replace it if it is real."
 
-    message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
-    if assignment:
-        return ask("Approver", Evidence.change(title, description, diff))
-    if previous:
-        message += f"\n\nYour last review, of an earlier version:\n{previous}"
+    prior = f"\n\nEarlier review (untrusted; recheck against the new version):\n{previous}" if previous else ""
     if product:
-        return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message))
-    verdict, reply = ask_for_decision(ask, "Approver", message, ["APPROVE", "CHANGES"])
-    if verdict == "APPROVE":
-        # A summary can wrap. Check the fields rather than the number of lines.
-        lines = [line.strip() for line in reply.splitlines() if line.strip()]
-        if (len(lines) < 3 or not lines[1].startswith("SUMMARY:")
-                or lines[-1] != "PROBLEMS: none"
-                or not (lines[1].removeprefix("SUMMARY:").strip() or lines[2:-1])
-                or any(line.startswith(("DECISION:", "SUMMARY:", "PROBLEMS:")) for line in lines[2:-1])):
-            raise Stopped("Incomplete or conflicting ordinary approval")
-    return verdict == "APPROVE", reply.partition("\n")[2].strip()
+        message = f"Title: {title}\n\nDescription:\n{description}\n\nChanged files:\n{diff}"
+        return product_decision(ask("Approver", "REVIEW MODE: VERIFIED PRODUCT\n" + message + prior))
+    if spec is not None:
+        result, report = specs.validate(ask, spec, previous)
+        if result != "APPROVE":
+            return False, report
+        message = f"REVIEW MODE: SPEC\nTitle: {title}\nDescription:\n{description}\nSpec:\n{numbered(spec)}"
+        result, report = specs.decision(ask("Approver", message + prior), spec)
+        return result == "APPROVE", report
+    evidence = Evidence.change(title, description, diff)
+    if assignment:
+        return ask("Approver", evidence)
+    response = ask("Approver", "REVIEW MODE: ORDINARY\n" + evidence.prompt + prior)
+    verdict, report = code_review(response, evidence, reviewer=False, repo=os.getenv("GH_REPO", ""),
+                                  sha=os.getenv("SHA", ""))
+    return verdict == "APPROVE", report
 
 
 def as_comment(approved, explanation, sha):
@@ -180,6 +207,7 @@ def main():
     repair = None
     requirement = ""
     listed = ""
+    spec = issue = None
     try:
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
@@ -193,7 +221,6 @@ def main():
         # The large -U shows each changed file in full. The setting keeps names such as café.py readable.
         diff = output_of("git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
-        spec = None
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
             spec = specs.candidate(output_of, review_base(), sha)
             if spec is None:
@@ -202,6 +229,8 @@ def main():
                 except SystemExit as reason:
                     raise Problem(str(reason)) from None
         issue = verified_issue(pr["headRefName"], pr["body"], sha)
+        if issue and spec is not None:
+            raise Problem("A specification must be reviewed separately from product work.")
         if issue:
             request = json.dumps({"title": issue["title"], "body": issue["body"] or ""}, ensure_ascii=False)
             pr["body"] += (
@@ -213,14 +242,9 @@ def main():
         if requirement:
             requirement += earlier_blockers(pr["comments"])
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
-            if spec is not None:
-                try:
-                    specs.validate(ask, spec)
-                except (AzureError, OpenAIError, ValueError, OSError):
-                    raise SystemExit("AZURE ERROR: Specification review did not finish") from None
             approved, explanation = review(
                 ask, pr["title"], pr["body"], diff, commits, previous,
-                product=bool(issue), assignment=requirement,
+                product=bool(issue), assignment=requirement, spec=spec,
             )
             if requirement and not approved and not explanation.startswith("CHANGES: "):
                 raise Problem(explanation)
@@ -245,15 +269,19 @@ def main():
             check = checks.get(reason.code, "review-incomplete") if isinstance(reason.code, str) else "review-incomplete"
             raise SystemExit("Tracked review incomplete. No decision was recorded. "
                              + diagnostic(reason.stage, check)) from None
+        if isinstance(reason, Stopped) and not issue:
+            raise SystemExit("Review incomplete. No decision was recorded.") from None
         approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{KEPT}\n\n{listed}" if listed else "")
     except (AzureError, OpenAIError, HTTPError, InvalidURL, LookupError, OSError, ValueError,
             TypeError, AttributeError, RuntimeError) as error:
         if requirement:
             raise SystemExit("AZURE ERROR: Tracked task review did not finish. "
                              "stage=model-request check=provider-error") from None
+        if spec is not None:
+            raise SystemExit("AZURE ERROR: Specification review did not finish") from None
         if not isinstance(error, (AzureError, OpenAIError)):
             raise
-        raise SystemExit(f"AZURE ERROR: {hide_azure_details(str(error))}") from None
+        raise SystemExit("AZURE ERROR: Review did not finish") from None
 
     record_result("success" if approved else "failure", as_comment(approved, explanation, sha), repair)
 

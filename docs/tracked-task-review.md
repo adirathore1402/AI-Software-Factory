@@ -2,6 +2,8 @@
 
 On tracked factory tasks the Approver calls `get_task_context` without arguments before `submit_task_review`. The normal test and merge checks still apply.
 
+For other review modes, see [ordinary and specification reviews](review-reports.md).
+
 ## What a blocker shows
 
 - The exact place with a quote, or what is absent and which files were searched.

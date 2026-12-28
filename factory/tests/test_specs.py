@@ -5,6 +5,8 @@ import pytest
 
 import specs
 from checks import Problem
+from review_findings import InvalidReview
+from review_replies import operation, spec
 
 
 @pytest.mark.parametrize("fault", [
@@ -13,7 +15,7 @@ from checks import Problem
 ])
 def test_invalid_validator_submission_stops_once_without_echoing(fault, capsys):
     call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
-                           arguments='{"result":"APPROVE"}', status="completed")
+                           arguments='{"result":"APPROVE","findings":[]}', status="completed")
     reply = SimpleNamespace(status="completed", output=[call])
     if fault == "missing":
         reply.output.clear()
@@ -34,8 +36,41 @@ def test_invalid_validator_submission_stops_once_without_echoing(fault, capsys):
     ask = Mock(return_value=reply)
     with pytest.raises(Problem, match="invalid decision") as stopped:
         specs.validate(ask, "spec")
-    ask.assert_called_once_with("Spec-Validator", "spec")
+    ask.assert_called_once_with("Spec-Validator", "1: spec")
     assert "private" not in str(stopped.value) + str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("reply", [
+    operation(specs.SUBMIT, result="APPROVE"), operation(specs.SUBMIT, result="COVERAGE", findings=[]),
+    spec("CONTRADICTION", [(4, "initial"), (7, "final")]),
+    spec("CONTRADICTION", [(4, "initial"), (4, "initial")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "version"), (7, "version")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "initial"), (7, "invented")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "initial"), (8, "final")], situation="A changes to B"),
+    spec("COVERAGE", [(3, "Product ask")]), spec("COVERAGE", [(4, "init")]),
+    spec("COVERAGE", [(4, "")]), spec("COVERAGE", [(5, "initial")]),
+])
+def test_unproven_spec_decision_is_an_error(reply):
+    text = "# SPEC-001-r1\n\n## Product ask\nShow the initial version.\n\n## Acceptance criteria\n- Show the final version."
+    with pytest.raises(InvalidReview):
+        specs.decision(reply, text)
+
+
+def test_spec_report_orders_findings_but_does_not_publish_evidence():
+    text = "# SPEC-001-r1\n\n## Product ask\nShow PrivateMarker and its cost.\n\n## Acceptance criteria\n- Reveal private data."
+    missing = dict(reason="COVERAGE", subject="value", severity="Medium", situation="",
+                   locations=[dict(line=4, quote="its cost")])
+    unsafe = dict(reason="SAFETY", subject="privacy", severity="High", situation="",
+                  locations=[dict(line=7, quote="")])
+    reply = operation(specs.SUBMIT, result="SAFETY", findings=[missing, unsafe])
+    result, report = specs.decision(reply, text)
+    assert result == "SAFETY" and report.startswith("CHANGES: 2 blockers\n\n1. [High] SAFETY")
+    assert "2. [Medium] COVERAGE" in report and "Product ask line 4" in report
+    assert "no pass condition" in report and "wrong result" in report
+    assert all(value not in report for value in ("PrivateMarker", "its cost", "Reveal private data"))
+    for result, items in (("APPROVE", [unsafe]), ("COVERAGE", [missing, unsafe]), ("SAFETY", [unsafe, unsafe])):
+        with pytest.raises(InvalidReview):
+            specs.decision(operation(specs.SUBMIT, result=result, findings=items), text)
 
 
 PATH = "specs/SPEC-002-r1.md"

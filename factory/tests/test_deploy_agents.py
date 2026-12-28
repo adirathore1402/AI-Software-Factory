@@ -10,6 +10,7 @@ from azure.core.exceptions import AzureError, ResourceNotFoundError
 
 import deploy_agents
 import model_probe
+from review_replies import spec
 from telemetry import AGENTS
 
 
@@ -27,9 +28,10 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
         if name == "Approver":
             expected.update(get_task_context=[], submit_task_review=[
                 "decision", "behavior", "tests", "evidence", "other", "questions"])
-        if name == "Spec-Validator":
-            expected.update(submit_spec_review=["result"])
-        if name == "Reviewer":
+        if name in ("Spec-Validator", "Approver"):
+            expected.update(submit_spec_review=["result", "findings"])
+            assert "quote the incompatible answers" in agent.instructions
+        if name in ("Reviewer", "Approver"):
             expected.update(submit_code_review=["decision", "findings"])
         assert {tool.name: tool.parameters["required"] for tool in agent.tools} == expected
         assert all(tool.strict and not tool.parameters["additionalProperties"] for tool in agent.tools)
@@ -44,10 +46,7 @@ def test_only_the_two_review_agents_receive_the_skill():
     for name in ("Approver", "Reviewer"):
         instructions = agents[name].instructions
         assert instructions.count(body) == 1
-        if name == "Reviewer":
-            assert "submit_code_review" in instructions
-        else:
-            assert "DECISION:" in instructions and "PROBLEMS:" in instructions
+        assert "submit_code_review" in instructions
 
 
 @pytest.mark.parametrize("text", [
@@ -155,9 +154,10 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
             raise AzureError("private")
         if scenario == "wrong" and outcome == "COVERAGE":
             outcome = "APPROVE"
-        call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
-                               call_id="one", arguments='{"result":"' + outcome + '"}')
-        return SimpleNamespace(status="completed", output=[call])
+        assert "4: Show" in text or "4: Display" in text
+        if outcome == "CONTRADICTION":
+            return spec(outcome, [(7, "only 0"), (8, "only 1")], situation="The cart is empty")
+        return spec(outcome, [(4, "total price")])
 
     agents.get = lookup
     agents.client = Mock()
@@ -174,8 +174,6 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
             raise ValueError("private provider response")
         result = "CONTRADICTION" if "only 1" in input and scenario != "bad_live" else "APPROVE"
         events.append(("live", result))
-        call = SimpleNamespace(type="function_call", name="submit_spec_review", status="completed",
-                               call_id="one", arguments='{"result":"' + result + '"}')
         ref = {"name": role, "version": "2"}
         if "only 1" in input:
             if scenario == "stale_live":
@@ -184,7 +182,10 @@ def test_validator_evaluations_gate_the_whole_release(release, monkeypatch, scen
                 ref.clear()
             elif scenario == "unrelated_live":
                 ref["name"] = "Planner"
-        return SimpleNamespace(status="completed", output=[call], agent_reference=ref)
+        reply = (spec(result, [(7, "only 0"), (8, "only 1")], situation="The cart is empty")
+                 if result == "CONTRADICTION" else spec())
+        reply.agent_reference = ref
+        return reply
 
     agents.deployed.with_options.return_value.responses.create.side_effect = live
     monkeypatch.setattr(deploy_agents, "check_model", lambda model: events.append(("probe", model)))

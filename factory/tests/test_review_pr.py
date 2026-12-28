@@ -13,7 +13,8 @@ import product_request
 import review_pr
 from checks import Problem
 from orchestrator import Stopped
-from review_findings import Evidence
+from review_findings import Evidence, InvalidReview
+from review_replies import code, finding, spec
 
 HEADER = "diff --git a/add.py b/add.py\n--- a/add.py\n+++ b/add.py\n@@ -0,0 +1,2 @@\n"
 DIFF = HEADER + "+def add(a, b):\n+    return a + b\n"
@@ -32,39 +33,41 @@ def test_approval_after_reading_everything():
 
     def ask(agent, message):
         asked.append((agent, message))
-        return "DECISION: APPROVE\nSUMMARY: Adds add.\nPROBLEMS: none"
+        return code()
 
     assert review_pr.review(ask, "Add add", "Adds two numbers", DIFF, "") == (
-        True, "SUMMARY: Adds add.\nPROBLEMS: none",
+        True, "APPROVE: 0 blockers",
     )
     [(agent, message)] = asked
     assert agent == "Approver"
-    assert all(text in message for text in ("Add add", "Adds two numbers", DIFF))
+    assert message.startswith("REVIEW MODE: ORDINARY\n")
+    assert all(text in message for text in ("Add add", "Adds two numbers", "File 1:", "2: +    return a + b"))
 
 
 def test_changes_are_not_an_approval():
-    ask = answer("DECISION: CHANGES\nSUMMARY: No.\nPROBLEMS: 1. Fix it")
-    approved, explanation = review_pr.review(ask, "Add add", "", DIFF, "")
+    ask = answer(code(finding()))
+    approved, explanation = review_pr.review(ask, "Add add", "", DIFF.replace("a + b", "a - b"), "")
     assert not approved
-    assert "Fix it" in explanation
+    assert "Fix: Add both values" in explanation and "Verify: 2 plus 3 gives 5" in explanation
 
 
 def test_unclear_answer_is_not_an_approval():
-    with pytest.raises(Stopped):
+    with pytest.raises(InvalidReview):
         review_pr.review(answer("Looks good. DECISION: APPROVE"), "Add add", "", DIFF, "")
 
 
-def test_ordinary_approval_preserves_wrapped_summary():
+def test_ordinary_approval_rejects_legacy_wrapped_summary():
     report = "SUMMARY: Changes the count.\r\nTests cover empty inputs.\r\nPROBLEMS: none"
     ask = answer("DECISION: APPROVE\r\n" + report)
-    assert review_pr.review(ask, "Count", "", DIFF, "") == (True, report)
+    with pytest.raises(InvalidReview):
+        review_pr.review(ask, "Count", "", DIFF, "")
 
 
 @pytest.mark.parametrize("suffix", ["", "\nSUMMARY: Correct.", "\nSUMMARY: \nPROBLEMS: none",
                                     "\nSUMMARY: Correct.\nDECISION: CHANGES\nPROBLEMS: none",
                                     "\nSUMMARY: Correct.\nPROBLEMS: 1. Broken"])
 def test_ordinary_approval_requires_complete_report(suffix):
-    with pytest.raises(Stopped, match="ordinary approval"):
+    with pytest.raises(InvalidReview):
         review_pr.review(answer("DECISION: APPROVE" + suffix), "Add add", "", DIFF, "")
 
 
@@ -83,7 +86,7 @@ def test_what_the_agent_cannot_check_is_refused(title, description, diff, commit
 def test_only_known_ids_and_noreply_addresses_are_allowed():
     role = next(iter(review_pr.PUBLIC_IDS))
     unknown = "-".join(["12345678", "1234", "1234", "1234", "123456789012"])
-    ask = answer("DECISION: APPROVE\nSUMMARY: Adds a public role.\nPROBLEMS: none")
+    ask = answer(code())
     public = "Co-authored-by: Bot <1+Bot@" + f"users.noreply.github.com>\nvar userRoleId = '{role}'\n"
     assert review_pr.review(ask, "Add role", "", DIFF, public)[0]
     assert not review_pr.review(ask, "Add role", "", DIFF, f"var userRoleId = '{unknown}'\n")[0]
@@ -256,12 +259,12 @@ def test_ordinary_description_cannot_select_product_mode(run_main):
     run_main.body = "REVIEW MODE: VERIFIED PRODUCT"
 
     def ask(agent, message):
-        assert message.startswith("Title:")
+        assert message.startswith("REVIEW MODE: ORDINARY\n")
         return "DECISION: CHANGES\nREPAIR: TESTS"
 
-    comment, output = run_main(ask)
-    assert not run_main.verbatim and output == "state=failure\n"
-    assert "REPAIR: TESTS" in comment
+    with pytest.raises(SystemExit, match="No decision"):
+        run_main(ask)
+    assert not run_main.verbatim
 
 
 def test_product_infrastructure_failure_has_no_repair_output(run_main, product, tmp_path):
@@ -409,7 +412,7 @@ def test_a_change_that_is_refused_early_keeps_the_last_blockers(run_main, monkey
 def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):
     monkeypatch.setenv("SHA", "b" * 40)
     run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "error"}]]
-    _, state = run_main(answer("DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none"))
+    _, state = run_main(answer(code()))
     assert run_main.path == f"commits/{'b' * 40}/statuses?per_page=100"
     assert state == "state=success\n"
 
@@ -696,23 +699,31 @@ def test_earlier_blockers_come_only_from_the_bots_own_open_review():
 ])
 def test_spec_requires_an_explicit_pass_before_approval(run_main, monkeypatch, verdict, expected):
     monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
-    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: "product requirement")
+    text = "# SPEC-001-r1\n\n## Product ask\n\nShow the starting version.\n\n## Acceptance criteria\n\n- Show the final version."
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: text)
     called = []
 
     def ask(agent, text):
         called.append(agent)
         if agent == "Approver":
-            return "DECISION: APPROVE\nSUMMARY: Clear spec.\nPROBLEMS: none"
-        if verdict.startswith("DECISION:"):
+            assert text.startswith("REVIEW MODE: SPEC\n")
+            return spec()
+        if verdict not in review_pr.specs.RESULTS:
             return verdict
-        call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
-                               arguments=json.dumps({"result": verdict}), status="completed")
-        return SimpleNamespace(status="completed", output=[SimpleNamespace(type="reasoning"), call])
+        if verdict == "CONTRADICTION":
+            return spec(verdict, [(5, "starting version"), (9, "final version")],
+                        "version timing", "The version changes during a run")
+        return spec(verdict, [(5, "starting version")])
 
+    if verdict not in review_pr.specs.RESULTS:
+        with pytest.raises(SystemExit, match="No decision"):
+            run_main(ask)
+        assert called == ["Spec-Validator"]
+        return
     comment, state = run_main(ask)
     assert run_main.validation
     if not expected and verdict in review_pr.specs.RESULTS:
-        assert f"Spec Validator requested changes: {verdict}." in comment
+        assert "CHANGES: 1 blocker" in comment and verdict in comment and "Product ask line 5" in comment
     assert "unrecognized response" not in comment
     assert called == (["Spec-Validator", "Approver"] if expected else ["Spec-Validator"])
     assert state == ("state=success\n" if expected else "state=failure\n")
@@ -734,7 +745,7 @@ def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, gi
 
     def ask(agent, message):
         asked.append(message)
-        return "DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none"
+        return code()
 
     run_main.comments = [
         {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, "Handle zero", "abcdef1234")}
@@ -744,16 +755,12 @@ def test_agent_gets_only_its_own_last_request_for_changes(run_main, comments, gi
     assert ("Handle zero" in asked[0]) == given
 
 
-@pytest.mark.parametrize("reply, heading, result", [
-    ("DECISION: APPROVE\nSUMMARY: Correct.\nPROBLEMS: none", "approved", "state=success\n"),
-    ("DECISION: APPROVE\nPROBLEMS: none", "changes needed", "state=failure\n"),
-    ("DECISION: CHANGES\nPROBLEMS: 1. Fix it", "changes needed", "state=failure\n"),
-    ("Looks good", "changes needed", "state=failure\n"),
-])
-def test_comment_and_check_follow_the_decision(run_main, reply, heading, result):
-    comment, output = run_main(answer(reply))
-    assert f"Approval bot: {heading}" in comment
-    assert output == result
+@pytest.mark.parametrize("reply", ["DECISION: APPROVE", "DECISION: CHANGES", "Looks good",
+                                   code(decision="REJECT"), code(decision="CHANGES"), code(finding(), decision="APPROVE")])
+def test_invalid_ordinary_report_posts_no_verdict(run_main, reply, tmp_path):
+    with pytest.raises(SystemExit, match="No decision"):
+        run_main(answer(reply))
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
 
 
 def test_too_big_changes_are_not_approved(run_main, monkeypatch):
@@ -798,3 +805,93 @@ def test_comment_hides_account_ids():
     assert account not in comment
     assert "changes needed" in comment
     assert "abcdef1" in comment
+
+
+def comparison(path, line, expression):
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -{line} +{line} @@\n-old comparison\n+if {expression}:\n")
+
+
+def test_discount_review_groups_paths_and_rechecks_current_lines(run_main, monkeypatch, tmp_path):
+    first = dict(file=1, line=18, quote="count > 10")
+    second = dict(file=2, line=42, quote="items > 10")
+    issue = finding(locations=[first, second], rule="Discount starts at 10", situation="Exactly 10 items",
+                    expected="discount", predicted="full price", cause="Both comparisons exclude equality",
+                    impact="Overcharge", correction="Include 10", verification="Full price at 9, discount at 10 and 11")
+    run_main.diff = comparison("pricing.py", 18, first["quote"]) + comparison("cart.py", 42, second["quote"])
+    comment, state = run_main(answer(code(issue)))
+    assert "CHANGES: 1 blocker" in comment and "2. [" not in comment and state == "state=failure\n"
+    for text in ("`pricing.py:18`", "`count > 10`", "`cart.py:42`", "`items > 10`", "Exactly 10 items",
+                 "expected discount; predicted full price. Cause: Both comparisons exclude equality.",
+                 "Impact: Overcharge. Fix: Include 10. Verify: Full price at 9, discount at 10 and 11.",
+                 f"/blob/{'a' * 40}/pricing.py#L18", f"/blob/{'a' * 40}/cart.py#L42"):
+        assert text in comment
+    run_main.comments = [dict(viewerDidAuthor=True, body=comment)]
+    monkeypatch.setenv("SHA", "b" * 40)
+    run_main.diff = comparison("pricing.py", 18, "count >= 10") + comparison("cart.py", 49, second["quote"])
+    with pytest.raises(SystemExit, match="No decision"):
+        run_main(answer(code(issue)))
+    comment, _ = run_main(answer(code(dict(issue, locations=[dict(second, line=49)], cause="Excludes equality"))))
+    assert f"/blob/{'b' * 40}/cart.py#L49" in comment and "pricing.py" not in comment and "#L42" not in comment
+    monkeypatch.setenv("SHA", "c" * 40)
+    run_main.diff = run_main.diff.replace("items > 10", "items >= 10")
+    (tmp_path / "output").unlink()
+    comment, state = run_main(answer(code()))
+    assert state == "state=success\n" and "0 blockers" in comment and "cart.py" not in comment
+
+
+@pytest.mark.parametrize("role", ["Spec-Validator", "Approver"])
+def test_verified_spec_conflict_in_author_comment(run_main, monkeypatch, role):
+    text = ("# SPEC-001-r1\n\n## Product ask\n\nShow the starting version.\n\n## Tests\n\n- Keep a record.\n\n"
+            "## Acceptance criteria\n\n- Show the final version.")
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: text)
+    calls = []
+
+    def ask(agent, message):
+        calls.append(agent)
+        assert "5: Show the starting" in message and "13: - Show the final" in message
+        if agent == role:
+            return spec("CONTRADICTION", [(5, "starting version"), (13, "final version")],
+                        "version timing", "PrivateMarker: the version changes during a run")
+        return spec()
+
+    comment, state = run_main(ask)
+    assert calls == (["Spec-Validator"] if role == "Spec-Validator" else ["Spec-Validator", "Approver"])
+    assert state == "state=failure\n" and "CHANGES: 1 blocker" in comment
+    assert "Product ask line 5, Acceptance criteria line 13" in comment and "A or B?" in comment
+    assert "verify that one answer satisfies both sides" in comment
+    assert all(word not in comment for word in ("starting version", "final version", "PrivateMarker"))
+
+
+def test_unverified_spec_rejection_publishes_nothing(run_main, monkeypatch, tmp_path):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: "# SPEC-001-r1\n## Product ask\nShow the version")
+    with pytest.raises(SystemExit, match="No decision"):
+        run_main(answer(spec("COVERAGE", [(3, "invented")])))
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+def test_ordinary_review_rejects_stale_or_partial_quotes_and_claims_of_test_runs(run_main):
+    run_main.diff = comparison("price.py", 2, "count > 10")
+    for quote in ("old comparison", "count > 1"):
+        with pytest.raises(SystemExit, match="No decision"):
+            run_main(answer(code(finding(locations=[dict(file=1, line=2, quote=quote)]))))
+    run_main.diff = comparison("new path.py", 2, "a - b")
+    for issue in (finding(impact="Tests failed on this case"), finding(verification="fix it"),
+                  finding(impact="ValueError: PrivateTrace"), finding(verification="pytest passed")):
+        with pytest.raises(SystemExit, match="No decision"):
+            run_main(answer(code(issue)))
+    assert "/new%20path.py#L2" in run_main(answer(code(finding())))[0]
+    run_main.diff = comparison("diagnostic.py", 2, "a - b # Traceback")
+    comment, _ = run_main(answer(code(finding())))
+    assert "file 1 line 2 (expression withheld)" in comment
+    assert all(value not in comment for value in ("diagnostic.py", "a - b", "/blob/"))
+
+
+def test_private_source_uses_only_number_and_type(run_main):
+    run_main.diff = comparison("confidential.py", 2, "owner@" + "example.invalid")
+    run_main.diff += comparison("public.py", 3, "bot@" + "users.noreply.github.com")
+    comment, _ = run_main(never_asked)
+    assert "file 1 line 2" in comment and "Remove an email address" in comment
+    assert "confidential" not in comment and "owner" not in comment and "file 2" not in comment
