@@ -14,7 +14,7 @@ import review_pr
 from checks import Problem
 from orchestrator import Stopped
 from review_findings import Evidence, InvalidReview
-from review_replies import code, finding, spec
+from review_replies import code, finding, operation, spec
 from review_report import Report, write
 from review_threads import told
 
@@ -969,3 +969,165 @@ def test_private_source_uses_only_number_and_type(run_main):
     comment, _ = run_main(never_asked)
     assert "file 1 line 2" in comment and "Remove an email address" in comment
     assert "confidential" not in comment and "owner" not in comment and "file 2" not in comment
+
+
+def scripted(*replies):
+    def ask(agent, message):
+        ask.calls.append((agent, message))
+        return replies[len(ask.calls) - 1]
+
+    ask.calls = []
+    return ask
+
+
+def again(reply):
+    reply.output[0].call_id = "two"
+    return reply
+
+
+WRONG = finding(locations=[dict(file=1, line=2, quote="a - b")])
+RIGHT = finding(locations=[dict(file=1, line=2, quote="a + b")])
+OTHER = finding(rule="Naming", cause="Unclear name", correction="Rename it", verification="The name reads sum",
+                locations=[dict(file=1, line=1, quote="def add")])
+
+
+def test_refused_ordinary_finding_is_corrected_once_without_passing_it_on(run_main, capsys):
+    ask = scripted(code(WRONG), again(code(RIGHT)))
+    comment, state = run_main(ask)
+    assert state == "state=failure\n" and "CHANGES: 1 blocker" in comment and "`a + b`" in comment
+    (_, first), (agent, history) = ask.calls
+    assert agent == "Approver" and history[0] == {"role": "user", "content": first}
+    note = history[-1]
+    assert note["type"] == "function_call_output" and note["call_id"] == "one"
+    assert "Call submit_code_review once more" in note["output"]
+    assert "- finding 1: Each quote must be exact text from its line" in note["output"]
+    assert "a - b" not in note["output"] and "a - b" not in capsys.readouterr().out
+
+
+def test_correction_names_every_rule_that_a_finding_broke(run_main):
+    ask = scripted(code(dict(WRONG, correction=WRONG["cause"])), again(code(RIGHT)))
+    comment, _ = run_main(ask)
+    note = ask.calls[1][1][-1]["output"]
+    assert "- finding 1: The cause, fix and verification must each say something different" in note
+    assert "- finding 1: Each quote must be exact text from its line" in note
+    assert "CHANGES: 1 blocker" in comment and "`a + b`" in comment
+
+
+def test_approval_with_a_finding_is_corrected_into_a_request_for_changes(run_main):
+    ask = scripted(code(RIGHT, decision="APPROVE"), again(code(RIGHT)))
+    comment, state = run_main(ask)
+    assert "- review: The decision must be APPROVE with no findings" in ask.calls[1][1][-1]["output"]
+    assert state == "state=failure\n" and "CHANGES: 1 blocker" in comment and "`a + b`" in comment
+
+
+SPEC_TEXT = ("# SPEC-001-r1\n\n## Product ask\n\nShow the starting version.\n\n## Tests\n\n- Keep a record.\n\n"
+             "## Acceptance criteria\n\n- Show the final version.")
+
+
+def one_line_conflict():
+    return spec("CONTRADICTION", [(5, "starting version")], "version timing", "the version changes during a run")
+
+
+def test_refused_spec_conflict_is_corrected_once(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: SPEC_TEXT)
+    both = spec("CONTRADICTION", [(5, "starting version"), (13, "final version")], "version timing",
+                "the version changes during a run")
+    ask = scripted(one_line_conflict(), again(both))
+    comment, state = run_main(ask)
+    assert [agent for agent, _ in ask.calls] == ["Spec-Validator", "Spec-Validator"]
+    assert "Call submit_spec_review once more" in ask.calls[1][1][-1]["output"]
+    assert "- finding 1: A conflict needs quotes from two different statements" in ask.calls[1][1][-1]["output"]
+    assert state == "state=failure\n" and "Acceptance criteria line 13 `final version`" in comment
+
+
+def test_each_spec_reviewer_gets_its_own_correction(run_main, monkeypatch):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: SPEC_TEXT)
+    conflict = json.loads(one_line_conflict().output[0].arguments)["findings"]
+    both = spec("CONTRADICTION", [(5, "starting version"), (13, "final version")], "version timing",
+                "the version changes during a run")
+    ask = scripted(operation("submit_spec_review", result="APPROVE", findings=conflict), again(spec()),
+                   one_line_conflict(), again(both))
+    comment, state = run_main(ask)
+    assert [agent for agent, _ in ask.calls] == ["Spec-Validator"] * 2 + ["Approver"] * 2
+    assert "- review: The result must be APPROVE with no findings" in ask.calls[1][1][-1]["output"]
+    assert "- finding 1: A conflict needs quotes from two different statements" in ask.calls[3][1][-1]["output"]
+    assert state == "state=failure\n" and "Acceptance criteria line 13 `final version`" in comment
+
+
+def test_spec_correction_cannot_withdraw_a_conflict_and_approve(run_main, monkeypatch, tmp_path):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: SPEC_TEXT)
+    with pytest.raises(SystemExit) as stopped:
+        run_main(scripted(one_line_conflict(), again(spec())))
+    assert str(stopped.value) == ("Invalid review. Broken rules after one correction: review correction. "
+                                  "No decision was recorded.")
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("correction,broken", [
+    (again(code(WRONG)), "finding 1 quote"),
+    (again(code()), "review correction"),
+    (again(code(RIGHT, OTHER)), "review correction"),
+    (code(RIGHT), "review correction"),
+])
+def test_correction_is_checked_and_cannot_widen_the_review(run_main, tmp_path, correction, broken):
+    with pytest.raises(SystemExit) as stopped:
+        run_main(scripted(code(WRONG), correction))
+    assert str(stopped.value) == f"Invalid review. Broken rules after one correction: {broken}. No decision was recorded."
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+def test_correction_keeps_findings_that_were_not_named(run_main, tmp_path):
+    changed = dict(OTHER, impact="Readers guess the meaning")
+    with pytest.raises(SystemExit, match="review correction"):
+        run_main(scripted(code(OTHER, WRONG), again(code(changed, RIGHT))))
+    comment, _ = run_main(scripted(code(OTHER, WRONG), again(code(OTHER, RIGHT))))
+    assert "CHANGES: 2 blockers" in comment and "`def add`" in comment and "`a + b`" in comment
+
+
+def test_correction_may_replace_a_named_finding(run_main):
+    comment, state = run_main(scripted(code(WRONG), again(code(OTHER))))
+    assert state == "state=failure\n" and "CHANGES: 1 blocker" in comment and "`def add`" in comment
+
+
+@pytest.mark.parametrize("correction,error", [
+    ("Looks good", "^Invalid review. The reviewer did not hand in exactly one completed code review form"),
+    (operation("submit_code_review", decision="CHANGES"), "^Invalid review. No decision was recorded.$"),
+    (SimpleNamespace(status="incomplete", output=code(RIGHT).output), "^Invalid review. No decision was recorded.$"),
+    (Stopped("Service unavailable"), "^Review incomplete. No decision was recorded.$"),
+])
+def test_correction_without_a_complete_form_ends_like_a_first_reply(run_main, tmp_path, correction, error):
+    def ask(agent, message):
+        ask.calls.append(agent)
+        if len(ask.calls) == 1:
+            return code(WRONG)
+        if isinstance(correction, Exception):
+            raise correction
+        return correction
+
+    ask.calls = []
+    with pytest.raises(SystemExit, match=error):
+        run_main(ask)
+    assert ask.calls == ["Approver", "Approver"]
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("reply,error", [
+    ("Looks good", "code review form"),
+    (operation("submit_code_review", decision="CHANGES"), "^Invalid review. No decision was recorded.$"),
+    (SimpleNamespace(status="incomplete", output=code(WRONG).output), "^Invalid review. No decision was recorded.$"),
+    (Stopped("Service unavailable"), "^Review incomplete. No decision was recorded.$"),
+])
+def test_reply_without_a_form_gets_no_correction(run_main, reply, error):
+    def ask(agent, message):
+        ask.calls.append(agent)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    ask.calls = []
+    with pytest.raises(SystemExit, match=error):
+        run_main(ask)
+    assert ask.calls == ["Approver"]

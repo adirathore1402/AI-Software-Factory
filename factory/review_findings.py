@@ -29,6 +29,8 @@ class InvalidReview(Problem):
         self.stage = None
         # The tool name of a review form that was not handed in exactly once.
         self.form = None
+        # (label, rule) pairs that a reviewer can correct, such as ("finding 2", "quote").
+        self.faults = ()
 
     def at(self, stage):
         self.stage = stage
@@ -38,6 +40,59 @@ class InvalidReview(Problem):
 def require(condition, check="invalid-review"):
     if not condition:
         raise InvalidReview(check=check)
+
+
+# Fixed wording. A correction request names a finding and one of these, never submitted text.
+RULES = {
+    "decision": "The decision must be APPROVE with no findings, or ask for changes with at least one finding",
+    "result": "The result must be APPROVE with no findings, or the most serious reason among the findings",
+    "text": "Every text must be specific plain text, without placeholders, code formatting, links or private data",
+    "test-run": "Do not claim that a test or check ran. Predict the result instead",
+    "outcome": "The expected and predicted results must differ",
+    "cause": "Each finding needs its own cause",
+    "distinct": "The cause, fix and verification must each say something different",
+    "location": "Each location must cite a different, non-empty content line of the reviewed version",
+    "quote": "Each quote must be exact text from its line, at most 120 characters, with no spaces around it",
+    "missing": "Missing work must cite the PR title or description with an empty quote",
+    "conflict": "A conflict needs quotes from two different statements and the concrete situation where both "
+                "cannot hold",
+    "situation": "Only a conflict describes a situation. Leave it empty",
+    "duplicate": "This repeats another finding",
+    "correction": "The correction changed, added or approved more than the named findings allow",
+}
+
+
+class Refused(Exception):
+    """A finding broke the reporting rule with this fixed name."""
+
+    def __init__(self, rule):
+        super().__init__(rule)
+        self.rule = rule
+
+
+def collect(render, item):
+    """Render one finding and list every reporting rule it broke, so that one correction can fix them all.
+
+    `render(item, need)` records a broken rule with `need(condition, rule)` and goes on. It raises Refused
+    only when it cannot go on."""
+    broken = []
+
+    def need(condition, rule):
+        if not condition and rule not in broken:
+            broken.append(rule)
+        return condition
+
+    try:
+        entry = render(item, need)
+    except Refused as error:
+        need(False, error.rule)
+    return (None if broken else entry), broken
+
+
+def refused(faults):
+    error = InvalidReview()
+    error.faults = tuple(faults)
+    return error
 
 
 def fields(**properties):
@@ -130,19 +185,70 @@ def code_schema(reviewer=True):
     return fields(decision=choice(decisions), findings=many(CODE_FINDING))
 
 
-def report(decision, findings, render):
-    require(bool(findings) == (decision != "APPROVE"))
+def report(decision, findings, render, rule="decision", consistent=None):
+    """Return the comment, or refuse it and name each finding at fault with its broken rule."""
+    faults, entries = [], {}
+    if not (bool(findings) == (decision != "APPROVE") if consistent is None else consistent):
+        faults.append(("review", rule))
+    for number, item in enumerate(findings, 1):
+        entry, broken = collect(render, item)
+        if broken:
+            faults += [(f"finding {number}", rule) for rule in broken]
+            continue
+        if entry in entries.values():
+            faults.append((f"finding {number}", "duplicate"))
+        entries[number] = entry
+    if faults:
+        raise refused(faults)
     if not findings:
         return "APPROVE: 0 blockers"
-    ordered = sorted(findings, key=lambda item: SEVERITIES.index(item["severity"]))
-    entries = [render(item) for item in ordered]
-    require(len(set(entries)) == len(entries))
-    lines = [f"{decision}: {len(entries)} blocker{'s' if len(entries) != 1 else ''}"]
-    for number, (item, entry) in enumerate(zip(ordered, entries), 1):
-        lines.append(f"{number}. [{item['severity']}] {entry}")
+    ordered = sorted(entries, key=lambda number: SEVERITIES.index(findings[number - 1]["severity"]))
+    lines = [f"{decision}: {len(ordered)} blocker{'s' if len(ordered) != 1 else ''}"]
+    for position, number in enumerate(ordered, 1):
+        lines.append(f"{position}. [{findings[number - 1]['severity']}] {entries[number]}")
     result = "\n\n".join(lines)
     require(len(result) < 64000)
     return result
+
+
+def correction(tool, faults):
+    return "\n".join([
+        f"The review form was refused. Nothing was recorded. Call {tool} once more with the complete review of the "
+        "same version. Correct or withdraw only the findings named below and keep every other finding exactly as it "
+        "was. Do not add a finding. If you asked for changes, keep asking for changes.",
+        *(f"- {label}: {RULES[rule]}." for label, rule in faults)])
+
+
+def kept(first, second, faults, decision):
+    """The correction changed or withdrew only named findings, and still asks for changes if the first did."""
+    named = {int(label.split()[1]) for label, _ in faults if label.startswith("finding ")}
+    rest = list(second["findings"])
+    for number, item in enumerate(first["findings"], 1):
+        if number not in named:
+            if item not in rest:
+                return False
+            rest.remove(item)
+    return len(rest) <= len(named) and (first[decision] == "APPROVE" or second[decision] != "APPROVE")
+
+
+def reviewed(ask, agent, message, tool, schema, check, decision="decision"):
+    """Return `check(form)`. After refused findings, ask once for a correction of only those findings."""
+    response = ask(agent, message)
+    call_id, first = completed_call(response, tool, schema)
+    try:
+        return check(first)
+    except InvalidReview as error:
+        if not error.faults:
+            raise
+        faults = error.faults
+    # The log gets fixed labels and rule names only.
+    print("\n".join([f"{tool}: correction requested"] + [f"- {label}: {rule}" for label, rule in faults]))
+    history = [{"role": "user", "content": message}, *response.output,
+               {"type": "function_call_output", "call_id": call_id, "output": correction(tool, faults)}]
+    second_id, second = completed_call(ask(agent, history), tool, schema)
+    if second_id == call_id or not kept(first, second, faults, decision):
+        raise refused([("review", "correction")])
+    return check(second)
 
 
 def numbered(text):
@@ -243,31 +349,40 @@ def exact_quote(quote, source):
 
 def code_review(response, evidence, *, reviewer=True, repo="", sha=""):
     _, data = completed_call(response, CODE_TOOL, code_schema(reviewer))
+    return code_decision(data, evidence, reviewer=reviewer, repo=repo, sha=sha)
+
+
+def code_decision(data, evidence, *, reviewer=True, repo="", sha=""):
     causes = set()
 
-    def render(item):
+    def render(item, need):
         details = [v for k, v in item.items() if k not in ("locations", "severity", "kind")]
-        require(all(v.strip() and safe_text(v) for v in details))
+        need(all(v.strip() and safe_text(v) for v in details), "text")
         for key in ("rule", "situation", "cause", "impact", "correction", "verification"):
-            require(not re.fullmatch(r"(?i)(?:n/?a|unknown|none|tbd|fix it|wrong|bad|test it|check it|[?.-]+)",
-                                     item[key].strip()))
-        require(not any(re.search(r"\b(?:(?:tests?|checks?|pytest|suite) (?:ran|passed|failed|returned)|"
-                                  r"(?:I|we) ran|observed result|\d+ (?:passed|failed))\b", v, re.I)
-                        for v in details))
+            need(not re.fullmatch(r"(?i)(?:n/?a|unknown|none|tbd|fix it|wrong|bad|test it|check it|[?.-]+)",
+                                  item[key].strip()), "text")
+        need(not any(re.search(r"\b(?:(?:tests?|checks?|pytest|suite) (?:ran|passed|failed|returned)|"
+                               r"(?:I|we) ran|observed result|\d+ (?:passed|failed))\b", v, re.I)
+                     for v in details), "test-run")
         cause = " ".join(item["cause"].casefold().split())
-        require(item["expected"].strip() != item["predicted"].strip() and cause not in causes)
-        require(len({item[k].strip().casefold() for k in ("cause", "correction", "verification")}) == 3)
+        need(item["expected"].strip() != item["predicted"].strip(), "outcome")
+        need(cause not in causes, "cause")
+        need(len({item[k].strip().casefold() for k in ("cause", "correction", "verification")}) == 3, "distinct")
         causes.add(cause)
         locations = item["locations"]
-        checked = list(evidence.references(locations))
+        try:
+            checked = list(evidence.references(locations))
+        except InvalidReview:
+            raise Refused("location") from None
         labels = []
         for ref, ((file, line), source) in zip(locations, checked):
             path, quote = evidence.paths[file], ref["quote"]
             if item["kind"] == "missing":
-                require(file <= 0 and not quote)
+                need(file <= 0 and not quote, "missing")
                 labels.append(f"{path} line {line}")
                 continue
-            require((file > 0 or not reviewer) and exact_quote(quote, source))
+            need(file > 0 or not reviewer, "location")
+            need(exact_quote(quote, source), "quote")
             if file <= 0:
                 labels.append(f"{path} line {line}")
                 continue
