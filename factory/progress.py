@@ -59,6 +59,8 @@ CHANGES = {
     "other": "The Approver agent asked for changes that a person needs to check.",
 }
 BLOCKS = {
+    "request": ("The Issue is closed or no longer matches the original request.",
+                "Reopen the Issue if closed and restore the original title and body."),
     "person": ("A person asked for changes.", "Settle them on the PR."),
     "comment": ("A comment on the PR is unresolved.", "Resolve it."),
     "no-verdict": ("The review broke off without a verdict.", "Check the PR."),
@@ -165,6 +167,10 @@ def follow_pr(state, issue, number, project):
     verdict, reviewed, started = os.environ["REVIEW"], os.environ["SHA"], int(os.environ["STARTED"])
     pr = api(f"pulls/{number}")
     head = pr["head"]["sha"]
+    # Only a request pause explicitly returns error. A broken review has no verdict output.
+    paused = verdict == "error" if state == "reviewed" else os.environ.get("BLOCKED") == "request"
+    if paused and (head != reviewed or pr["merged"]):
+        return
     mark = REVIEW_MARK.match(shown)
     shown_review = int(mark[1]) if mark else 0
     if not pr["merged"]:
@@ -185,12 +191,15 @@ def follow_pr(state, issue, number, project):
         reason = CHANGES.get(os.environ["REPAIR"], CHANGES["other"])
     else:
         # A merge attempt says itself what stopped it, because the PR can have changed since then.
-        cause = os.environ.get("BLOCKED") or blocker(pr, found, reviewed)
-        if state == "reviewed" and cause not in ("person", "comment"):
-            cause = "no-verdict"
-        now, (reason, fix) = f"⛔ **Stopped**: {link}", BLOCKS.get(cause, BLOCKS["other"])
-        step = (f"{fix} Then start the [approval workflow]({project}/actions/workflows/approve.yml) again "
-                f"with PR number {number}.")
+        if paused:
+            now, (reason, fix) = f"⏸️ **Paused**: {link}", BLOCKS["request"]
+        else:
+            cause = os.environ.get("BLOCKED") or blocker(pr, found, reviewed)
+            if state == "reviewed" and cause not in ("person", "comment"):
+                cause = "no-verdict"
+            now, (reason, fix) = f"⛔ **Stopped**: {link}", BLOCKS.get(cause, BLOCKS["other"])
+        step = (f"{fix} Then add `ready` again on this Issue or restart the "
+                f"[approval workflow]({project}/actions/workflows/approve.yml) with PR number {number}.")
 
     # After a merge this can be a late update about another commit, so its verdict does not count.
     approved = ((pr["merged"] or verdict != "failure") and not rejected(found)

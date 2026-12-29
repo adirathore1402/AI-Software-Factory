@@ -14,9 +14,10 @@ import sys
 import time
 
 from checks import Problem
-from github_api import BOT_LOGIN, api, api_list
-from product_request import closing_issues, verified_issue
+from github_api import BOT_LOGIN, api, api_list, pull_items
+from product_request import RequestPaused, closing_issues, verified_issue
 from project import PROJECT
+from review_threads import THREADS, blocking, can_resolve, settle
 from spec_issues import task_context
 from specs import FACTORY_REPO, PATH as SPEC_PATH
 
@@ -43,7 +44,7 @@ def decide(pr, reviews, threads, statuses, checks):
     requests = [review for review in reviews if review["state"] == "CHANGES_REQUESTED"]
     if any((review["author"] or {}).get("__typename") != "Bot" for review in requests):
         return "stop", "Someone asked for changes and has not approved since"
-    unresolved = sum(not thread["isResolved"] for thread in threads)
+    unresolved = sum(map(blocking, threads))
     if unresolved:
         return "stop", f"Unresolved comments: {unresolved}"
     test = newest_test(checks)
@@ -91,6 +92,10 @@ def leave_reason(reason, checks, waited):
     name, test = name_reason(reason), newest_test(checks)
     if name == "other" and waited and (not test or test["status"] != "completed"):
         name = "waiting"
+    report_block(name)
+
+
+def report_block(name):
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as results:
             print(f"blocked={name}", file=results)
@@ -98,24 +103,15 @@ def leave_reason(reason, checks, waited):
 
 def comments(number):
     """Return each reviewer's latest decision and every conversation on the changed lines."""
-    owner, name = os.environ["GH_REPO"].split("/")
+    return (pull_items(number, "latestOpinionatedReviews(first: 100, after: $endCursor) "
+                               "{ nodes { state author { __typename } }"),
+            pull_items(number, THREADS))
 
-    def read(items):
-        query = """query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-          repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-            found: %s pageInfo { hasNextPage endCursor } }
-          } }
-        }""" % items
-        done = subprocess.run(
-            ["gh", "api", "graphql", "--paginate", "--slurp", "-f", f"query={query}", "-f", f"owner={owner}",
-             "-f", f"name={name}", "-F", f"number={number}"],
-            check=True, capture_output=True, encoding="utf-8",
-        )
-        return [node for page in json.loads(done.stdout)
-                for node in page["data"]["repository"]["pullRequest"]["found"]["nodes"]]
 
-    return (read("latestOpinionatedReviews(first: 100, after: $endCursor) { nodes { state author { __typename } }"),
-            read("reviewThreads(first: 100, after: $endCursor) { nodes { isResolved }"))
+def approved(statuses):
+    """True if the newest status of the Approval bot is its own approval."""
+    bot = next((s for s in statuses if s["context"] == "Approval bot"), None)
+    return bool(bot) and bot["state"] == "success" and (bot["creator"] or {}).get("login") == BOT_LOGIN
 
 
 def needed_releases(paths):
@@ -208,12 +204,25 @@ def main():
             if os.environ.get("SHA", sha) != sha:
                 raise Problem("The pull request has another commit now")
             verified_issue(pr["head"]["ref"], pr["body"] or "", sha)
+        except RequestPaused as reason:
+            report_block("request")
+            raise SystemExit(f"Not merged. {reason}") from None
         except Problem as reason:
             leave_reason(decide(pr, *comments(number), statuses, checks)[1], checks, time.monotonic() > deadline)
             raise SystemExit(f"Not merged. {reason}") from None
         # Read last, because GitHub's merge request cannot refuse a comment added after this.
         # Only the branch rule "Require conversation resolution" closes that last moment.
         reviews, threads = comments(number)
+        if only_check:
+            # The merge job resolves these first.
+            threads = [thread for thread in threads if not can_resolve(thread)]
+        elif on_github and approved(statuses):
+            try:
+                while settle(number, threads):
+                    reviews, threads = comments(number)
+            except (Problem, subprocess.SubprocessError, LookupError, TypeError, ValueError):
+                report_block("comment")
+                raise SystemExit("::error::Not merged. A review thread could not be updated") from None
         action, reason = decide(pr, reviews, threads, statuses, checks)
         if action == "merge" and on_github and any(path.startswith(".github/workflows/") for path in paths):
             message = (

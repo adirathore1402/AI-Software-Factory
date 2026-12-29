@@ -374,10 +374,12 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
     with orchestrator.connect(validation=True) as ask:
         assert ask("Spec-Validator", "spec") is result
         client.with_options.assert_called_once_with(timeout=60, max_retries=0)
-        client.responses.create.assert_called_once_with(input="spec", store=False)
+        client.responses.create.assert_called_once_with(
+            input="spec", store=False, include=["reasoning.encrypted_content"],
+            tool_choice={"type": "function", "name": "submit_spec_review"})
         assert ask("Approver", "changes") == "Independent"
         client.with_options.assert_called_with(max_retries=0)
-        client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=8192)
+        client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=16_384)
     with orchestrator.connect(question=True) as ask:
         assert ask("Spec-Validator", "FACTORY QUESTION") is result
     with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="Unexpected tool"):
@@ -386,6 +388,44 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
         ask("Spec-Validator", "spec")
     assert client.responses.create.call_count == 4
     assert client.with_options.call_count == 2
+
+
+@pytest.mark.parametrize("agent,message,options,form", [
+    ("Approver", "REVIEW MODE: ORDINARY\nchange", {}, "submit_code_review"),
+    ("Approver", "REVIEW MODE: SPEC\nspec", {"validation": True}, "submit_spec_review"),
+    ("Spec-Validator", "1: spec", {"validation": True}, "submit_spec_review"),
+    ("Approver", "REVIEW MODE: VERIFIED PRODUCT\nchange", {"verbatim": True}, None),
+    ("Approver", "REVIEW MODE: ORDINARY\nchange", {"question": True}, None),
+    ("Reviewer", "REVIEW MODE: PROPOSAL\nchange", {}, None),
+    ("Approver", "Review REVIEW MODE: ORDINARY\nchange", {}, None),
+])
+def test_only_ordinary_and_spec_reviews_must_hand_in_their_form(foundry, agent, message, options, form):
+    foundry.client.responses.create.return_value = APPROVE
+    with orchestrator.connect(**options) as ask:
+        try:
+            ask(agent, message)
+        except orchestrator.Stopped:
+            pass
+    choice = foundry.client.responses.create.call_args.kwargs.get("tool_choice")
+    assert choice == ({"type": "function", "name": form} if form else None)
+
+
+def test_only_a_review_form_correction_continues_a_conversation(foundry):
+    create = foundry.client.responses.create
+    create.return_value = APPROVE
+    history = [{"role": "user", "content": "REVIEW MODE: ORDINARY\nchange"},
+               {"type": "function_call_output", "call_id": "one", "output": "Correct finding 1."}]
+    with orchestrator.connect() as ask:
+        assert ask("Approver", history) is APPROVE
+    create.assert_called_once_with(input=history, store=False, include=["reasoning.encrypted_content"],
+                                   tool_choice={"type": "function", "name": "submit_code_review"},
+                                   max_output_tokens=16_384)
+    for agent, options in (("Developer", {}), ("Approver", {"verbatim": True}), ("Approver", {"question": True})):
+        with orchestrator.connect(**options) as ask, pytest.raises(orchestrator.Stopped, match="correction"):
+            ask(agent, history)
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="correction"):
+        ask("Approver", [{"role": "system", "content": "REVIEW MODE: ORDINARY\nchange"}])
+    create.assert_called_once()
 
 
 @pytest.mark.parametrize("partial", ["envelope", "message", "reasoning", "details", "error"])
@@ -405,6 +445,27 @@ def test_incomplete_approval_never_counts(foundry, partial):
     with orchestrator.connect(verbatim=True) as ask, pytest.raises(orchestrator.Stopped, match="Incomplete"):
         ask("Approver", "Review")
     foundry.client.responses.create.assert_called_once()
+
+
+@pytest.mark.parametrize("tokens,incomplete,allowed", [
+    (8_193, False, True), (16_383, False, True), (16_384, False, False),
+    (16_384, True, False), (16_385, False, False),
+])
+def test_approver_output_boundary_does_not_retry(foundry, tokens, incomplete, allowed):
+    result = response((None, "DECISION: APPROVE"))
+    result.usage = ResponseUsage.construct(input_tokens=28_000, output_tokens=tokens, total_tokens=28_000 + tokens)
+    if incomplete:
+        result.status = "incomplete"
+    foundry.client.responses.create.return_value = result
+    with orchestrator.connect(verbatim=True) as ask:
+        if not allowed:
+            with pytest.raises(orchestrator.Stopped) as stopped:
+                ask("Approver", "Review")
+            assert stopped.value.code == "output-limit"
+        else:
+            assert ask("Approver", "Review") == "DECISION: APPROVE"
+    foundry.client.with_options.assert_called_once_with(max_retries=0)
+    foundry.client.responses.create.assert_called_once_with(input="Review", store=False, max_output_tokens=16_384)
 
 
 def test_only_question_mode_receives_function_calls(foundry):

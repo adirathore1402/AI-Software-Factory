@@ -202,7 +202,8 @@ def test_only_a_pr_number_becomes_a_link(issue, monkeypatch, number):
 
 LINK = f"[open PR #12]({PROJECT}/pull/12)"
 PUSH = "Push a correction to the PR."
-AGAIN_FROM = f"Then start the [approval workflow]({PROJECT}/actions/workflows/approve.yml) again with PR number 12."
+AGAIN_FROM = ("Then add `ready` again on this Issue or restart the "
+              f"[approval workflow]({PROJECT}/actions/workflows/approve.yml) with PR number 12.")
 BY_APPROVER, MERGED = "- ✅ Approved by the Approver agent", "- ✅ Merged"
 RESULTS = [PLAN, TESTED, APPROVED]
 OTHER = "The merge had another problem."
@@ -307,6 +308,39 @@ def test_an_approved_pr_that_is_not_merged_shows_what_blocks_it(issue, monkeypat
     follow(monkeypatch, issue, "merged", [bot("success")], BLOCKED=blocked)
     assert issue.shown() == after_opening(
         "⛔ **Stopped**", reason, [*RESULTS, BY_APPROVER], f"{fix} {AGAIN_FROM}")
+
+
+@pytest.mark.parametrize("state", ["reviewed", "merged"])
+def test_paused_request_explains_recovery_on_the_same_issue(issue, monkeypatch, state):
+    show(monkeypatch, "opened", 55, record="plan tested approved")
+    verdict = "error" if state == "reviewed" else "success"
+    options = {"verdict": verdict, "BLOCKED": "request" if state == "merged" else ""}
+    lines = RESULTS
+    if state == "merged":
+        follow(monkeypatch, issue, "reviewed", [bot("success")])
+        lines = [*RESULTS, BY_APPROVER]
+    follow(monkeypatch, issue, state, [bot(verdict)], **options)
+    assert issue.shown() == after_opening(
+        "⏸️ **Paused**", "The Issue is closed or no longer matches the original request.", lines,
+        f"Reopen the Issue if closed and restore the original title and body. {AGAIN_FROM}")
+
+    follow(monkeypatch, issue, "reviewed", [bot("success")], started=2000)
+    restored = issue.shown()
+    assert "**Approved**" in restored and "Paused" not in restored
+    follow(monkeypatch, issue, state, [bot(verdict)], **options)
+    assert issue.shown() == restored
+    show(monkeypatch, "opened", 56, pr="120")
+    newer = issue.shown()
+    follow(monkeypatch, issue, state, [bot(verdict)], **options)
+    assert issue.shown() == newer
+
+
+def test_a_pause_for_an_old_head_does_not_replace_current_progress(issue, monkeypatch):
+    show(monkeypatch, "opened", 55)
+    before = issue.shown()
+    follow(monkeypatch, issue, "reviewed", [bot("error")], verdict="error", newer=[bot("pending")])
+    follow(monkeypatch, issue, "merged", [bot("success")], BLOCKED="request", newer=[])
+    assert issue.shown() == before
 
 
 @pytest.mark.parametrize("facts, reason, fix", [

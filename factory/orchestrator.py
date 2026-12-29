@@ -20,9 +20,11 @@ from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
 from project import FACTORY, PROJECT, ROOT, real_path
-from review_findings import Evidence, InvalidReview, code_review
+from review_findings import CODE_TOOL, Evidence, InvalidReview, code_review
+from specs import SUBMIT as SPEC_TOOL
 
 MAX_RETRIES = 3
+APPROVER_OUTPUT_LIMIT = 16_384
 RETRY = ContextVar("retry", default=0)
 
 
@@ -32,6 +34,11 @@ class Stopped(Exception):
     def __init__(self, reason, code=None):
         super().__init__(reason)
         self.code = code
+        self.stage = None
+
+    def at(self, stage):
+        self.stage = stage
+        return self
 
 
 class RetriesExhausted(Stopped):
@@ -220,17 +227,41 @@ def agent_model(agent):
 def connect(*, on_usage=None, verbatim=False, question=False, assignment="", validation=False):
     """Sign in to Foundry and give back `ask(agent, message)`."""
     from azure.ai.projects import AIProjectClient
+    from azure.core.exceptions import AzureError
     from azure.identity import AzureCliCredential
     from dotenv import load_dotenv
-    from openai import BadRequestError, NotFoundError
+    from httpx import HTTPError, InvalidURL
+    from openai import BadRequestError, NotFoundError, OpenAIError
     from telemetry import record_usage, trace_run
 
     # The factory's own settings, never those of the project.
     load_dotenv(FACTORY.parent / ".env")
+    if assignment and not os.environ.get("FOUNDRY_PROJECT_ENDPOINT", "").strip():
+        raise Stopped("Missing model configuration", "provider-error")
 
     with trace_run() as call, AzureCliCredential() as credential, AIProjectClient(
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
+
+        def opening(message):
+            """The review text, also when a form correction continues the conversation."""
+            if isinstance(message, list) and message and isinstance(message[0], dict) and (
+                    message[0].get("role") == "user"):
+                message = message[0].get("content")
+            return message if isinstance(message, str) else ""
+
+        def review_form(agent, message):
+            """The form an ordinary or spec review must hand in, or None."""
+            text = opening(message)
+            if question or verbatim or assignment or not text:
+                return None
+            if validation and agent == "Spec-Validator":
+                return SPEC_TOOL
+            if agent == "Approver":
+                for mode, form in (("REVIEW MODE: ORDINARY\n", CODE_TOOL), ("REVIEW MODE: SPEC\n", SPEC_TOOL)):
+                    if text.startswith(mode):
+                        return form
+            return None
 
         def request(agent, message):
             with call(agent) as span:
@@ -238,12 +269,16 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 try:
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
-                        options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
+                        form = review_form(agent, message)
+                        # A correction sends the reasoning back, and nothing is stored between requests.
+                        options = {"include": ["reasoning.encrypted_content"]} if assignment or form else {}
+                        if form:
+                            options["tool_choice"] = {"type": "function", "name": form}
                         if validation and agent == "Spec-Validator":
                             client = client.with_options(timeout=60, max_retries=0)
                         elif agent == "Approver":
                             client = client.with_options(max_retries=0)
-                            options["max_output_tokens"] = 8192
+                            options["max_output_tokens"] = APPROVER_OUTPUT_LIMIT
                         response = client.responses.create(input=message, store=False, **options)
                 except BadRequestError as error:
                     if error.code != "content_filter":
@@ -257,7 +292,12 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 record_usage(span, response)
                 if on_usage is not None:
                     on_usage(span.attributes)
-                if agent == "Approver" and (
+                if agent == "Approver":
+                    tokens = getattr(getattr(response, "usage", None), "output_tokens", None)
+                    if type(tokens) is int and tokens >= APPROVER_OUTPUT_LIMIT:
+                        raise Stopped("Approver reached its output limit", "output-limit")
+                # Tracked reviews check the envelope, tool call and submission together.
+                if agent == "Approver" and not assignment and (
                     response.status != "completed" or getattr(response, "error", None) is not None
                     or getattr(response, "incomplete_details", None) is not None
                     or any(getattr(item, "status", None) not in (None, "completed")
@@ -267,7 +307,15 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     raise Stopped("Incomplete Approver response")
                 return response
 
+        def tracked_request(agent, message):
+            try:
+                return request(agent, message)
+            except (AzureError, OpenAIError, HTTPError, InvalidURL):
+                raise Stopped("Tracked model request failed", "provider-error") from None
+
         def ask(agent, message):
+            if isinstance(message, list) and not review_form(agent, message):
+                raise Stopped("Only a review form correction can continue a conversation")
             if validation:
                 if question or verbatim or assignment or agent not in ("Spec-Validator", "Approver"):
                     raise Stopped("Invalid specification review mode")
@@ -278,7 +326,7 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     raise Stopped("Invalid tracked task mode")
                 from task_review import decide
 
-                return decide(request, message, assignment)
+                return decide(tracked_request, message, assignment)
             response = request(agent, message)
             if question:
                 return response
@@ -287,7 +335,10 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 raise Stopped("Azure could not answer", "azure")
             if getattr(getattr(response, "incomplete_details", None), "reason", None) == "content_filter":
                 raise Stopped("Azure's safety filter blocked this", "blocked")
-            if agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n"):
+            if agent == "Reviewer" and opening(message).startswith("REVIEW MODE: PROPOSAL\n"):
+                return response
+            if agent == "Approver" and not verbatim and opening(message).startswith(
+                    ("REVIEW MODE: ORDINARY\n", "REVIEW MODE: SPEC\n")):
                 return response
             if any(item.type == "function_call" for item in response.output):
                 raise Stopped("Unexpected tool request outside question mode")
