@@ -96,15 +96,22 @@ def groups(both=0, single_only=0, team_only=0, neither=0):
     return {"both": both, "single_only": single_only, "team_only": team_only, "neither": neither}
 
 
+def paired(scores):
+    counts = scores["paired"]
+    assert sum(counts.values()) == scores["task_count"]
+    assert counts["both"] + counts["single_only"] == scores["single"]["succeeded"]
+    assert counts["both"] + counts["team_only"] == scores["team"]["succeeded"]
+    return counts
+
+
 def test_paired_summary_puts_each_task_in_exactly_one_group_regardless_of_order():
     tasks = [
         task("A", result(), result()), task("B", result(), result(regression=False)),
         task("C", result(held_out=False), result()), task("D", result(held_out=False), result(held_out=False)),
     ]
     scores = report(*tasks)
-    assert scores["paired"] == groups(1, 1, 1, 1)
+    assert paired(scores) == groups(1, 1, 1, 1)
     assert report(*reversed(tasks)) == scores
-    assert scores["single"]["succeeded"] == scores["team"]["succeeded"] == 2
 
 
 @pytest.mark.parametrize("team_solves, expected", [("A", groups(both=1, neither=1)),
@@ -114,20 +121,19 @@ def test_equal_success_rates_show_whether_the_strategies_solved_the_same_task(te
     scores = report(*(task(name, result() if name == "A" else failed, result() if name == team_solves else failed)
                       for name in "AB"))
     assert scores["single"]["success_rate"] == scores["team"]["success_rate"] == 0.5
-    assert scores["paired"] == expected
+    assert paired(scores) == expected
 
 
 def test_paired_success_needs_each_attempt_within_budget_but_not_a_known_price():
     unpriced = result(tokens=100, short_nusd=None, long_nusd=None)
-    assert report(task("A", unpriced, result(tokens=101)))["paired"] == groups(single_only=1)
+    assert paired(report(task("A", unpriced, result(tokens=101)))) == groups(single_only=1)
 
 
 @pytest.mark.parametrize("failure", [
     {"completed": False, "held_out": False, "regression": False}, {"held_out": False}, {"regression": False},
 ])
 def test_undelivered_or_failed_check_is_unsuccessful_even_under_budget(failure):
-    scores = report(task("A", result(tokens=1, **failure), result(tokens=1)))
-    assert scores["paired"] == groups(team_only=1)
+    assert paired(report(task("A", result(tokens=1, **failure), result(tokens=1)))) == groups(team_only=1)
 
 
 def test_invalid_documents_never_echo_input():
