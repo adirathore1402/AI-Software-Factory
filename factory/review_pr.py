@@ -13,13 +13,15 @@ from pathlib import Path
 
 import specs
 from checks import SECRETS, Problem, check_secrets
-from github_api import api_list
+from github_api import api_list, pull_items
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
 from review_findings import Evidence, InvalidReview, code_review, diagnostic, numbered
+from review_report import JOINER, Blocker, core, parse
+from review_threads import THREADS, combine, known_blockers, told
 from spec_issues import task_context
-from task_review import EARLIER, JOINER
+from task_review import EARLIER
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
@@ -177,17 +179,24 @@ def blocker_list(comments):
     return ""
 
 
-def earlier_blockers(comments):
-    """Return the numbered blockers for the next review to check."""
+def old_blockers(comments):
+    """Return the blockers of a comment from before they had threads."""
     heading, _, entries = blocker_list(comments).partition("\n\n")
-    if not heading:
-        return ""
     # The first tracked reviews named only the criteria.
     failed = re.findall(r"AC-\d\d", heading)
     if failed:
-        return EARLIER + "\n".join(f"{number}. {rule} is not met" for number, rule in enumerate(failed, 1))
+        return {number: Blocker(number, f"{number}. {rule} is not met") for number, rule in enumerate(failed, 1)}
     # Questions and footnotes come after the blockers.
-    return EARLIER + re.split(r"\n\n(?=\*\*Questions\.|_)", entries)[0].replace(JOINER, "")
+    entries = re.split(r"\n\n(?=\*\*Questions\.|_)", entries)[0]
+    listed = re.split(r"^(?=(?:\*\*)?\d+\. )", entries, flags=re.M)
+    numbers = {int(match[1]): entry.strip() for entry in listed if (match := re.match(r"\**(\d+)\. ", entry))}
+    return {number: Blocker(number, entry) for number, entry in numbers.items()}
+
+
+def tracked_report(comments):
+    """Return the report in this workflow's own last comment, as text."""
+    own = [comment["body"] for comment in comments if comment["viewerDidAuthor"]]
+    return core(own[-1]) if own else ""
 
 
 def record_result(state, comment, repair=None):
@@ -214,7 +223,12 @@ def main():
         number = os.environ["PR_NUMBER"]
         pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
         pr["body"] = pr["body"] or ""
-        listed = blocker_list(pr["comments"])
+        saved = tracked_report(pr["comments"])
+        report = parse(saved)
+        if report:
+            listed = f"The last complete review, of commit {report.sha[:7]}:\n\n{saved}"
+        elif listed := blocker_list(pr["comments"]):
+            listed = f"{KEPT}\n\n{listed}"
         if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
             raise Problem(REJECTION)
 
@@ -239,15 +253,23 @@ def main():
                 "Do not quote the Issue text:\n" + request
             )
         previous = last_review(pr["comments"])
+        known = {}
         if requirement:
-            requirement += earlier_blockers(pr["comments"])
+            known = known_blockers(report, pull_items(number, THREADS)) or old_blockers(pr["comments"])
+            requirement += EARLIER + told(known) if known else ""
+            # Posting this decision was interrupted. A second review could decide differently.
+            # An approval is reviewed again, because the description may have changed since.
+            if report and report.sha == sha and report.decision == "CHANGES":
+                return record_result("failure", as_comment(False, saved, sha))
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             approved, explanation = review(
                 ask, pr["title"], pr["body"], diff, commits, previous,
                 product=bool(issue), assignment=requirement, spec=spec,
             )
-            if requirement and not approved and not explanation.startswith("CHANGES: "):
-                raise Problem(explanation)
+            if requirement:
+                if not core(explanation):
+                    raise Problem(explanation)
+                explanation = combine(explanation, known, sha)
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:
@@ -271,7 +293,7 @@ def main():
                              + diagnostic(reason.stage, check)) from None
         if isinstance(reason, Stopped) and not issue:
             raise SystemExit("Review incomplete. No decision was recorded.") from None
-        approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{KEPT}\n\n{listed}" if listed else "")
+        approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{listed}" if listed else "")
     except (AzureError, OpenAIError, HTTPError, InvalidURL, LookupError, OSError, ValueError,
             TypeError, AttributeError, RuntimeError) as error:
         if requirement:

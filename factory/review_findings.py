@@ -158,6 +158,7 @@ class Evidence:
     prompt: str
     paths: dict
     lines: dict
+    added: frozenset = frozenset()
 
     @classmethod
     def change(cls, title, description, diff):
@@ -169,6 +170,7 @@ class Evidence:
         prompt = [f"Title: {title}", "Description:", numbered(description), "Changed files:"]
         file = 0
         line = None
+        added = set()
         for row in diff.split("\n"):
             if row.startswith("diff --git "):
                 file += 1
@@ -184,11 +186,13 @@ class Evidence:
                 line = int(match[1])
             elif line is not None and file and row.startswith((" ", "+")):
                 lines[file, line] = row[1:]
+                if row.startswith("+"):
+                    added.add((file, line))
                 prompt.append(f"{line}: {row}")
                 line += 1
                 continue
             prompt.append(row)
-        return cls("\n".join(prompt), paths, lines)
+        return cls("\n".join(prompt), paths, lines, frozenset(added))
 
     @classmethod
     def proposal(cls, request, files):
