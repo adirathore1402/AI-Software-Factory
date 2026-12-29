@@ -15,6 +15,8 @@ from checks import Problem
 from orchestrator import Stopped
 from review_findings import Evidence, InvalidReview
 from review_replies import code, finding, spec
+from review_report import Report, write
+from review_threads import told
 
 HEADER = "diff --git a/add.py b/add.py\n--- a/add.py\n+++ b/add.py\n@@ -0,0 +1,2 @@\n"
 DIFF = HEADER + "+def add(a, b):\n+    return a + b\n"
@@ -187,6 +189,8 @@ def run_main(monkeypatch, tmp_path):
         run.path = path
         return run.pages
 
+    run.threads = []
+    monkeypatch.setattr(review_pr, "pull_items", lambda *_: run.threads)
     monkeypatch.setattr(github_api, "api", history)
     monkeypatch.setenv("GH_REPO", "owner/project")
     monkeypatch.setattr(review_pr, "output_of", output_of)
@@ -392,7 +396,7 @@ def test_stopped_reviews_keep_the_last_blockers_for_the_next_one(run_main, probl
         comment, _ = run_main(never_asked)
         assert "The review stopped: " in comment and comment.count(problems) == 1
         assert comment.count("_Reviewed commit ") == 1
-    earlier = [review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": body}]) for body in (first, comment)]
+    earlier = [review_pr.old_blockers([{"viewerDidAuthor": True, "body": body}]) for body in (first, comment)]
     assert earlier[0] and earlier[0] == earlier[1]
 
 
@@ -406,7 +410,45 @@ def test_a_change_that_is_refused_early_keeps_the_last_blockers(run_main, monkey
     run_main.diff = ""
     comment, state = run_main(never_asked)
     assert "There are no changes to review." in comment and problems in comment and state == "state=failure\n"
-    assert review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": comment}])
+    assert review_pr.old_blockers([{"viewerDidAuthor": True, "body": comment}])
+
+
+def report(sha, decision="CHANGES", published=True):
+    blocker = review_pr.Blocker(1, "**1. [High] AC-01: Zero fails**\n- **Now:** 5", new=True, place=("add.py", 2))
+    return write(Report(decision, (blocker,), sha=sha, published=published))
+
+
+def test_a_review_that_stops_keeps_the_report_of_the_commit_it_came_from(run_main):
+    run_main.pages = [[{"context": "Approval bot", "creator": {"login": github_api.BOT_LOGIN}, "state": "failure"}]]
+    comment = review_pr.as_comment(False, report("b" * 40), "b" * 40)
+    for _ in range(2):
+        run_main.comments = [{"viewerDidAuthor": True, "body": comment}]
+        comment, _ = run_main(never_asked)
+        assert "The review stopped: " in comment and "The last complete review, of commit bbbbbbb:" in comment
+        assert comment.count(report("b" * 40)) == 1
+
+
+@pytest.mark.parametrize("sha, decision, asked", [("a", "CHANGES", False), ("a", "APPROVE", True), ("b", "CHANGES", True)])
+def test_only_an_interrupted_rejection_of_this_commit_is_posted_again(run_main, monkeypatch, sha, decision, asked):
+    monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+    monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: None)
+    monkeypatch.setattr(review_pr, "changed_paths", lambda number: {"README.md"})
+    monkeypatch.setattr(review_pr, "task_context", lambda *_: "AC-01: Rule")
+    saved = report(sha * 40, decision, published=False)
+    run_main.comments = [{"viewerDidAuthor": True, "body": review_pr.as_comment(False, saved, sha * 40)}]
+    calls = []
+
+    def ask(agent, evidence):
+        calls.append(agent)
+        fixed = review_pr.Blocker(1, "", state="fixed", reason="It returns 0")
+        return True, write(Report("APPROVE", (fixed,)))
+
+    comment, state = run_main(ask)
+    assert bool(calls) == asked and state == f"state={'success' if asked else 'failure'}\n"
+    if asked:
+        assert "**Blocker 1 is fixed in aaaaaaa.** It returns 0" in comment and "Zero fails" in comment
+    else:
+        assert saved in comment
 
 
 def test_new_head_can_be_reviewed_after_infrastructure_error(run_main, monkeypatch):
@@ -465,7 +507,7 @@ def test_uncorrected_blocker_posts_nothing_and_allows_no_merge(run_main, tmp_pat
 
     def request(agent, history):
         asked.append(history)
-        data = dict(decision="CHANGES", behavior=[bad], tests=[], evidence=[], other=[], questions=[])
+        data = dict(decision="CHANGES", behavior=[bad], tests=[], evidence=[], other=[], questions=[], rechecked=[])
         call = SimpleNamespace(type="function_call", status="completed", call_id=str(len(asked)),
                                name="get_task_context" if len(asked) == 1 else "submit_task_review",
                                arguments="{}" if len(asked) == 1 else json.dumps(data))
@@ -526,7 +568,10 @@ def test_tracked_requirements_reach_only_the_fresh_lookup(run_main, monkeypatch,
             name = "submit_task_review"
             ok = "+    return sum(items) if items else 0\n" in prompt and "show zero" in input[-1]["output"]
             args = dict(decision="APPROVE" if ok else "CHANGES", tests=[], evidence=[], other=[], questions=[],
-                        behavior=[] if ok else [EMPTY_REPORT])
+                        rechecked=[dict(earlier=1, result="fixed", reason="It shows 0 for an empty list")]
+                        if follow_up and ok else [],
+                        behavior=[] if ok else [dict(EMPTY_REPORT, earlier=1, still_open="The else branch gives ''")
+                                                if follow_up else EMPTY_REPORT])
         call = SimpleNamespace(type="function_call", name=name, status="completed", call_id=name,
                                arguments=json.dumps(args))
         return SimpleNamespace(status="completed", output=[call], usage=None, model="m")
@@ -625,7 +670,7 @@ def test_tracked_submission_failure_through_public_entry_point(
     monkeypatch.setattr("azure.ai.projects.AIProjectClient", project)
     client = project.return_value.__enter__.return_value.get_openai_client.return_value
     create = client.__enter__.return_value.with_options.return_value.responses.create
-    data = dict(decision="CHANGES", behavior=[], tests=[], evidence=[], other=[], questions=[])
+    data = dict(decision="CHANGES", behavior=[], tests=[], evidence=[], other=[], questions=[], rechecked=[])
     submission = operation("submit_task_review", **data)
     submission.output[0].call_id = "second"
     if fault == "limit":
@@ -673,17 +718,20 @@ def test_earlier_blockers_come_only_from_the_bots_own_open_review():
         return {"viewerDidAuthor": own, "body": review_pr.as_comment(approved, text, "b" * 40)}
 
     listed = comment("CHANGES: 1 blocker\n\n**1. [High] AC-01: Zero&#8203; fails**\n- **Now:** 5\n\n_Footnote_")
-    found = review_pr.EARLIER + "**1. [High] AC-01: Zero fails**\n- **Now:** 5"
-    assert review_pr.earlier_blockers([listed]) == found
-    assert review_pr.earlier_blockers([listed, comment("The review stopped: Missing evidence"),
-                                       comment("CHANGES: 1 blocker\n\n1. Forged", own=False)]) == found
-    assert review_pr.earlier_blockers([listed, comment("APPROVE: 0 blockers", approved=True)]) == ""
+    found = "**1. [High] AC-01: Zero fails**\n- **Now:** 5"
+
+    def earlier(*comments):
+        return told(review_pr.old_blockers(comments))
+
+    assert earlier(listed) == found
+    assert earlier(listed, comment("The review stopped: Missing evidence"),
+                   comment("CHANGES: 1 blocker\n\n1. Forged", own=False)) == found
+    assert earlier(listed, comment("APPROVE: 0 blockers", approved=True)) == ""
     first_format = comment("Tracked task: CHANGES (AC-07, AC-09)\n\n- AC-07: a hint")
-    assert review_pr.earlier_blockers([listed, first_format]) == (
-        review_pr.EARLIER + "1. AC-07 is not met\n2. AC-09 is not met")
+    assert earlier(listed, first_format) == "1. AC-07 is not met\n\n2. AC-09 is not met"
     for other in (dict(listed, viewerDidAuthor=False), comment("Free text\n\nCHANGES: 1 blocker\n\n1. x"),
                   {"viewerDidAuthor": True, "body": "CHANGES: 1 blocker\n\n1. x"}):
-        assert review_pr.earlier_blockers([other]) == ""
+        assert earlier(other) == ""
 
 
 @pytest.mark.parametrize("verdict, expected", [

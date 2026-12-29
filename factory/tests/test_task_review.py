@@ -6,13 +6,15 @@ from unittest.mock import Mock
 import pytest
 
 import review_pr
+from review_report import parse
+from review_threads import combine, known_blockers, told as told_again
 from checks import Problem
 from review_findings import Evidence
 from task_review import EARLIER, READ, SUBMIT, decide, plain
 from vague import vague
 
 ASSIGNMENT = "GoalMarker\nAC-01: RuleMarker\nAC-03: Second\nAC-04: Third"
-EMPTY = dict(behavior=[], tests=[], evidence=[], other=[], questions=[])
+EMPTY = dict(behavior=[], tests=[], evidence=[], other=[], questions=[], rechecked=[])
 APPROVE = json.dumps(dict(EMPTY, decision="APPROVE"))
 DESCRIPTION = "Closes #1\n- AC-01: ran pytest, 9 passed.\n- AC-03: run the limit test\n- AC-04: read the log, no text."
 
@@ -90,13 +92,19 @@ def submission(decision="CHANGES", **lists):
     return json.dumps(dict(EMPTY, decision=decision, **lists))
 
 
+def shown(comment):
+    """Return what a reader sees: the comment without its hidden marks."""
+    return re.sub(r"\n\n<!-- end \{\} -->|^<!-- .* -->\n", "", comment, flags=re.M)
+
+
 def run(*submissions, evidence=None, assignment=ASSIGNMENT):
     """Return the comment that the author receives, and the pretend model."""
     ask = Mock(side_effect=[turn(READ, "{}"), *(turn(SUBMIT, text, call_id=f"call-{number}")
                                                for number, text in enumerate(submissions))])
     approved, text = decide(ask, evidence or change(), assignment)
     assert ask.call_count == 1 + len(submissions)
-    return review_pr.as_comment(approved, text, "a" * 40), ask
+    ask.report = text
+    return shown(review_pr.as_comment(approved, text, "a" * 40)), ask
 
 
 def refused(*submissions, **options):
@@ -525,13 +533,20 @@ def test_code_characters_are_shown_without_links_or_formatting():
     assert "1234&#8203;abc and :&#8203;tada: \\~\\~now\\~\\~" in comment
 
 
-def earlier(comment):
-    return review_pr.earlier_blockers([{"viewerDidAuthor": True, "body": comment}])
+def earlier(ask, known=None):
+    """Return what the next review reads, and the blockers it must account for."""
+    known = known_blockers(parse(combine(ask.report, known or {}, "b" * 40)), [])
+    return EARLIER + told_again(known), known
+
+
+def recheck(number, result="fixed", reason="pricing.py now compares with >= 10"):
+    return dict(earlier=number, result=result, reason=reason)
 
 
 def test_follow_up_says_what_still_fails_and_then_clears():
-    first, _ = run(submission(behavior=[BOUNDARY], tests=[WEAK], questions=[QUESTION]))
-    assignment = ASSIGNMENT + earlier(first)
+    _, ask = run(submission(behavior=[BOUNDARY], tests=[WEAK], questions=[QUESTION]))
+    text, known = earlier(ask)
+    assignment = ASSIGNMENT + text
     passed = assignment.partition(EARLIER)[2]
     assert "2. [Medium] AC-01: The discount test" in passed
     assert "Questions" not in passed and "Reviewed commit" not in passed and "come from reading" not in passed
@@ -539,22 +554,53 @@ def test_follow_up_says_what_still_fails_and_then_clears():
     half = change({**FILES, "pricing.py": {20: "    if count >= 10:"}})
     left = dict(BOUNDARY, earlier=1, still_open="cart.py still compares with > 10",
                 locations=[place("cart.py", 42, "items > 10")])
-    second, ask = run(submission(behavior=[left]), evidence=half, assignment=assignment)
-    assert "- **Still open (earlier blocker 1):** cart.py still compares with \\> 10\n" in second
+    second, ask = run(submission(behavior=[left], rechecked=[recheck(2)]), evidence=half, assignment=assignment)
+    assert "- **What still fails:** cart.py still compares with \\> 10\n" in second
     assert ask.call_args.args[1][-1]["output"] == assignment and passed not in ask.call_args.args[1][0]["content"]
     for bad in (dict(left, still_open=""), dict(left, still_open=BOUNDARY["problem"]),
                 dict(left, earlier=2), dict(left, earlier=3),
                 dict(left, earlier=0, still_open="")):
-        refused(submission(behavior=[bad]), submission(behavior=[bad]), evidence=half, assignment=assignment)
-    assert "APPROVE: 0 blockers" in run(APPROVE, assignment=ASSIGNMENT + earlier(second))[0]
+        entry = submission(behavior=[bad], rechecked=[recheck(2)])
+        refused(entry, entry, evidence=half, assignment=assignment)
+    text, _ = earlier(ask, known)
+    assert "- **Marked fixed at bbbbbbb:** pricing.py now compares" in text
+    comment, _ = run(submission("APPROVE", rechecked=[recheck(1), recheck(2)]), assignment=ASSIGNMENT + text)
+    assert "APPROVE: 0 blockers" in comment
+
+
+def test_every_earlier_blocker_needs_one_result():
+    text, _ = earlier(run(submission(behavior=[BOUNDARY], tests=[WEAK]))[1])
+    left = dict(BOUNDARY, earlier=1, still_open="cart.py still compares with > 10")
+    done = submission(behavior=[left], rechecked=[recheck(2)])
+    for bad, fault in [(APPROVE, "earlier blocker 1, rechecked: is left out"),
+                       (submission(behavior=[left], rechecked=[recheck(2), recheck(1)]), "rechecked 2, earlier: repeats"),
+                       (submission(behavior=[left], rechecked=[recheck(2), recheck(3)]), "rechecked 2, earlier: is not"),
+                       (submission(behavior=[left], rechecked=[recheck(2, reason="fixed it")]), "rechecked 1, reason")]:
+        comment, ask = run(bad, done, assignment=ASSIGNMENT + text)
+        assert f"- {fault}" in told(ask) and "CHANGES: 1 blocker\n" in comment
+        refused(bad, bad, assignment=ASSIGNMENT + text)
+    # A correction may add an earlier blocker that was left out, but no other one, and it cannot reopen a fixed one.
+    refused(submission("APPROVE", rechecked=[recheck(1)]), done, assignment=ASSIGNMENT + text)
+    refused(submission("APPROVE", rechecked=[recheck(1)]), submission(behavior=[LEAK], rechecked=[recheck(1), recheck(2)]),
+            assignment=ASSIGNMENT + text)
+
+
+def test_new_blockers_continue_the_numbers_and_can_name_a_line():
+    text, _ = earlier(run(submission(behavior=[BOUNDARY], tests=[WEAK]))[1])
+    hidden = dict(LEAK, locations=[place("client.py", 42, "except (OSError, ValueError)", sensitive="a secret"),
+                                   place("main.py", 18, "logging.error(traceback.format_exc())")])
+    _, ask = run(submission(behavior=[hidden], evidence=[PROOF], rechecked=[recheck(1), recheck(2)]),
+                 assignment=ASSIGNMENT + text)
+    assert [(item.number, item.new, item.place) for item in parse(ask.report).blockers if item.state == "open"] == [
+        (3, True, ("main.py", 18)), (4, True, ())]
 
 
 def test_missing_result_that_is_still_missing_is_not_new():
-    assignment = ASSIGNMENT + earlier(run(submission(evidence=[PROOF]))[0])
+    assignment = ASSIGNMENT + earlier(run(submission(evidence=[PROOF]))[1])[0]
     comment, ask = run(submission(evidence=[PROOF]), submission(evidence=[dict(PROOF, earlier=1)]),
                        assignment=assignment)
     assert "- evidence 1, earlier: must be the number" in told(ask)
-    assert "- **Still open (earlier blocker 1):** The description still has no result for AC-03\n" in comment
+    assert "- **What still fails:** The description still has no result for AC-03\n" in comment
 
 
 def test_earlier_comment_cannot_add_a_criterion():

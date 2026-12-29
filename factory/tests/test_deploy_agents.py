@@ -27,7 +27,7 @@ def test_every_deployed_role_gets_the_same_read_contract_and_keeps_its_normal_ro
             "github_read": ["key"], "github_search": ["query"], "learn_read": ["key"], "azure_read": ["key"]}
         if name == "Approver":
             expected.update(get_task_context=[], submit_task_review=[
-                "decision", "behavior", "tests", "evidence", "other", "questions"])
+                "decision", "behavior", "tests", "evidence", "other", "questions", "rechecked"])
         if name in ("Spec-Validator", "Approver"):
             expected.update(submit_spec_review=["result", "findings"])
             assert "quote the incompatible answers" in agent.instructions

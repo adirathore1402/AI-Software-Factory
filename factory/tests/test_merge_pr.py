@@ -467,6 +467,47 @@ def test_workflow_changes_report_a_local_handoff(github, monkeypatch, tmp_path, 
     assert not (github.merges or github.started or github.issues or github.pushes)
 
 
+@pytest.mark.parametrize("on_github, option, state, answer, expected", [
+    (True, [], "success", True, "merged"),
+    (True, [], "success", None, "blocked=comment"),
+    (True, [], "pending", True, "blocked=comment"),
+    (True, ["--check"], "success", True, "merge:"),
+    (False, [], "success", True, "Unresolved comments: 1"),
+])
+def test_only_the_merge_job_resolves_the_threads_of_fixed_blockers(
+        github, monkeypatch, tmp_path, capsys, on_github, option, state, answer, expected):
+    comment = {"author": {"__typename": "Bot", "login": "github-actions"}, "fullDatabaseId": "5", "url": "",
+               "body": '<!-- blocker-thread {"number": 1, "state": "fixed", "sha": "new", "reason": "", '
+                       '"resolved": false, "held": false} -->\nFixed'}
+    fixed = {**thread(False), "id": "T1", "resolvedBy": None, "root": {"nodes": [comment]}, "latest": {"nodes": [comment]}}
+    github.threads, github.statuses = [fixed], [[status(state)]]
+    run, updates = merge_pr.subprocess.run, []
+
+    def resolve(command, **options):
+        if not any("resolveReviewThread" in part for part in command):
+            return run(command, **options)
+        updates.append(command)
+        fixed["isResolved"] = bool(answer)
+        return SimpleNamespace(stdout=json.dumps(
+            {"data": {"resolveReviewThread": answer and {"thread": {"isResolved": True}}}}))
+
+    monkeypatch.setattr(merge_pr.subprocess, "run", resolve)
+    monkeypatch.setattr(merge_pr.sys, "argv", ["merge_pr.py", *option])
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    if on_github:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    seen = ""
+    try:
+        merge_pr.main()
+    except SystemExit as stopped:
+        seen = str(stopped)
+    if (tmp_path / "output").exists():
+        seen += (tmp_path / "output").read_text(encoding="utf-8")
+    assert expected.casefold() in (capsys.readouterr().out + seen).casefold()
+    assert bool(github.merges) == (expected == "merged")
+    assert bool(updates) == (on_github and not option and state == "success")
+
+
 def test_unresolved_comments_still_fail_before_handoff(github, monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     github.files = [{"filename": ".github/workflows/build.yml"}]
