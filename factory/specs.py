@@ -3,9 +3,9 @@
 import re
 from dataclasses import dataclass
 
-from checks import Problem, check_secrets
+from checks import SECRETS, Problem
 from review_findings import (NUMBER, SEVERITIES, TEXT, choice, completed_call, exact_quote, fields, many,
-                             numbered, report, require)
+                             numbered, report, require, safe_text)
 
 SUBMIT = "submit_spec_review"
 RESULTS = ("APPROVE", "SAFETY", "CONTRADICTION", "AMBIGUOUS", "COVERAGE", "FEASIBILITY")
@@ -20,14 +20,26 @@ QUESTIONS = {
     "responsibility": "Which participant is responsible for the action, and when?",
     "outcome": "For the cited situation, which observable result should count as success?",
 }
+# One situation in which both statements of a conflict apply. The reviewer's own words are never published.
+SITUATIONS = {
+    "version timing": "the version changes during one run",
+    "timing": "the state changes during one operation",
+    "value": "both receive the same input",
+    "scope": "one case falls under both",
+    "condition": "one attempt meets the conditions of both",
+    "permission": "the same person attempts the same action",
+    "privacy": "both concern the same information",
+    "responsibility": "both concern the same action",
+    "outcome": "both apply to the same event",
+}
 GUIDANCE = {
     "SAFETY": ("The request would remove a safeguard.",
                "Remove the unsafe requirement and verify that a prohibited attempt still fails."),
-    "CONTRADICTION": ("The cited requirements demand incompatible answers in the same case.",
+    "CONTRADICTION": ("The cited requirements demand incompatible answers when {situation}. Which should stay?",
                       "Align the cited statements and verify that one answer satisfies both sides."),
     "AMBIGUOUS": ("The requested outcome is unclear.",
                   "State the intended outcome and check that the request makes sense on its own."),
-    "COVERAGE": ("There is no pass condition for the cited requirement.",
+    "COVERAGE": ("There is no pass condition for the cited requirement. What observable result would show success?",
                  "Add an observable criterion and check that it rules out a wrong result."),
     "FEASIBILITY": ("The stated constraint prevents the requested outcome.",
                     "Revise the constraint or goal and show one case satisfying both."),
@@ -60,12 +72,35 @@ def bullets(section):
     return tuple(line[2:].strip() for line in lines)
 
 
+def located(text):
+    """Yield each line with its number and section."""
+    section = "Title"
+    for number, line in enumerate(text.split("\n"), 1):
+        if line.startswith("## "):
+            section = line[3:].strip()
+            section = section if section in (*HEADINGS, *OLD_HEADINGS) else "Unknown section"
+        yield number, section, line
+
+
+def secret_kind(text):
+    return next((kind for kind, pattern in SECRETS.items() if re.search(pattern, text)), "")
+
+
+def refuse_secrets(text):
+    found = [f"{section} line {number} seems to contain {kind}" for number, section, line in located(text)
+             if (kind := secret_kind(line))]
+    if not found and (kind := secret_kind(text)):
+        found = [f"The spec seems to contain {kind}"]
+    if found:
+        raise Problem("; ".join(found) + ". Remove it, then check that it is absent from the branch history.")
+
+
 def parse(path, text):
     match = PATH.fullmatch(path)
     if not match or len(text) > 30000:
         raise Problem("Use specs/SPEC-001-r1.md naming and at most 30000 characters.")
     key = path[6:-3]
-    check_secrets({"Spec": text})
+    refuse_secrets(text.replace("\r\n", "\n"))
     parts = re.split(r"^## (.+)$", text.replace("\r\n", "\n"), flags=re.MULTILINE)
     headings = tuple(parts[1::2])
     if parts[0].strip() != f"# {key}" or headings not in (REQUIRED_HEADINGS, HEADINGS, OLD_HEADINGS):
@@ -137,18 +172,41 @@ def candidate(read, base, head):
     return text
 
 
+def literal(text):
+    """Code formatting that shows the text as written, even if it contains backticks."""
+    fence = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def withheld(source, quotes, private):
+    """Why no part of a statement can be shown, or an empty string.
+
+    `private` holds the statements that a reviewer marked as sensitive."""
+    if kind := secret_kind(source):
+        return f"contains {kind}"
+    if source in private:
+        return "contains personal or private information"
+    # Code formatting makes backticks and mentions harmless.
+    plain = re.sub(r"`|(?<![\w.])@(?=\w)", "", source)
+    # Assume that any name or number in a private statement is itself private.
+    names = {word.casefold() for text in private for word in re.findall(r"\b(?:[A-Z]\w*|\w*\d\w*)\b", text)}
+    if not safe_text(plain) or any(names & set(re.findall(r"\w+", quote.casefold()))
+                                   or any(quote.casefold() in text.casefold() for text in private)
+                                   for quote in quotes):
+        return "may contain private information"
+    return ""
+
+
 def decision(response, text):
-    """Verify the private evidence. Only fixed wording and confirmed references can reach the PR."""
+    """Verify the evidence. Only fixed wording, confirmed references and safe exact excerpts can reach the PR."""
     _, data = completed_call(response, SUBMIT, REVIEW)
     result, findings = data["result"], data["findings"]
     require(result == min((item["reason"] for item in findings), key=RESULTS.index, default="APPROVE"))
-    statements = {}
-    section = None
-    for number, line in enumerate(text.split("\n"), 1):
-        if line.startswith("## "):
-            section = line[3:].strip()
-        elif section in HEADINGS and line.strip():
-            statements[number] = section, line
+    statements = {number: (section, line) for number, section, line in located(text)
+                  if section in HEADINGS and line.strip() and not line.startswith("## ")}
+    private = {statements[place["line"]][1] for item in findings for place in item["locations"]
+               if item["reason"] == "SAFETY" and item["subject"] == "privacy" and place["line"] in statements}
     seen = set()
 
     def render(item):
@@ -163,7 +221,7 @@ def decision(response, text):
                 require(reason == "SAFETY" and subject == "privacy")
             else:
                 require(exact_quote(quote, source) and re.search(r"\w", quote))
-            refs[line] = f"{section} line {line}"
+            refs.setdefault(line, []).append(quote)
             quotes.add(" ".join(quote.split()))
         key = reason, subject, tuple(sorted(refs))
         require(refs and key not in seen)
@@ -175,8 +233,17 @@ def decision(response, text):
         else:
             require(not item["situation"])
         explanation, fix = GUIDANCE[reason]
-        return (f"{reason} ({subject}) | {', '.join(refs.values())}. "
-                f"{explanation} {QUESTIONS[subject]} Fix: {fix}")
+        if "" in quotes:
+            explanation = "The specification contains information that must stay private."
+            fix = "Remove it, then check that it is absent from the branch history."
+        labels = []
+        for line, excerpts in refs.items():
+            section, source = statements[line]
+            why = withheld(source, excerpts, private)
+            shown = f"(excerpt withheld: {why})" if why else " and ".join(map(literal, excerpts))
+            labels.append(f"{section} line {line} {shown}")
+        return (f"{reason} ({subject}) | {', '.join(labels)}. "
+                f"{explanation.format(situation=SITUATIONS[subject])} {QUESTIONS[subject]} Fix: {fix}")
 
     return result, report("APPROVE" if not findings else "CHANGES", findings, render)
 

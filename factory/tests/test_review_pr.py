@@ -859,9 +859,10 @@ def test_verified_spec_conflict_in_author_comment(run_main, monkeypatch, role):
     comment, state = run_main(ask)
     assert calls == (["Spec-Validator"] if role == "Spec-Validator" else ["Spec-Validator", "Approver"])
     assert state == "state=failure\n" and "CHANGES: 1 blocker" in comment
-    assert "Product ask line 5, Acceptance criteria line 13" in comment and "A or B?" in comment
+    assert "Product ask line 5 `starting version`, Acceptance criteria line 13 `final version`. " in comment
+    assert "when the version changes during one run. Which should stay?" in comment and "A or B?" in comment
     assert "verify that one answer satisfies both sides" in comment
-    assert all(word not in comment for word in ("starting version", "final version", "PrivateMarker"))
+    assert all(word not in comment for word in ("Show the", "PrivateMarker"))
 
 
 def test_unverified_spec_rejection_publishes_nothing(run_main, monkeypatch, tmp_path):
