@@ -8,6 +8,18 @@ As the repository owner, run **Actions > Check GitHub MCP > Run workflow** on `m
 
 ## Ask a factory agent
 
+The reusable clients are in [factory/mcp_clients/](factory/mcp_clients/). Run them through the commands below, not as standalone modules. The [question command](factory/ask_agent.py) selects one source. For the offline tests, install the factory dependencies and run the listed commands from the repository root. They simulate responses without a model, credentials or a live server.
+
+| Client | Run | Test offline |
+| --- | --- | --- |
+| [GitHub](factory/mcp_clients/github.py) | Run **Actions > Check GitHub MCP** on `main` for the pinned README check, or choose **GitHub** in **Ask a factory agent** for a question. | `python -m pytest factory/tests/test_github_mcp.py` |
+| [Microsoft Learn](factory/mcp_clients/learn.py) | Run **Actions > Ask a factory agent** on `main`, select **managed-identities** as the source, leave records blank and ask what managed identities are. | `python -m pytest factory/tests/test_ask_agent.py -k learn` |
+| [Azure](factory/mcp_clients/azure.py) | With the [local setup below](#ask-for-a-live-foundry-version-locally), run `python factory/ask_agent.py --azure-version Developer` and ask for the latest version. | `python -m pytest factory/tests/test_ask_agent.py -k "azure or local"` |
+
+The GitHub check runs `python factory/github_mcp.py` at the checkout root with `github-mcp-server` on PATH, the Python packages in `factory/mcp-requirements.txt`, and the workflow's `GITHUB_REPOSITORY`, `GITHUB_SHA` and `GITHUB_PERSONAL_ACCESS_TOKEN` environment variables. It needs no Azure packages or Azure credentials. It exits successfully only if the pinned root lists README.md and the pinned file matches the checkout.
+
+Run `python -m pytest factory/tests/test_github_mcp.py factory/tests/test_ask_agent.py` for all three clients, including question routing and project selection.
+
 Learn answers display short excerpts from the public pages chosen by the agent, rather than model prose that could repeat a private question.
 
 The **source** menu defaults to GitHub. For public Microsoft Learn evidence, select `managed-identities` or `azure-functions`, leave records blank and ask about that topic. Only a fixed public query and official Learn result addresses go to Learn. The question goes to the selected Foundry agent, not to the documentation service. Compare the `microsoft_docs_fetch` page keys with the cited links. Documentation is not evidence of live deployment state.
@@ -65,6 +77,71 @@ The example describes a synthetic two-step run, not a price list for this reposi
 
 Set `hosted` to true if **any** job in the chain uses hosted runners. Set `runner_confirmed` to true only after separately checking sufficient allowance for the entire chain, including retries. If coverage is unknown or insufficient, keep `hosted` true and set `runner_confirmed` to null or false respectively. Both stop the estimate even when the monetary quote fits. Only runs with **no hosted jobs** use `hosted: false` and `runner_confirmed: null`.
 
+## Rehearse app promotion and rollback offline
+
+This [local rehearsal](specs/SPEC-045-r1.md) is **not deployment evidence or permission to release**. It calls the calculator's WSGI entry point directly, without a listener, credentials, external services or spending. Use Python 3.12+ in a trusted checkout and a private local working directory. Do not share or edit its `scratch/rehearsal/` packages or SQLite journal.
+
+The reviewed offline records are Release **51253573716** at `f4700663a69b3b07aa6c81d2dc5cda422f16ca27`, then **51419482839** at `8509b81a7cb59b0ca25de62f9bfe2928cd02b43a`. Each merged `main` revision passed Build, deployment and smoke at that revision. Docs run **51259456180** skipped deployment and does not qualify. These are fixed inputs, not a live status lookup.
+
+Both revisions used `product/app.py` blob `eb3d63daa2726e039f94f9facc6cc647bcd7406d` and `product/src/calculator.py` blob `bcaf0bfdbe3813d68cd7b995ea654b77768208de`. A copy of these two files is kept in `factory/rehearsal_app/`, and the rehearsal reads the app only from there. The copy stays the same when the sample app in `product/` changes, so the rehearsal does **not** test the current sample app. Do not edit the copy: if one of its files is changed or missing, the rehearsal reports `blocked` before it runs any app code. A shallow checkout supplies the bytes, **not** the trust decision. The first run stages two local packages once. Each pinned SHA-256 covers the revision plus LF (`version.txt`), app and calculator, in order, separated by NUL, with source CRLF normalized to LF. These are not historical ZIP hashes. Only verified source bytes execute; the same staged package is checked again before switching.
+
+From the repository root with no prior rehearsal, run each command separately. A positive run number up to 999999 identifies one attempt. Exit 0 means local promotion only; **exit 1 is expected** for failures, interruptions and blocks.
+
+```text
+python -I -S -B factory/rehearsal.py 1 rollback
+python -I -S -B factory/rehearsal.py 2 interrupt
+python -I -S -B factory/rehearsal.py 2
+python -I -S -B factory/rehearsal.py 3
+python -I -S -B factory/rehearsal.py 3
+```
+
+With passing measurements, run 1 injects a wrong revision after switching. Expect `failed`, the predecessor's `served` revision, `smoke_result` of `5` for 2 + 3 and two switches. Run 2 stops after the committed route change. Restart observes the candidate (`restart_observed`) before restoring and verifying the predecessor. Run 3 promotes and verifies the candidate. Its replay returns the same record with five cumulative switches. A completed ID always replays its historical result, not current status. A new ID requires the healthy predecessor. An exclusive SQLite lock serializes trials; a new request during unfinished work reconciles that work instead.
+
+The app's loaded version must agree with the package. The rehearsal checks the package again while the route update is still uncommitted. Before replay, recovery or a new switch, it checks every stored report against its checksum, run, outcome and pinned releases. A changed or unreadable record blocks the operation. These checks detect inconsistent local data, not deliberate changes to both a record and its checksum. Use a fresh directory for a new rehearsal; older journals without checksums cannot be resumed by this version.
+
+If the route change raises an error, the rehearsal discards any uncommitted update and checks the actual route. Even if the candidate started serving, the run must restore the predecessor rather than report promotion. Only the predecessor route, served revision and correct answer together confirm recovery. A missing acknowledgement is recorded separately from this check.
+
+A failed trial rechecks the predecessor rather than reporting its earlier smoke result. On restart, the route and switch count must agree with the last completed run and the pending operation. The served revision must also confirm the route before another switch. An unavailable or conflicting observation on restart records an incident. Losing the route on either switch records an incident immediately with an unknown switch count, not zero. Failure time is saved before restoration begins so a restart includes the interruption.
+
+For a separate incident trial, run `1 incident` instead of `1 rollback` in a fresh private working directory using the absolute script path. This also injects a wrong revision with a correct answer after restoration. Expect `incident`, no confirmed recovery time and a persistent block on new switches. Stop and investigate uncertain state; do not delete the journal to retry. After a completed exercise, archive the entire rehearsal directory privately before starting an independent one.
+
+Each version gets two identical passes over 100 synthetic additions. Inspect `healthy` and `candidate`: 200 measurements each, no wrong successes, at most two failures each. `p95_ns` is the 190th shortest including failures. Stop waiting at one second and count a timeout at that deadline. A timed-out WSGI call can finish later, but its result is ignored. At most three workers can remain occupied. A request that never started is a missing measurement, not a timeout. A recorded incorrect success fails the gate even at the deadline. Candidate p95 must be at most 1.5 times the positive predecessor p95. Real local timings vary; a failed gate never switches. `recovery_ns` measures failure detection through verified restoration using the local wall clock across restarts; `slow_recovery` flags five minutes or more. Run `python -B -m pytest factory/tests/test_rehearsal.py -q -p no:cacheprovider --tb=short` for deterministic boundaries and restart tests.
+
+## Check agent release or rollback evidence offline
+
+With `factory` on the Python import path, call [agent_evidence.compare](factory/agent_evidence.py) with two lists of plain records: the intended snapshot (or saved predecessor for rollback) and independently obtained observations. Include every factory role exactly once in each list, even unchanged roles.
+
+- Expected: `{"role": "Planner", "version": 4, "definition": definition}`. Use a positive integer version and the complete prompt definition from `as_dict()`: model, instructions, kind, reasoning with effort, function tools and all other recorded settings. Keep JSON value types and list order; object field order is immaterial.
+- Observed: the same fields plus `enabled=True`, `active=True`, `draft=False`. A different version with identical instructions fails. Do not fill in missing flags or substitute an update receipt.
+- For a previously absent role, pair `{"role": "Planner", "absent": True}` with `{"role": "Planner", "confirmed_absent": True}` only after confirmed absence. A failed lookup is not confirmation. Extra record fields, including pending updates, are refused.
+
+Read the result's `matched` boolean and `reason`. A match is neither deployment evidence on its own nor permission to release. No service calls or changes are made. Run `python -m pytest factory/tests/test_agent_evidence.py` to exercise matches, failed lookups, partial updates and rollback with local definitions.
+
+## Check a release revision offline
+
+Call [release_identity.matches](factory/release_identity.py) with the expected `target` (`app` or `agents`), `run`, `attempt` and `checkpoint`. The last three are positive decimal strings. Supply four plain records with string fields, as in the [offline examples](factory/tests/test_release_identity.py). Bind all four, including the request receipt, to the same factory repository, `refs/heads/main`, target, full workflow reference, run and attempt.
+
+- `request`: a `push` event supplies `after`. A `workflow_dispatch` supplies an explicit `revision` and `source` of `manual` or `merge`. A merge also needs the independently confirmed `confirmed_merge` commit.
+- `workflow`: the event, run revision and, for dispatches, the independently recorded `source`. A manual request cannot replace a merge request. The app uses `release.yml`; agents use `release-agents.yml`.
+- `build`: the same release workflow reference, the `build` job, its `success` conclusion and tested revision.
+- `observation`: the current checkpoint, checked-out commit (`checkout`) and observed main head (`main`). Use a new checkpoint after waiting and immediately before each activation, with a fresh observation from the same attempt.
+
+Only identical full lowercase commit IDs qualify. `False` means stop; `True` means the supplied evidence matches, not permission to deploy. The caller must supply trusted records and advance the checkpoint. This check cannot independently observe live state. Run `python -m pytest factory/tests/test_release_identity.py` for both targets.
+
+## Replay an interrupted release offline
+
+Use [release_recovery.replay](factory/release_recovery.py) with a trusted run record and an optional independent observation. See the [simulated examples](factory/tests/test_release_recovery.py) or run `python -m pytest factory/tests/test_release_recovery.py`. Replay never starts an activation, contacts a provider or writes a journal.
+
+The record identifies `kind` (`app` or `agents`), positive integer `run`, intended commit `revision`, unique 32-character lowercase hex `operation`, whether a change was `attempted`, and the exact `affected` targets that differ between `previous` and `intended`. Supply `previous_verified=True` only for a verified predecessor. For the app, record the deployment identity, package SHA-256 and revision. For agents, use the full expected snapshots described above, including unchanged roles.
+
+Evidence must independently identify that same kind, run, revision and operation. Include `settled` and the `observed` state: the exact app state plus `served` revision and passing `smoke`, or active agent observations. A role with only `{"role": "Planner", "acknowledged": True}` remains unresolved without discarding other verified roles. Neither an acknowledgement nor workflow status confirms activation.
+
+`stopped` means no attempt; `unchanged` means the intended state was already verified. `partial` and `uncertain` block both activation paths. Only settlement and a complete match establish `activated` or `restored`. The summary lists affected, verified and unresolved targets and the next action. A cleared recovery block is not permission to deploy.
+
+An incomplete stop record stays blocked. `affected` lists planned changes only. For an observation, `verified` and `unresolved` cover the app or all six roles, including unchanged ones. A complete predecessor match verifies the predecessor. Otherwise each target is compared with the intended state. Missing, unavailable, draft and mismatched roles remain unresolved. When any planned change is confirmed but the full snapshot does not match, the outcome is `partial`.
+
+`verified` and `unresolved` describe targets, not settlement. Settlement applies only after a change was attempted; a stopped run with an exact predecessor or intended snapshot does not wait for it. A pending attempted operation with an exact snapshot can have no unresolved targets and still be `uncertain` and `blocked`. Wait for settlement and observe again. Never decide whether to proceed from the target lists alone.
+
 ## Run the tests
 
 From the repository root, run `python -m pytest factory` for [factory tests](factory/tests/) and `python -m pytest product` for [product tests](product/tests/). Add `--collect-only -q` to either command to list individual cases without running them.
@@ -121,7 +198,7 @@ Use a personal repository. The Issue author and the person adding `ready` must b
 | --- | --- | --- |
 | `build.yml` | `pull_request`, `workflow_dispatch` | Run the project's tests in a job named `test` with read-only access. |
 | `approve.yml` | `pull_request_target`, `workflow_dispatch` | Call [approval](.github/workflows/approve.yml). Forward the PR number as numeric input `pr`. Use the same PR event types as the shared workflow. |
-| `factory.yml` | `issues` with `types: [labeled]` | Call the [Issue workflow](.github/workflows/factory.yml). |
+| `factory.yml` | `issues` with `types: [opened, labeled]` | Call the [Issue workflow](.github/workflows/factory.yml). |
 | `test-artifact.yml` (optional example) | `workflow_dispatch`, matching default-branch pushes | Run the project's own release, such as publishing a test receipt. |
 
 Use `OWNER/FACTORY_REPO/.github/workflows/approve.yml@FULL_SHA` as the job's `uses` value, replacing the placeholders. For the Issue caller, change the filename to `factory.yml`. When updating shared scripts, update their action pins in the reusable workflows before updating the caller pins.
@@ -137,13 +214,56 @@ with:
 
 The PR installing approval cannot review itself. Run the pinned factory Approver from a separate trusted workflow against the exact setup commit and trusted base. Never run the PR's code in that reviewer. Wait for the actual `Approval bot` status and `test` check. Workflow changes require a local handoff: from a trusted factory checkout, set `GH_REPO` to the project, `PROJECT_DIR` to its trusted default-branch checkout and `PR_NUMBER` to the PR number. Run `python factory/merge_pr.py --check`, then `python factory/merge_pr.py` only when ready. It rechecks approval, tests, outstanding reviews and unresolved threads.
 
-Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, inspect the linked run. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
+Once the workflows are on the default branch, open a small Issue with exact expected results and add `ready`. Follow `in-progress` to `in-review` to `done`. For `blocked`, open the run linked in the progress comment. If the comment shows an open PR instead, check the PR first. If its tests and review never started, check the Issue's **Factory** run in the Actions tab. After an automated merge, verify the release in the **project's** Actions tab against the squash commit.
+
+### Follow progress on the Issue
+
+Each Issue the repository owner opens gets one progress comment. It shows the current state and what to do next:
+
+| State | When | Next |
+| --- | --- | --- |
+| Waiting to start | The Issue was opened without `ready`. | Add `ready`. |
+| Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
+| PR opened | The run opened a PR. | Follow the linked PR. |
+| Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
+| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and restart the linked approval workflow with the PR number. |
+| Merged | The PR was merged. | Nothing. |
+| Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
+
+When a run ends, the comment also lists the results in order: the plan was made, each failed try with its cause, the tests passed, and the Reviewer agent approved. A try fails when it breaks the file rules, fails its tests or needs changes from the Reviewer agent. A stopped run shows one reason:
+
+| Reason | Next |
+| --- | --- |
+| The safety check refused the request or its code. Azure's own safety filter counts too. | Clarify the Issue and add `ready` again. |
+| There was no usable plan, no code changed, all tries were used, or the Reviewer agent refused the change. | Clarify the Issue and add `ready` again. |
+| An agent gave no clear decision, or the Azure service had a problem. | Add `ready` again. |
+| The code was approved, but its PR could not be opened. | Check the run log. |
+| The reason is not known. | Check the run log. |
+
+The agents' job cannot write to the Issue. It leaves a list of fixed names, and the last job checks them again. If the list is missing or not possible in one run, the comment says that the results are not available.
+
+After the PR is opened, `approve.yml` updates the comment when a review or a merge attempt ends. It adds the approval and the merge below the results. If the PR stops, the comment shows the first reason that applies:
+
+| Reason | Next |
+| --- | --- |
+| The Approver agent found the tests too weak, found that the code does not do what the Issue asks, or asked for changes that a person needs to check. | Push a correction to the PR. |
+| A person asked for changes, or a comment on the PR is unresolved. | Settle or resolve it, then start the approval workflow again. |
+| The review broke off without a verdict. | Check the PR, then start the approval workflow again. |
+| The tests failed. | Fix what failed, then start the approval workflow again. |
+| The tests gave no result within 15 minutes. | Wait until they finish, then start the approval workflow again. |
+| The merge had another problem. | Check the PR, then start the approval workflow again. |
+
+To start it again, open the workflow linked in the comment, choose **Run workflow** and enter the PR number. A new commit starts a review by itself. PRs that no factory run opened change no Issue. The review comment on the PR still shows only the verdict.
+
+The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
 ### Keep generated work tied to the request
 
 With the [Issue binding runtime](specs/SPEC-011-r1.md), the writer publishes `agent/issue-N` and the permanent `factory-request/issue-N` tag together. The tag points to the first commit, which records a fingerprint instead of the Issue body. Restrict tag writes to trusted automation. Never delete or move these tags. Finish any older generated PRs before adopting this runtime.
 
 Review and merge each require an open Issue with the original identity, title and body, exactly one matching `Closes #N` outside HTML comments, and a head at or descended from the tagged commit. The Approver compares the code with those requirements. Generated product reviews publish the verdict without the model's free-form explanation, which could quote the Issue. Restore an accidental edit or use a new Issue for changed requirements. A rejected commit still needs a correction commit.
+
+If the Issue is closed or changed, review pauses with an `error` before calling the Approver. The merge also checks the Issue, even after approval. Restoring the original request does not start a review or merge anything. Restart the approval workflow to review the same commit. This does not clear an earlier rejection or skip any checks.
 
 If publication fails or the result is unclear, inspect the remote branch, tag and existing PRs before doing anything else. Do not repeat the push blindly. If both refs match the initial commit, recover the existing work through normal review. If only one exists or they conflict, stop and reconcile with the repository owner.
 
@@ -189,6 +309,10 @@ The trusted approval workflow reads the proposed Git blob, not executable PR cod
 
 The Spec Validator submits one structured result via `submit_spec_review`. Text verdicts, mixed replies and repeated calls stop review. Only `APPROVE` advances to independent review. Question mode remains read-only and separate.
 
+Ordinary and spec reviews require the reviewer to call its review form: `submit_code_review` for the Approver's ordinary review and `submit_spec_review` for both spec reviewers. A finished reply that does not hand in the form exactly once, such as prose only, a different form or two forms, is a review error that names the form. It records no decision and can be retried on the same commit. A cut-off reply keeps its current error. Verified product reviews and tracked task reviews keep their own formats.
+
+When a complete form breaks a reporting rule, that reviewer gets one correction of its own form. In a spec review the Approver starts only after the Spec Validator approves, and its correction is separate. It is told only the refused parts, `review` for the whole form or `finding N`, and the fixed wording of every rule each one broke, never the refused text. Naming `review` names none of its findings. The correction must keep every finding that was not named unchanged and may hold at most as many other findings as were named. Each of those may correct or replace a named finding, and leaving one out withdraws it. It cannot approve if the first form did not. A refused correction is a review error that lists the broken rules, such as `finding 1 quote` or `review correction`. A first reply without exactly one form, with a missing or unexpected field, cut off or stopped by a provider failure gets no correction, and a correction like that ends with the same error.
+
 ### After a rejected review
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
@@ -209,7 +333,17 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
-On tracked factory tasks the Approver must first call `get_task_context` without arguments and then `submit_task_review` with one decision and one finding per failed criterion. Each finding gives the assigned ID, area and reason. The host renders fixed hints in the review comment, never model prose. Follow-ups receive only verified prior IDs. The host rejects extra output, including commentary. In **Ask the Approver**, a successful read is not approval. Only `APPROVE` with no findings can pass review. The normal test and merge checks still apply.
+See [how tracked tasks are reviewed](docs/tracked-task-review.md).
+
+A tracked review error is **not a verdict**. Check `stage=model-request`, `get_task_context` or `submit_task_review` in the job log. `check=provider-error` or `provider-blocked` means the service call failed or was blocked. `output-limit` means a reported limit; `incomplete-response` means the response did not finish. `missing-call`, `extra-output`, `call-shape` and `submission-shape` identify protocol problems. `criterion`, `location`, `finding-rules`, `decision-rules`, `correction` and `report-size` identify rejected evidence. No new comment is posted. A review error can be retried; a rejected commit still needs a new commit.
+
+## Preview linked work
+
+Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report. A task counts as unstarted only if no PR from its branch in this repository targets `main`, open or closed. If GitHub no longer knows where such a PR came from, the preview stops.
+
+Use one plain closing line, such as `Closes #N`, matching GitHub's sole closing reference. Factory review accepts only `Closes`. A second closing directive for the same Issue still counts as a duplicate, even inside a sentence. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. Markdown hard breaks can separate these lines. The preview compares GitHub's own rendering of the description with renderings in which candidate lines are tagged. The converter it uses is stateless and stores nothing. A line counts only if GitHub shows its tag in a plain Markdown paragraph, not raw HTML, the source has the same literal text, and the tag changed nothing else that readers see. Quotes, code, tables, links and other formatted examples neither supply evidence nor count as duplicates. Raw HTML text without formatting and escaped or encoded text look like plain lines to readers, so even beside a genuine line they make the closing invalid or the authorship unknown. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
+
+For later edits, the preview checks that the comparison starts at the tagged proposal and ends at the PR head. It will not attribute work from a comparison for another revision.
 
 ## Check agent releases
 
@@ -229,7 +363,17 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
-`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Developer and Approver use GPT-6.2 Sol; the other agents use GPT-6 Luna, both Global Standard as configured in the infrastructure template. These are estimates, not Azure charges. The [Azure retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) checked on 2026-12-23 per million ordinary input, cached input and output tokens were $0.10/$0.01/$0.50 (short) and $0.20/$0.02/$0.75 (long) for Luna, and $2/$0.10/$10 (short) and $4/$0.20/$15 (long) for Sol. The factory uses this snapshot offline. Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
+`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 16,384 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The limit does not guarantee that every PR fits. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
+
+These are offline estimates, not Azure charges. [Azure Global Standard retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) in USD per million ordinary input / cached input / output tokens:
+
+| Model | Short | Long | Checked |
+|---|---|---|---|
+| Astra | 8 / 0.40 / 40 | 16 / 0.80 / 60 | 2026-12-26 |
+| Sol | 2 / 0.10 / 10 | 4 / 0.20 / 15 | 2026-12-23 |
+| Luna | 0.10 / 0.01 / 0.50 | 0.20 / 0.02 / 0.75 | 2026-12-23 |
+
+Unknown models, missing or inconsistent usage and cache writes produce `null`, not a zero cost.
 
 For an unpriced call, `cost_reason` gives the first applicable reason: `no_response`, `unknown_model`, `missing_usage`, `missing_cache_read`, `missing_cache_write`, `inconsistent_usage` or `cache_write`. Missing cache counts are not treated as zero. Priced calls omit the reason. The session parent omits both cost fields. Instead, `estimated_usd_by_model` totals the priced calls for each model, and `unpriced_calls` counts the calls left out of those totals. If a configured model is not deployed, the run stops and names it; it never switches to another model.
 

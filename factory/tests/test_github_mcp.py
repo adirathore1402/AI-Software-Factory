@@ -1,13 +1,17 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from mcp.types import ErrorData
 
-import github_mcp as mcp
+import github_mcp
+from mcp_clients import github as mcp
 
 
 @pytest.mark.parametrize("failure", ["missing", "schema", "protocol", "missing_search", None])
@@ -66,6 +70,38 @@ def test_check_uses_two_scoped_reads_and_logs_no_content(session, capsys):
     assert "private fixture" not in output and "a" * 40 in output
 
 
+@pytest.mark.parametrize("root,content,code,output", [
+    (["README.md"], "same", 0, "get_file_contents: / and README.md verified at " + "a" * 40),
+    (["README.md"], "different", 1, "GitHub MCP README mismatch"),
+    ([], "same", 1, "GitHub MCP root missing README"),
+])
+def test_github_command_without_azure(tmp_path, root, content, code, output):
+    # A fresh interpreter cannot reuse the Azure modules loaded by the question tests.
+    script = Path(github_mcp.__file__).resolve()
+    (tmp_path / "README.md").write_text("same", encoding="utf-8")
+    driver = """
+import json, runpy, sys
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+script, root, content = sys.argv[1:]
+sys.modules["azure"] = None
+sys.path.insert(0, str(Path(script).parent))
+from mcp_clients import github
+github.connect = lambda: nullcontext(None)
+github.read = AsyncMock(side_effect=[json.loads(root), content])
+runpy.run_path(script, run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", driver, script, json.dumps(root), content],
+        cwd=tmp_path, env={**os.environ, "GITHUB_SHA": "a" * 40, "GITHUB_PERSONAL_ACCESS_TOKEN": ""},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == code
+    assert (result.stdout, result.stderr) == (("", output + "\n") if code else (output + "\n", ""))
+
+
 def test_search_limits_scope_and_only_returns_paths(session):
     for query in ("repo:other/repo", 'term" OR other', ""):
         with pytest.raises(mcp.ReadError):
@@ -104,7 +140,7 @@ def test_read_plain_file_and_timeout(session, monkeypatch):
     assert asyncio.run(mcp.read(session, "README.md")) == "# Title"
     monkeypatch.setattr(mcp, "connect", lambda: (_ for _ in ()).throw(TimeoutError("private error")))
     with pytest.raises(SystemExit, match="^GitHub MCP verification timed out$"):
-        asyncio.run(mcp.main())
+        asyncio.run(github_mcp.main())
 
 
 @pytest.mark.parametrize("path", [{"tool": "create_issue"}, {"repo": "other"}, {"sha": "main"}])

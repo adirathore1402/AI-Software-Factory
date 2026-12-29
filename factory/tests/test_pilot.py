@@ -8,7 +8,7 @@ from openai.types.responses import ResponseUsage
 from openai.types.responses.response_usage import InputTokensDetails
 
 import pilot
-from test_orchestrator import ALLOW, APPROVE, BLOCK, GOOD, SRC, TEST, as_reply, foundry, response
+from test_orchestrator import ALLOW, APPROVE, BLOCK, CHANGES, GOOD, SRC, TEST, as_reply, foundry, response
 
 CHANGE = {
     SRC: GOOD[SRC] + "\ndef clamp(value, lower, upper): return value\n",
@@ -18,7 +18,7 @@ REPLY = as_reply(CHANGE)
 
 
 def answer(text, inputs=90, writes=0):
-    item = response((None, text))
+    item = response((None, text)) if isinstance(text, str) else text
     item.model = "gpt-6-luna"
     item.usage = ResponseUsage.construct(
         input_tokens=inputs, output_tokens=10, total_tokens=inputs + 10,
@@ -98,8 +98,7 @@ def test_threshold_and_refusal_are_scored(run, capsys, monkeypatch):
 
 
 def test_eighth_call_and_retry_limit(run, capsys):
-    run(answer(BLOCK), *map(answer, [ALLOW, "1. Plan", REPLY, ALLOW, "DECISION: CHANGES",
-                                     REPLY, ALLOW, "DECISION: CHANGES"]))
+    run(answer(BLOCK), *map(answer, [ALLOW, "1. Plan", REPLY, ALLOW, CHANGES, REPLY, ALLOW, CHANGES]))
     team = json.loads(capsys.readouterr().out)["batch"]["tasks"][0]["team"]
     assert team["tokens"] == 800 and team["retries"] == 1 and not team["completed"]
     pilot.grader.grade.assert_not_called()

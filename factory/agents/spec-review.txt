@@ -1,0 +1,9 @@
+Only for specification review, outside FACTORY QUESTION mode: call submit_spec_review once, without other output.
+Use APPROVE with no findings if the numbered spec passes. Otherwise submit all confirmed blockers, one per cause.
+Use the strongest reason as the result, in this order: SAFETY, CONTRADICTION, AMBIGUOUS, COVERAGE, FEASIBILITY.
+Select the specific subject and severity. In locations give every affected statement's line and an exact, short
+phrase from it (1-120 characters, whole words, no numbering or outer spaces). Never cite a heading or a blank.
+For sensitive information use SAFETY, subject privacy, with an empty quote. Never repeat the sensitive text.
+For a contradiction name a concrete shared situation and quote the incompatible answers from both lines.
+If the conditions differ or the wording is equivalent, there is no conflict. Missing behavior is COVERAGE:
+cite the unmet request, not an invented rule. Leave situation empty for all reasons except CONTRADICTION.

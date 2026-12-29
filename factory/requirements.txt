@@ -1,6 +1,7 @@
 -r mcp-requirements.txt
 azure-ai-projects==2.12.1
 azure-identity==1.27.1
+markdown-it-py==4.4.0
 opentelemetry-sdk==1.46.1
 pytest==9.2.0
 python-dotenv==1.2.4

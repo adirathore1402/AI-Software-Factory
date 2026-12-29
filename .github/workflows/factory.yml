@@ -1,6 +1,7 @@
 name: Factory
 
-# Starts when the owner adds the "ready" label to their own Issue.
+# Starts when the owner adds the "ready" label to their own Issue. Progress is shown in one comment
+# on that Issue. A failed update never stops the work.
 on:
   workflow_call:
     secrets:
@@ -11,7 +12,7 @@ on:
       FOUNDRY_PROJECT_ENDPOINT:
         required: true
   issues:
-    types: [labeled]
+    types: [opened, labeled]
 
 permissions: {}
 
@@ -21,6 +22,44 @@ env:
   ISSUE_NUMBER: ${{ github.event.issue.number }}
 
 jobs:
+  # An Issue opened with "ready" also sends a "labeled" event, which starts the work.
+  waiting:
+    if: >-
+      github.event_name == 'issues' && github.event.action == 'opened' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      !contains(github.event.issue.labels.*.name, 'ready') &&
+      github.event.sender.id == github.event.repository.owner.id &&
+      github.event.issue.user.id == github.event.repository.owner.id
+    # Updates for an Issue run one at a time, so progress.py can tell which run is newer.
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Show that the Issue is waiting
+        env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+        # A factory pinned before the progress comment has no such script.
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" waiting; fi
+
   start:
     if: >-
       github.event_name == 'issues' && github.event.action == 'labeled' &&
@@ -32,11 +71,46 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Mark the Issue as in progress
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label blocked --add-label in-progress
+
+  # Runs beside the build, so it cannot stop or delay the agents.
+  # Running only this job again must not hide how the run ended.
+  working:
+    needs: start
+    if: needs.start.outputs.attempt == github.run_attempt
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Show that the factory is working
+        env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+        run: if [ -f "$FACTORY/progress.py" ]; then python "$FACTORY/progress.py" working; fi
 
   # Can call the agents. Cannot change anything in the repo.
   build:
@@ -47,6 +121,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      # Fixed names of what happened, even if the agents stopped.
+      progress: ${{ steps.agents.outputs.progress }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,6 +145,7 @@ jobs:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
         run: docker build --quiet --tag factory-tests "$FACTORY/sandbox"
       - name: Run the agents
+        id: agents
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           FOUNDRY_PROJECT_ENDPOINT: ${{ secrets.FOUNDRY_PROJECT_ENDPOINT }}
@@ -94,6 +172,8 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
+    outputs:
+      number: ${{ steps.open.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,20 +193,40 @@ jobs:
           name: result
           path: ${{ runner.temp }}
       - name: Open the pull request
+        id: open
+        shell: bash
         env:
           FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
-          python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json"
+          # Python can print the names of the saved files after the link to the new pull request.
+          printed=$(python "$FACTORY/open_pr.py" "$RUNNER_TEMP/result.json" | tee /dev/stderr)
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/"
+          numbers=()
+          while IFS= read -r line; do
+            number=${line#"$link"}
+            if [[ "$line" == "$link$number" && "$number" =~ ^[1-9][0-9]*$ ]]; then
+              numbers+=("$number")
+            fi
+          done <<< "$printed"
+          if [ "${#numbers[@]}" -ne 1 ]; then
+            echo "Expected one link to a new pull request in this repository" >&2
+            exit 1
+          fi
+          echo "number=${numbers[0]}" >> "$GITHUB_OUTPUT"
+      - name: Start its tests and review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ steps.open.outputs.number }}
+        run: |
           # GitHub does not start these for pull requests opened by a workflow.
           gh workflow run build.yml --ref "agent/issue-$ISSUE_NUMBER"
-          number=$(gh pr view "agent/issue-$ISSUE_NUMBER" --json number --jq .number)
-          gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$number"
+          gh workflow run approve.yml --ref "$DEFAULT_BRANCH" -f pr="$PR_NUMBER"
           gh issue edit "$ISSUE_NUMBER" --remove-label in-progress --add-label in-review
 
   stopped:
@@ -137,10 +237,54 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Ask a person to look
+      - name: Mark the Issue as blocked
         env:
           GH_TOKEN: ${{ github.token }}
+        run: gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label in-progress --add-label blocked
+
+  # Comes after "working", even if that failed. A pull request counts even if its checks did not start.
+  finished:
+    needs: [start, working, build, open-pr]
+    if: always() && needs.start.result != 'skipped'
+    concurrency:
+      group: factory-progress-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/get-factory
+        if: github.repository == 'adirathore1402/AI-Software-Factory'
+        id: factory
+        with:
+          sign-in: 'false'
+      - uses: adirathore1402/AI-Software-Factory/.github/actions/get-factory@489b6d64576e3753822a9df891716358fb10b5bb
+        if: github.repository != 'adirathore1402/AI-Software-Factory'
+        id: shared
+        with:
+          sign-in: 'false'
+      - name: Show how the run ended
+        env:
+          # Without the record, the comment says that the results are not available.
+          PROGRESS: ${{ needs.build.outputs.progress }}
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.open-pr.outputs.number }}
+          RESULT: ${{ needs.open-pr.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue edit "$ISSUE_NUMBER" --remove-label ready --remove-label in-progress --add-label blocked
-          gh issue comment "$ISSUE_NUMBER" --body "The factory stopped. The reason is at the end of the log: $RUN_URL"
+          if [ ! -f "$FACTORY/progress.py" ]; then
+            # The pinned factory is older than the progress comment, so only report a stop.
+            if [ "$RESULT" != success ]; then
+              gh issue comment "$ISSUE_NUMBER" --body "The factory stopped. The reason is at the end of the log: $RUN_URL"
+            fi
+          elif [ -n "$PR_NUMBER" ]; then
+            python "$FACTORY/progress.py" opened
+          else
+            python "$FACTORY/progress.py" stopped
+          fi

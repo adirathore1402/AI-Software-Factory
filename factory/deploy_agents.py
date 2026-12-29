@@ -21,7 +21,8 @@ from openai import OpenAIError
 import specs
 from checks import Problem
 from orchestrator import hide_azure_details
-from task_review import AREAS, READ, REASONS, SUBMIT
+from review_findings import CODE_TOOL, code_schema, fields, numbered
+from task_review import READ, SCHEMA, SUBMIT
 
 FACTORY = Path(__file__).resolve().parent
 REVIEW_SKILL = FACTORY.parent / ".github" / "skills" / "pr-review" / "SKILL.md"
@@ -66,8 +67,15 @@ def read_agent(path):
     question = (FACTORY / "agents" / "github-question.txt").read_text(encoding="utf-8").strip()
     if not question:
         raise SystemExit("Missing shared GitHub question instructions")
+    if settings["name"] in ("Approver", "Spec-Validator"):
+        contract = (FACTORY / "agents" / "spec-review.txt").read_text(encoding="utf-8").strip()
+        if not contract:
+            raise SystemExit("Missing specification review contract")
+        question += "\n\n" + contract
     if settings["name"] == "Approver":
-        question += "\n\nOutside questions, use tools only in tracked task mode as described below."
+        question += "\n\nOutside questions use only the review operations specified for your mode."
+    elif settings["name"] == "Reviewer":
+        question += "\n\nOutside questions use submit_code_review only in proposal mode."
     elif settings["name"] == "Spec-Validator":
         question += "\n\nOutside questions, use only submit_spec_review for specification review."
     else:
@@ -86,32 +94,20 @@ def read_agent(path):
                           "a listed path at the pinned commit. Empty string lists root. List each parent first."),
         ],
     )
-    if settings["name"] == "Approver":
-        for name, description, fields in [
-            (READ, "Read this tracked task's verified assignment.", {}),
-            (SUBMIT, "Return the tracked decision only after reading the assignment.", {
-                "decision": {"type": "string", "enum": ["APPROVE", "CHANGES"]},
-                "failed": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": False, "required": ["id", "area", "reason"],
-                    "properties": {
-                        "id": {"type": "string"},
-                        "area": {"type": "string", "enum": list(AREAS)},
-                        "reason": {"type": "string", "enum": list(REASONS)},
-                    },
-                }},
-            }),
-        ]:
-            definition.tools.append(FunctionTool(name=name, description=description, strict=True, parameters={
-                "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
-            }))
-    if settings["name"] == "Spec-Validator":
-        definition.tools.append(FunctionTool(
-            name=specs.SUBMIT, description="Submit one specification result. Never use for questions.",
-            strict=True, parameters={
-                "type": "object", "additionalProperties": False, "required": ["result"],
-                "properties": {"result": {"type": "string", "enum": list(specs.RESULTS)}},
-            },
-        ))
+    role = settings["name"]
+    if role == "Reviewer":
+        definition.tools.append(FunctionTool(name=CODE_TOOL, strict=True, parameters=code_schema(),
+                                              description="Submit the proposal review with current evidence."))
+    if role == "Approver":
+        definition.tools.append(FunctionTool(name=CODE_TOOL, strict=True, parameters=code_schema(False),
+                                              description="Submit an ordinary review with current evidence."))
+        definition.tools.append(FunctionTool(name=READ, strict=True, parameters=fields(),
+                                              description="Read this tracked task's verified assignment."))
+        definition.tools.append(FunctionTool(name=SUBMIT, strict=True, parameters=SCHEMA,
+                                              description="Submit the tracked review after reading the assignment."))
+    if role in ("Approver", "Spec-Validator"):
+        definition.tools.append(FunctionTool(name=specs.SUBMIT, strict=True, parameters=specs.REVIEW,
+                                              description="Submit one specification result. Never use for questions."))
     return settings["name"], definition
 
 
@@ -158,13 +154,13 @@ def check_validator(project, definition=None, *, version=None):
             responses = client.with_options(timeout=60, max_retries=0).responses
             for ask, criteria, expected in (VALIDATOR_CASES[:2] if deployed else VALIDATOR_CASES):
                 text = f"# SPEC-001-r1\n\n## Product ask\n{ask}\n\n## Acceptance criteria\n- {criteria}\n"
-                response = responses.create(input=text, store=False, **options)
+                response = responses.create(input=numbered(text), store=False, **options)
                 if deployed:
                     ref = getattr(response, "agent_reference", None)
                     if (not version or not isinstance(ref, dict) or ref.get("name") != "Spec-Validator"
                             or ref.get("version") != str(version)):
                         raise Problem("Unverified deployed validator version")
-                if specs.decision(response) != expected:
+                if specs.decision(response, text)[0] != expected:
                     raise Problem("Unexpected validator result")
     except (Problem, OpenAIError, AzureError, OSError, ValueError):
         if deployed:

@@ -63,7 +63,7 @@ resource model 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
   ]
 }
 
-// Developer and Approver. Waits for Luna because Azure rejects simultaneous changes to one account.
+// Developer. Waits for Luna because Azure rejects simultaneous changes to one account.
 resource solModel 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
   parent: foundry
   name: 'gpt-6.2-sol'
@@ -82,6 +82,27 @@ resource solModel 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' 
   }
   dependsOn: [
     model
+  ]
+}
+
+resource astraModel 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
+  parent: foundry
+  name: 'gpt-6.3-astra'
+  sku: {
+    name: 'GlobalStandard'
+    capacity: 150
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-6.3-astra'
+      version: '2026-12-11'
+    }
+    raiPolicyName: 'Microsoft.DefaultV2'
+    versionUpgradeOption: 'OnceCurrentVersionExpired'
+  }
+  dependsOn: [
+    solModel
   ]
 }
 

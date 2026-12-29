@@ -108,8 +108,10 @@ def test_the_agents_are_told_the_projects_folders(other_project):
             "Developer": '{"files": [{"path": "app/my-code/prices.py", "content": "PRICE = 1\\n"}], "notes": "x"}',
         }[agent]
 
-    with pytest.raises(orchestrator.Stopped, match="no tests ran"):
+    with pytest.raises(orchestrator.RetriesExhausted, match="after 3 retries") as stopped:
         orchestrator.build(ask, "Add a price", {})
+    assert "no tests ran" not in str(stopped.value)
+    assert "no tests ran" in messages[-2][1].partition("Problems to fix:\n")[2]
 
     told = [(agent, message.partition("\n")[0]) for agent, message in messages if agent != "Planner"]
     folders = "Project folders: code in app/my-code/, tests in checks/"
