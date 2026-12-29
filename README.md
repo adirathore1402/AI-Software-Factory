@@ -345,6 +345,27 @@ Use one plain closing line, such as `Closes #N`, matching GitHub's sole closing 
 
 For later edits, the preview checks that the comparison starts at the tagged proposal and ends at the PR head. It will not attribute work from a comparison for another revision.
 
+## See where the time went
+
+Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/step_times.py SPEC-053-r1` for one merged spec, or name several to compare them. Each task of a spec is one change. The report runs only when you start it, only reads GitHub records and calls no agent.
+
+| Step | Starts | Ends |
+| --- | --- | --- |
+| Spec review | The spec PR is opened | The spec PR is merged |
+| Issue creation | The spec PR is merged | The task Issue is created |
+| Coding | The task Issue is created | The first PR from the task's branch is opened |
+| Code review | That first PR is opened | A PR from that branch is merged into main |
+| Release | That PR is merged | The last job of the release runs for the merged commit ends, whatever its result |
+
+**These are elapsed times, not working time.** Coding includes time when nobody was working, such as nights and waiting for a free agent. Code review includes fixing rejected commits. The report does not show rejections, failed tests or cost.
+
+- `Unfinished` shows the time so far. `Not started` means the previous step has not ended.
+- `No release run found` means GitHub has no release run for that commit. Many changes need none.
+- `Unavailable` means a time should exist but could not be read, or the step's end is recorded before its start. It is never counted as zero. It also covers a task whose Issue was being created but is not linked yet. If GitHub does not return the spec itself, all five steps show it.
+- `Not confirmed` means the spec is not merged or its records disagree. A PR from the task's branch must close exactly the task's Issue, or the records disagree. The other changes are still shown.
+
+With more than one change, the totals use only finished steps with a known time and count a spec review shared by several tasks once.
+
 ## Check agent releases
 
 Run `python factory/deploy_agents.py` to preview changes without calling a model. On `--apply`, each distinct model needed by a new or changed agent must answer a small live request with exactly `READY` before any version is created. This includes instruction-only changes. Unchanged agents require no probe.
