@@ -17,7 +17,7 @@ from github_api import api_list, pull_items
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
-from review_findings import Evidence, InvalidReview, code_review, diagnostic, numbered
+from review_findings import CODE_TOOL, Evidence, InvalidReview, code_review, diagnostic, numbered
 from review_report import JOINER, Blocker, core, parse
 from review_threads import THREADS, combine, known_blockers, told
 from spec_issues import task_context
@@ -28,6 +28,7 @@ CHANGES_HEADING = "❌ Approval bot: changes needed"
 APPROVED_HEADING = "✅ Approval bot: approved"
 # The bot has one comment. A review that stops, such as after an edited description, must not erase its blockers.
 KEPT = "Blockers from the last complete review:"
+FORMS = {CODE_TOOL: "code review form", specs.SUBMIT: "spec review form"}
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -283,6 +284,9 @@ def main():
                              f"No verdict for commit {sha[:7]}. See the product Issue.\n")
     except InvalidReview as reason:
         detail = " " + diagnostic(reason.stage, reason.check) if requirement else ""
+        if not requirement and reason.form in FORMS:
+            raise SystemExit(f"Invalid review. The reviewer did not hand in exactly one completed "
+                             f"{FORMS[reason.form]} ({reason.form}). No decision was recorded.") from None
         raise SystemExit(f"Invalid review. No decision was recorded.{detail}") from None
     except (Stopped, Problem) as reason:
         if requirement and isinstance(reason, Stopped):

@@ -20,7 +20,8 @@ from pathlib import Path
 
 from checks import Problem, check_safe_to_run, check_secrets, parse_files, run_tests
 from project import FACTORY, PROJECT, ROOT, real_path
-from review_findings import Evidence, InvalidReview, code_review
+from review_findings import CODE_TOOL, Evidence, InvalidReview, code_review
+from specs import SUBMIT as SPEC_TOOL
 
 MAX_RETRIES = 3
 APPROVER_OUTPUT_LIMIT = 16_384
@@ -242,6 +243,18 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
 
+        def review_form(agent, message):
+            """The form an ordinary or spec review must hand in, or None."""
+            if question or verbatim or assignment or not isinstance(message, str):
+                return None
+            if validation and agent == "Spec-Validator":
+                return SPEC_TOOL
+            if agent == "Approver":
+                for mode, form in (("REVIEW MODE: ORDINARY\n", CODE_TOOL), ("REVIEW MODE: SPEC\n", SPEC_TOOL)):
+                    if message.startswith(mode):
+                        return form
+            return None
+
         def request(agent, message):
             with call(agent) as span:
                 span.set_attribute("factory.retry", RETRY.get())
@@ -249,6 +262,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
                         options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
+                        if form := review_form(agent, message):
+                            options["tool_choice"] = {"type": "function", "name": form}
                         if validation and agent == "Spec-Validator":
                             client = client.with_options(timeout=60, max_retries=0)
                         elif agent == "Approver":

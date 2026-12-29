@@ -27,6 +27,8 @@ class InvalidReview(Problem):
         super().__init__(message)
         self.check = check
         self.stage = None
+        # The tool name of a review form that was not handed in exactly once.
+        self.form = None
 
     def at(self, stage):
         self.stage = stage
@@ -104,7 +106,10 @@ def completed_call(response, name, schema=None):
         check = "submission-shape"
     except (TypeError, AttributeError, LookupError):
         check = "call-shape"
-    raise InvalidReview("Reviewer returned an invalid decision. No decision was recorded.", check=check) from None
+    error = InvalidReview("Reviewer returned an invalid decision. No decision was recorded.", check=check)
+    if check in ("missing-call", "extra-output", "call-shape"):
+        error.form = name
+    raise error from None
 
 
 SEVERITIES = ("High", "Medium", "Low")
