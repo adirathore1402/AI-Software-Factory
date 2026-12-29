@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -124,19 +125,32 @@ def test_paired_summary_puts_each_task_in_exactly_one_group_regardless_of_order(
                                                      ("B", groups(single_only=1, team_only=1))])
 def test_equal_success_rates_show_whether_the_strategies_solved_the_same_task(team_solves, expected):
     failed = result(held_out=False)
-    scores = report(*(task(name, result() if name == "A" else failed, result() if name == team_solves else failed)
-                      for name in "AB"))
+    tasks = [task(name, result() if name == "A" else failed, result() if name == team_solves else failed)
+             for name in "AB"]
+    scores = report(*tasks)
     assert scores["single"]["success_rate"] == scores["team"]["success_rate"] == 0.5
     assert paired(scores) == expected
+    assert report(*reversed(tasks)) == scores
+
+
+def test_every_task_order_pairs_each_attempt_with_its_own_task():
+    # No task has the same outcome for both, so pairing an attempt with another task's changes the counts.
+    tasks = [task("A", result(), result(held_out=False)), task("B", result(), result(regression=False)),
+             task("C", result(completed=False, held_out=False, regression=False), result())]
+    scores = report(*tasks)
+    assert paired(scores) == groups(single_only=2, team_only=1)
+    assert all(report(*order) == scores for order in permutations(tasks))
 
 
 @pytest.mark.parametrize("budget", [100, 7])
-def test_paired_success_needs_each_attempt_within_its_budget_but_not_a_known_price(budget):
-    unpriced = result(tokens=budget, short_nusd=None, long_nusd=None)
-    partly_priced = result(tokens=budget, long_nusd=None)
-    over = result(tokens=budget + 1)
-    assert paired(report(task("A", unpriced, over, budget))) == groups(single_only=1)
-    assert paired(report(task("A", over, partly_priced, budget))) == groups(team_only=1)
+@pytest.mark.parametrize("missing", [{"short_nusd": None, "long_nusd": None}, {"short_nusd": None}, {"long_nusd": None}])
+def test_paired_success_needs_each_attempt_within_its_budget_whatever_its_price(budget, missing):
+    within, over = result(tokens=budget), result(tokens=budget + 1)
+    unpriced_within, unpriced_over = result(tokens=budget, **missing), result(tokens=budget + 1, **missing)
+    assert paired(report(task("A", unpriced_within, over, budget))) == groups(single_only=1)
+    assert paired(report(task("A", over, unpriced_within, budget))) == groups(team_only=1)
+    assert paired(report(task("A", unpriced_over, within, budget))) == groups(team_only=1)
+    assert paired(report(task("A", within, unpriced_over, budget))) == groups(single_only=1)
 
 
 @pytest.mark.parametrize("failure", [
