@@ -243,15 +243,23 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
         endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"], credential=credential, allow_preview=True
     ) as project:
 
+        def opening(message):
+            """The review text, also when a form correction continues the conversation."""
+            if isinstance(message, list) and message and isinstance(message[0], dict) and (
+                    message[0].get("role") == "user"):
+                message = message[0].get("content")
+            return message if isinstance(message, str) else ""
+
         def review_form(agent, message):
             """The form an ordinary or spec review must hand in, or None."""
-            if question or verbatim or assignment or not isinstance(message, str):
+            text = opening(message)
+            if question or verbatim or assignment or not text:
                 return None
             if validation and agent == "Spec-Validator":
                 return SPEC_TOOL
             if agent == "Approver":
                 for mode, form in (("REVIEW MODE: ORDINARY\n", CODE_TOOL), ("REVIEW MODE: SPEC\n", SPEC_TOOL)):
-                    if message.startswith(mode):
+                    if text.startswith(mode):
                         return form
             return None
 
@@ -261,8 +269,10 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 try:
                     # Each agent's own endpoint needs only permission to talk to it, not to edit it.
                     with project.get_openai_client(agent_name=agent) as client:
-                        options = {"include": ["reasoning.encrypted_content"]} if assignment else {}
-                        if form := review_form(agent, message):
+                        form = review_form(agent, message)
+                        # A correction sends the reasoning back, and nothing is stored between requests.
+                        options = {"include": ["reasoning.encrypted_content"]} if assignment or form else {}
+                        if form:
                             options["tool_choice"] = {"type": "function", "name": form}
                         if validation and agent == "Spec-Validator":
                             client = client.with_options(timeout=60, max_retries=0)
@@ -304,6 +314,8 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 raise Stopped("Tracked model request failed", "provider-error") from None
 
         def ask(agent, message):
+            if isinstance(message, list) and not review_form(agent, message):
+                raise Stopped("Only a review form correction can continue a conversation")
             if validation:
                 if question or verbatim or assignment or agent not in ("Spec-Validator", "Approver"):
                     raise Stopped("Invalid specification review mode")
@@ -323,9 +335,9 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 raise Stopped("Azure could not answer", "azure")
             if getattr(getattr(response, "incomplete_details", None), "reason", None) == "content_filter":
                 raise Stopped("Azure's safety filter blocked this", "blocked")
-            if agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n"):
+            if agent == "Reviewer" and opening(message).startswith("REVIEW MODE: PROPOSAL\n"):
                 return response
-            if agent == "Approver" and not verbatim and message.startswith(
+            if agent == "Approver" and not verbatim and opening(message).startswith(
                     ("REVIEW MODE: ORDINARY\n", "REVIEW MODE: SPEC\n")):
                 return response
             if any(item.type == "function_call" for item in response.output):

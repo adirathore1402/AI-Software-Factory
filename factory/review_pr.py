@@ -17,7 +17,8 @@ from github_api import api_list, pull_items
 from merge_pr import REJECTION, changed_paths, rejected
 from orchestrator import Stopped, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
-from review_findings import CODE_TOOL, Evidence, InvalidReview, code_review, diagnostic, numbered
+from review_findings import (CODE_TOOL, Evidence, InvalidReview, code_decision, code_schema, diagnostic, numbered,
+                             reviewed)
 from review_report import JOINER, Blocker, core, parse
 from review_threads import THREADS, combine, known_blockers, told
 from spec_issues import task_context
@@ -109,14 +110,15 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
         if result != "APPROVE":
             return False, report
         message = f"REVIEW MODE: SPEC\nTitle: {title}\nDescription:\n{description}\nSpec:\n{numbered(spec)}"
-        result, report = specs.decision(ask("Approver", message + prior), spec)
+        result, report = specs.reviewed_spec(ask, "Approver", message + prior, spec)
         return result == "APPROVE", report
     evidence = Evidence.change(title, description, diff)
     if assignment:
         return ask("Approver", evidence)
-    response = ask("Approver", "REVIEW MODE: ORDINARY\n" + evidence.prompt + prior)
-    verdict, report = code_review(response, evidence, reviewer=False, repo=os.getenv("GH_REPO", ""),
-                                  sha=os.getenv("SHA", ""))
+    repo, sha = os.getenv("GH_REPO", ""), os.getenv("SHA", "")
+    verdict, report = reviewed(ask, "Approver", "REVIEW MODE: ORDINARY\n" + evidence.prompt + prior, CODE_TOOL,
+                               code_schema(False), lambda data: code_decision(data, evidence, reviewer=False,
+                                                                              repo=repo, sha=sha))
     return verdict == "APPROVE", report
 
 
@@ -287,6 +289,10 @@ def main():
         if not requirement and reason.form in FORMS:
             raise SystemExit(f"Invalid review. The reviewer did not hand in exactly one completed "
                              f"{FORMS[reason.form]} ({reason.form}). No decision was recorded.") from None
+        if not requirement and reason.faults:
+            broken = ", ".join(f"{label} {rule}" for label, rule in reason.faults)
+            raise SystemExit(f"Invalid review. Broken rules after one correction: {broken}. "
+                             "No decision was recorded.") from None
         raise SystemExit(f"Invalid review. No decision was recorded.{detail}") from None
     except (Stopped, Problem) as reason:
         if requirement and isinstance(reason, Stopped):

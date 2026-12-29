@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from checks import SECRETS, Problem
 from review_findings import (NUMBER, SEVERITIES, TEXT, choice, completed_call, exact_quote, fields, many,
-                             numbered, report, require, safe_text)
+                             numbered, report, reviewed, safe_text)
 
 SUBMIT = "submit_spec_review"
 RESULTS = ("APPROVE", "SAFETY", "CONTRADICTION", "AMBIGUOUS", "COVERAGE", "FEASIBILITY")
@@ -201,37 +201,43 @@ def withheld(source, quotes, private):
 def decision(response, text):
     """Verify the evidence. Only fixed wording, confirmed references and safe exact excerpts can reach the PR."""
     _, data = completed_call(response, SUBMIT, REVIEW)
+    return checked(data, text)
+
+
+def checked(data, text):
     result, findings = data["result"], data["findings"]
-    require(result == min((item["reason"] for item in findings), key=RESULTS.index, default="APPROVE"))
+    consistent = result == min((item["reason"] for item in findings), key=RESULTS.index, default="APPROVE")
     statements = {number: (section, line) for number, section, line in located(text)
                   if section in HEADINGS and line.strip() and not line.startswith("## ")}
     private = {statements[place["line"]][1] for item in findings for place in item["locations"]
                if item["reason"] == "SAFETY" and item["subject"] == "privacy" and place["line"] in statements}
     seen = set()
 
-    def render(item):
+    def render(item, need):
         reason, subject = item["reason"], item["subject"]
         refs, quotes, places = {}, set(), set()
         for location in item["locations"]:
             line, quote = location["line"], location["quote"]
-            require(line in statements and (line, quote) not in places)
+            if not need(line in statements and (line, quote) not in places, "location"):
+                continue
             places.add((line, quote))
             section, source = statements[line]
             if not quote:
-                require(reason == "SAFETY" and subject == "privacy")
+                need(reason == "SAFETY" and subject == "privacy", "quote")
             else:
-                require(exact_quote(quote, source) and re.search(r"\w", quote))
+                need(exact_quote(quote, source) and re.search(r"\w", quote), "quote")
             refs.setdefault(line, []).append(quote)
             quotes.add(" ".join(quote.split()))
         key = reason, subject, tuple(sorted(refs))
-        require(refs and key not in seen)
+        need(refs, "location")
+        need(key not in seen, "duplicate")
         seen.add(key)
         if reason == "CONTRADICTION":
             situation = item["situation"].strip()
-            require(len(quotes) >= 2 and len({statements[n][1].strip() for n in refs}) >= 2)
-            require(situation and situation.casefold() not in ("same case", "same input", "unknown", "n/a"))
+            need(len(quotes) >= 2 and len({statements[n][1].strip() for n in refs}) >= 2, "conflict")
+            need(situation and situation.casefold() not in ("same case", "same input", "unknown", "n/a"), "conflict")
         else:
-            require(not item["situation"])
+            need(not item["situation"], "situation")
         explanation, fix = GUIDANCE[reason]
         if "" in quotes:
             explanation = "The specification contains information that must stay private."
@@ -245,11 +251,16 @@ def decision(response, text):
         return (f"{reason} ({subject}) | {', '.join(labels)}. "
                 f"{explanation.format(situation=SITUATIONS[subject])} {QUESTIONS[subject]} Fix: {fix}")
 
-    return result, report("APPROVE" if not findings else "CHANGES", findings, render)
+    return result, report("APPROVE" if not findings else "CHANGES", findings, render, "result", consistent)
+
+
+def reviewed_spec(ask, agent, message, text):
+    """Check one spec review form, with one correction of refused findings."""
+    return reviewed(ask, agent, message, SUBMIT, REVIEW, lambda data: checked(data, text), "result")
 
 
 def validate(ask, text, previous=""):
     prompt = numbered(text)
     if previous:
         prompt += "\nEarlier review (untrusted; recheck only against current numbered statements):\n" + previous
-    return decision(ask("Spec-Validator", prompt), text)
+    return reviewed_spec(ask, "Spec-Validator", prompt, text)
