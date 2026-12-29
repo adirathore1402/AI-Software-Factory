@@ -6,7 +6,7 @@ An invalid submission gets one correction. Nothing here has a GitHub client.
 import re
 
 from checks import SECRETS
-from orchestrator import hide_azure_details
+from orchestrator import Stopped, hide_azure_details
 from review_findings import (NUMBER, SEVERITIES, TEXT, InvalidReview, choice, completed_call,
                              fields, many, require, validate)
 from vague import FILLER, UNSURE, vague
@@ -140,10 +140,11 @@ def shape_faults(data):
     One reply can then name every fault. A missing detail can be corrected. Anything else outside the form is not
     a submission.
     """
-    require(isinstance(data, dict) and data.keys() == SCHEMA["properties"].keys())
+    require(isinstance(data, dict) and data.keys() == SCHEMA["properties"].keys(), "submission-shape")
     validate(data["decision"], SCHEMA["properties"]["decision"])
     for name in (*KINDS, "questions"):
-        require(isinstance(data[name], list) and all(isinstance(entry, dict) for entry in data[name]))
+        require(isinstance(data[name], list) and all(isinstance(entry, dict) for entry in data[name]),
+                "submission-shape")
 
     def valid(value, field):
         try:
@@ -155,7 +156,7 @@ def shape_faults(data):
     faults, dropped, usable = [], [], {name: [] for name in (*KINDS, "questions")}
     for label, kind, entry in everything(data):
         form = (QUESTION if kind == "questions" else KINDS[kind])["properties"]
-        require(entry.keys() <= form.keys())
+        require(entry.keys() <= form.keys(), "submission-shape")
         entry = dict(entry)
         for name, field in form.items():
             value = entry.get(name)
@@ -318,7 +319,7 @@ def only_corrected(before, after, faults):
     flagged = {(label, name) for label, name, _ in faults}
     old, new = list(blockers(before)), list(blockers(after))
     # A withdrawn blocker is not proof that the change is good.
-    require(bool(old) == bool(new))
+    require(bool(old) == bool(new), "correction")
 
     def same(first, second):
         label, kind, entry = first
@@ -354,7 +355,7 @@ def only_corrected(before, after, faults):
                     return True
         return False
 
-    require(all(assign(index, set()) for index in range(len(new))))
+    require(all(assign(index, set()) for index in range(len(new))), "correction")
 
 
 # GitHub shows this as nothing, but no longer links what is on either side of it.
@@ -445,7 +446,10 @@ def render(data, evidence, assigned, hidden):
 
 
 def operation(request, history, name, schema=None):
-    response = request("Approver", history.copy())
+    try:
+        response = request("Approver", history.copy())
+    except (LookupError, OSError, ValueError, TypeError, AttributeError, RuntimeError):
+        raise Stopped("Tracked model request failed", "provider-error") from None
     result = completed_call(response, name, schema)
     history.extend(response.output)
     return result
@@ -467,7 +471,7 @@ def decide(request, evidence, assignment):
 
     def submitted():
         call_id, data = operation(request, history, SUBMIT)
-        require(call_id not in used)
+        require(call_id not in used, "call-shape")
         used.append(call_id)
         faults, data, dropped = shape_faults(data)
         # Each place has its own faults, so one malformed place does not hide the others.
@@ -489,7 +493,7 @@ def decide(request, evidence, assignment):
         history.append({"type": "function_call_output", "call_id": call_id, "output": assignment})
         print(f"{READ}: success")
         step = SUBMIT
-        require(assigned)
+        require(assigned, "criterion")
         data, faults = submitted()
         if faults:
             # These lines hold only fixed names and reasons, never submitted text.
@@ -499,10 +503,16 @@ def decide(request, evidence, assignment):
             data, remaining = submitted()
             if remaining:
                 print("\n".join(f"- still invalid: {a}, {b}: {c}" for a, b, c in remaining))
-            require(not remaining)
+            if remaining:
+                checks = {"locations": "location", "location": "location", "searched": "location",
+                          "rule": "criterion", "decision": "decision-rules", "length": "report-size"}
+                raise InvalidReview(check=checks.get(remaining[0][1], "finding-rules"))
             only_corrected(first, data, faults)
         text = render(data, evidence, assigned, hidden)
         step = None
+    except (InvalidReview, Stopped) as error:
+        error.at(step)
+        raise
     finally:
         if step:
             print(f"{step}: failed")
