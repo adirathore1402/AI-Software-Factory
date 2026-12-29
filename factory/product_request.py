@@ -35,13 +35,19 @@ def fingerprint(issue, *, expected=None):
     return digest
 
 
-def ready_request(number):
+def ready_event(number):
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     issue, repo = event["issue"], event["repository"]
     require(repo["full_name"] == os.environ["GH_REPO"] and event["action"] == "labeled"
             and event["label"]["name"] == "ready" and issue["number"] == number
+            and "pull_request" not in issue
             and event["sender"]["id"] == repo["owner"]["id"] == issue["user"]["id"],
             "Expected the owner's ready event for this Issue")
+    return event
+
+
+def ready_request(number):
+    issue = ready_event(number)["issue"]
     digest = fingerprint(issue)
     title = " ".join(issue["title"].split())
     require(not title.startswith("Factory-request:"), "Reserved request marker in title")

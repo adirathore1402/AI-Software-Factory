@@ -225,8 +225,10 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Waiting to start | The Issue was opened without `ready`. | Add `ready`. |
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
+| Starting review | The factory is asking for another review of the same PR. | If this does not update, check the approval workflow before retrying. |
+| Review requested | GitHub confirmed the new review run. | Nothing. The comment links to the PR and run. |
 | Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
-| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and restart the linked approval workflow with the PR number. |
+| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and add `ready` again. |
 | Merged | The PR was merged. | Nothing. |
 | Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
 
@@ -253,7 +255,9 @@ After the PR is opened, `approve.yml` updates the comment when a review or a mer
 | The tests gave no result within 15 minutes. | Wait until they finish, then start the approval workflow again. |
 | The merge had another problem. | Check the PR, then start the approval workflow again. |
 
-To start it again, open the workflow linked in the comment, choose **Run workflow** and enter the PR number. A new commit starts a review by itself. PRs that no factory run opened change no Issue. The review comment on the PR still shows only the verdict.
+To retry a **stopped or paused PR**, fix the blocker and add `ready` again on the Issue. The factory removes `ready` and checks the original request, the open PR, its current commit, passing tests and resolved feedback. It restarts normal review on the same PR or explains what is still wrong. A rejected commit still needs a correction. A new commit starts review by itself.
+
+This does not regenerate code, rerun tests or replace a PR. Repeated `ready` during active work does not start a second run of the agents or review. For interrupted publication, check the original run's failed jobs instead. If a review start is uncertain, check the approval workflow before retrying. To start it manually, open the linked workflow, choose **Run workflow** and enter the PR number. The review comment on the PR still shows only the verdict.
 
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
