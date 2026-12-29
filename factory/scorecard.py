@@ -48,16 +48,20 @@ def validate(batch):
         validate_attempt(task["team"])
 
 
+def success(task, strategy):
+    attempt = task[strategy]
+    return attempt["tokens"] <= task["budget"] and all(attempt[key] for key in FLAGS)
+
+
 def summarize(tasks, strategy):
     completed = succeeded = over_budget = 0
     totals = dict.fromkeys(COUNTS | PRICES, 0)
     priced = True
     for task in tasks:
         attempt = task[strategy]
-        over = attempt["tokens"] > task["budget"]
         completed += attempt["completed"]
-        over_budget += over
-        succeeded += not over and all(attempt[key] for key in FLAGS)
+        over_budget += attempt["tokens"] > task["budget"]
+        succeeded += success(task, strategy)
         for key in COUNTS:
             totals[key] += attempt[key]
         if any(attempt[key] is None for key in PRICES):
@@ -81,12 +85,20 @@ def summarize(tasks, strategy):
     }
 
 
+def paired(tasks):
+    groups = {(True, True): "both", (True, False): "single_only", (False, True): "team_only", (False, False): "neither"}
+    counts = dict.fromkeys(groups.values(), 0)
+    for task in tasks:
+        counts[groups[success(task, "single"), success(task, "team")]] += 1
+    return counts
+
+
 def report(batch):
     validate(batch)
     tasks = batch["tasks"]
     return {
         "source": batch["source"], "task_count": len(tasks),
-        "single": summarize(tasks, "single"), "team": summarize(tasks, "team"),
+        "single": summarize(tasks, "single"), "team": summarize(tasks, "team"), "paired": paired(tasks),
     }
 
 

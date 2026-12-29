@@ -429,6 +429,8 @@ Run `python factory/scorecard.py < batch.json` in Bash with one [paired evaluati
 
 Each task pairs a single agent with the team on the same starting revision and token limit. Delivery counts as completion. Success also requires passing the held-out and regression checks within budget. Each strategy's estimated USD per success includes money spent on unsuccessful attempts. Missing prices or no successes give `null`, not a free run. Invalid batches produce no report and exit nonzero.
 
+The `paired` summary counts the tasks that `both` strategies solved, `single_only`, `team_only` and `neither`, so equal success rates cannot hide different results. The four counts always add up to the task count.
+
 Supply both `short_nusd` and `long_nusd` keys, in billionths of a dollar. Either value may be `null`. One unknown price makes both per-success prices unknown for that strategy only; the attempt still counts toward success and duration.
 
 For the [calculator evaluation](specs/SPEC-007-r1.md), the grader runs two fresh sealed containers against the same proposed source. One runs evaluator-owned clamp cases withheld from generation. The other runs the original regression tests. Neither uses tests supplied by the candidate. Missing test infrastructure stops grading rather than reporting a candidate failure.
