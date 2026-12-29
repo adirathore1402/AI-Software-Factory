@@ -283,6 +283,8 @@ The trusted approval workflow reads the proposed Git blob, not executable PR cod
 
 The Spec Validator submits one structured result via `submit_spec_review`. Text verdicts, mixed replies and repeated calls stop review. Only `APPROVE` advances to independent review. Question mode remains read-only and separate.
 
+Ordinary and spec reviews require the reviewer to call its review form: `submit_code_review` for the Approver's ordinary review and `submit_spec_review` for both spec reviewers. A finished reply that does not hand in the form exactly once, such as prose only, a different form or two forms, is a review error that names the form. It records no decision and can be retried on the same commit. A cut-off reply keeps its current error. Verified product reviews and tracked task reviews keep their own formats.
+
 ### After a rejected review
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.

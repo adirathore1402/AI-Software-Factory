@@ -811,6 +811,31 @@ def test_invalid_ordinary_report_posts_no_verdict(run_main, reply, tmp_path):
     assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
 
 
+@pytest.mark.parametrize("spec_review,role,reply,expected", [
+    (False, "Approver", "DECISION: APPROVE", "code review form (submit_code_review)"),
+    (False, "Approver", spec(), "code review form (submit_code_review)"),
+    (False, "Approver", SimpleNamespace(status="completed", output=[*code().output, *code().output]),
+     "code review form (submit_code_review)"),
+    (True, "Spec-Validator", "Looks good", "spec review form (submit_spec_review)"),
+    (True, "Approver", code(), "spec review form (submit_spec_review)"),
+    (False, "Approver", code(decision="REJECT"), None),
+    (False, "Approver", SimpleNamespace(status="incomplete", output=code().output), None),
+])
+def test_missing_review_form_is_an_error_that_names_it(run_main, monkeypatch, tmp_path, spec_review, role, reply,
+                                                       expected):
+    if spec_review:
+        monkeypatch.setenv("GH_REPO", review_pr.specs.FACTORY_REPO)
+        monkeypatch.setattr(review_pr.specs, "candidate", lambda *_: "# SPEC-001-r1\n## Product ask\nShow it")
+    with pytest.raises(SystemExit) as stopped:
+        run_main(lambda agent, message: reply if agent == role else spec())
+    if expected:
+        assert str(stopped.value) == (f"Invalid review. The reviewer did not hand in exactly one completed {expected}. "
+                                      "No decision was recorded.")
+    else:
+        assert str(stopped.value) == "Invalid review. No decision was recorded."
+    assert not (tmp_path / "comment.md").exists() and not (tmp_path / "output").exists()
+
+
 def test_too_big_changes_are_not_approved(run_main, monkeypatch):
     def too_big(*command):
         raise Problem("This is too big")
