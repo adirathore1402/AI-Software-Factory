@@ -54,7 +54,8 @@ def unique_fields(pairs):
     return result
 
 
-def completed_call(response, name, schema):
+def completed_call(response, name, schema=None):
+    """Return the call ID and arguments. Without a schema the caller must check the shape itself."""
     try:
         require(response.status == "completed" and getattr(response, "error", None) is None
                 and getattr(response, "incomplete_details", None) is None)
@@ -65,7 +66,8 @@ def completed_call(response, name, schema):
         require(call.type == "function_call" and call.status == "completed" and call.name == name
                 and isinstance(call.call_id, str) and call.call_id.strip() and isinstance(call.arguments, str))
         data = json.loads(call.arguments, object_pairs_hook=unique_fields)
-        validate(data, schema)
+        if schema is not None:
+            validate(data, schema)
         return call.call_id, data
     except (ValueError, RecursionError, TypeError, AttributeError, InvalidReview):
         raise InvalidReview("Reviewer returned an invalid decision. No decision was recorded.") from None
@@ -107,6 +109,15 @@ def numbered(text):
     return "\n".join(f"{i}: {line}" for i, line in enumerate(text.split("\n"), 1))
 
 
+def git_name(name):
+    """Undo the quotes that git puts around a file name with special characters."""
+    if len(name) < 2 or name[0] != '"' or name[-1] != '"':
+        return name
+    special = {"t": "\t", "n": "\n", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+    return re.sub(r"\\([0-7]{3}|.)", lambda match: chr(int(match[1], 8)) if match[1].isdigit()
+                  else special.get(match[1], match[1]), name[1:-1])
+
+
 @dataclass
 class Evidence:
     prompt: str
@@ -117,19 +128,23 @@ class Evidence:
     def change(cls, title, description, diff):
         paths = {-1: "PR title", 0: "PR description"}
         lines = {(-1, 1): title}
-        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n"), description, flags=re.S)
-        lines.update({(0, i): line for i, line in enumerate(visible.split("\n"), 1)})
+        # The mark keeps a quote from running across a hidden comment. No valid quote can contain it.
+        visible = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n") or "\0", description, flags=re.S)
+        lines.update({(0, i): line if line.strip("\0 ") else "" for i, line in enumerate(visible.split("\n"), 1)})
         prompt = [f"Title: {title}", "Description:", numbered(description), "Changed files:"]
         file = 0
         line = None
         for row in diff.split("\n"):
             if row.startswith("diff --git "):
                 file += 1
-                paths[file] = ""
+                # A deleted, renamed or empty file has no "+++ b/" row.
+                same = re.fullmatch(r'diff --git ("?)a/(.+)\1 \1b/\2\1', row)
+                paths[file] = git_name(same[1] + same[2] + same[1]) if same else ""
                 line = None
                 prompt.append(f"File {file}:")
-            elif line is None and file and row.startswith("+++ b/"):
-                paths[file] = row[6:].rstrip("\t")
+            elif line is None and file and (name := re.match(r'(?:\+\+\+ (?="?b/)|rename to )(.+?)\t?$', row)):
+                path = git_name(name[1])
+                paths[file] = path.removeprefix("b/") if row.startswith("+") else path
             elif match := re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", row):
                 line = int(match[1])
             elif line is not None and file and row.startswith((" ", "+")):

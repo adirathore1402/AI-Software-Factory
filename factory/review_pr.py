@@ -4,6 +4,7 @@ Reads the pull request as text and never runs its code.
 Writes the comment to COMMENT_FILE and the result for the approval check to GITHUB_OUTPUT.
 """
 
+import io
 import json
 import os
 import re
@@ -18,10 +19,13 @@ from orchestrator import Stopped, ask_for_decision, connect, hide_azure_details
 from product_request import RequestPaused, verified_issue
 from review_findings import Evidence, InvalidReview
 from spec_issues import task_context
-from task_review import AREAS, CAUSES, GENERAL, REASONS, SITUATIONS, hint
+from task_review import EARLIER, JOINER
 
 MAX_SIZE = 200_000
 CHANGES_HEADING = "❌ Approval bot: changes needed"
+APPROVED_HEADING = "✅ Approval bot: approved"
+# The bot has one comment. A review that stops, such as after an edited description, must not erase its blockers.
+KEPT = "Blockers from the last complete review:"
 
 # Git writes this line in place of the contents of a file that is not text.
 BINARY_FILE = r"^Binary files .* differ$"
@@ -87,7 +91,7 @@ def review(ask, title, description, diff, commits, previous="", *, product=False
 
 
 def as_comment(approved, explanation, sha):
-    heading = "✅ Approval bot: approved" if approved else CHANGES_HEADING
+    heading = APPROVED_HEADING if approved else CHANGES_HEADING
     return (
         f"### {heading}\n\n{hide_azure_details(explanation)}\n\n"
         f"_Reviewed commit {sha[:7]}. Every new commit is reviewed again._\n"
@@ -96,14 +100,16 @@ def as_comment(approved, explanation, sha):
 
 def output_of(*command):
     """Return what a command prints. Stops reading at MAX_SIZE, so a huge change cannot fill the memory."""
-    with subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as process:
-        output = process.stdout.read(MAX_SIZE + 1)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        # Text mode would turn a lone carriage return inside a line into a line that git does not have.
+        stream = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace", newline="")
+        output = stream.read(MAX_SIZE + 1)
         if len(output) > MAX_SIZE:
             process.kill()
             raise Problem("This is too big to review properly. Split it into smaller pull requests.")
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
-    return output
+    return output.replace("\r\n", "\n")
 
 
 def review_base():
@@ -116,7 +122,7 @@ def read_commits(sha):
     messages = output_of("git", "log", "--format=%B", commits)
     # Without -m, git leaves out what a merge commit changes.
     patches = output_of("git", "log", "--patch", "-m", "--no-ext-diff", "--no-textconv", "--format=", commits)
-    lines = patches.splitlines()
+    lines = patches.split("\n")
     added = [line[1:] for line in lines if line.startswith("+")]
     binary = [line for line in lines if re.search(BINARY_FILE, line)]
     return "\n".join([messages, *added, *binary])
@@ -128,58 +134,33 @@ def last_review(comments):
     return own[-1] if own and own[-1].startswith(f"### {CHANGES_HEADING}") else ""
 
 
-def with_prior_findings(assignment, previous):
-    """Reconstruct hints from closed vocabularies, never copy a previous location or verdict."""
-    assigned = set(re.findall(r"^(AC-[0-9]{2}): ", assignment, re.MULTILINE))
-    current = re.fullmatch(
-        re.escape(f"### {CHANGES_HEADING}\n\n") +
-        r"CHANGES: ([1-9]\d*) blockers?\n\n(.+)\n\n"
-        r"File numbers start at 1 in reviewed diff order\. Lines refer to the resulting files\.\n\n"
-        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous, re.DOTALL)
-    if current:
-        entries = current[2].split("\n\n")
-        if str(len(entries)) != current[1]:
-            return assignment
-        rules = []
-        for index, entry in enumerate(entries, 1):
-            match = re.fullmatch(rf"{index}\. \[(?:High|Medium|Low)\] ([^|]+) \| ([^|]+) \| (.+)", entry)
-            if not match or match[1] not in assigned | {f"general: {rule}" for rule in GENERAL}:
-                return assignment
-            causes = [cause for cause, phrase in CAUSES.items() if phrase in match[3]]
-            if len(causes) != 1:
-                return assignment
-            cause = causes[0]
-            if cause in ("missing check", "missing result"):
-                situation = "missing evidence"
-                location = r"PR description line [1-9][0-9]*"
-            else:
-                situation = match[3].partition(":")[0]
-                if situation not in SITUATIONS:
-                    return assignment
-                location = (r"assigned requirement" if cause in ("missing behavior", "missing test")
-                            else r"(?:file [1-9][0-9]*|PR title|PR description) line [1-9][0-9]*")
-            if not all(re.fullmatch(location, ref) for ref in match[2].split(", ")):
-                return assignment
-            rules.append(f"{match[1]} ({situation}, {cause})")
-        return assignment + "\nEarlier findings to recheck: " + "; ".join(rules)
-    match = re.fullmatch(
-        re.escape(f"### {CHANGES_HEADING}\n\n") +
-        r"Tracked task: CHANGES \((AC-[0-9]{2}(?:, AC-[0-9]{2})*)\)\n\n"
-        r"((?:- [^\n]+\n)+\n)?"
-        r"_Reviewed commit [a-f0-9]{7}\. Every new commit is reviewed again\._\n?", previous)
-    if not match:
-        return assignment
-    failed = match[1].split(", ")
-    if not assigned.issuperset(failed) or len(set(failed)) != len(failed):
-        return assignment
-    if match[2]:
-        lines = match[2][:-2].split("\n")
-        if len(lines) != len(failed) or any(
-            line not in {hint(rule, area, reason) for area in AREAS for reason in REASONS}
-            for rule, line in zip(failed, lines)
-        ):
-            return assignment
-    return assignment + "\nEarlier findings to recheck: " + ", ".join(failed)
+def blocker_list(comments):
+    """Return the text of this workflow's own last tracked rejection, unless it approved since."""
+    for comment in reversed(comments):
+        body = comment["body"]
+        if not comment["viewerDidAuthor"]:
+            continue
+        if body.startswith(f"### {APPROVED_HEADING}"):
+            break
+        match = re.match(re.escape(f"### {CHANGES_HEADING}\n\n") + rf"(?:The review stopped: .*?\n\n{KEPT}\n\n)?"
+                         r"((?:CHANGES: [1-9]\d* blockers?|Tracked task: CHANGES \(AC-\d\d(?:, AC-\d\d)*\))\n\n.*)",
+                         body, re.S)
+        if match:
+            return match[1].rpartition("\n\n_Reviewed commit ")[0]
+    return ""
+
+
+def earlier_blockers(comments):
+    """Return the numbered blockers for the next review to check."""
+    heading, _, entries = blocker_list(comments).partition("\n\n")
+    if not heading:
+        return ""
+    # The first tracked reviews named only the criteria.
+    failed = re.findall(r"AC-\d\d", heading)
+    if failed:
+        return EARLIER + "\n".join(f"{number}. {rule} is not met" for number, rule in enumerate(failed, 1))
+    # Questions and footnotes come after the blockers.
+    return EARLIER + re.split(r"\n\n(?=\*\*Questions\.|_)", entries)[0].replace(JOINER, "")
 
 
 def record_result(state, comment, repair=None):
@@ -197,17 +178,19 @@ def main():
     sha = os.environ["SHA"]
     repair = None
     requirement = ""
+    listed = ""
     try:
-        if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
-            raise Problem(REJECTION)
-
         # gh reads every page of comments, oldest first. Each has "body" and "viewerDidAuthor",
         # which is true if the account running this command wrote it.
         number = os.environ["PR_NUMBER"]
         pr = json.loads(output_of("gh", "pr", "view", number, "--json", "title,body,comments,headRefName"))
         pr["body"] = pr["body"] or ""
-        # The large -U shows each changed file in full.
-        diff = output_of("git", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
+        listed = blocker_list(pr["comments"])
+        if rejected(api_list(f"commits/{sha}/statuses?per_page=100")):
+            raise Problem(REJECTION)
+
+        # The large -U shows each changed file in full. The setting keeps names such as café.py readable.
+        diff = output_of("git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "-U100000", f"{review_base()}...{sha}")
         commits = read_commits(sha)
         spec = None
         if os.environ.get("GH_REPO") == specs.FACTORY_REPO:
@@ -227,7 +210,7 @@ def main():
             )
         previous = last_review(pr["comments"])
         if requirement:
-            requirement = with_prior_findings(requirement, previous)
+            requirement += earlier_blockers(pr["comments"])
         with connect(verbatim=bool(issue), assignment=requirement, validation=spec is not None) as ask:
             if spec is not None:
                 try:
@@ -238,6 +221,8 @@ def main():
                 ask, pr["title"], pr["body"], diff, commits, previous,
                 product=bool(issue), assignment=requirement,
             )
+            if requirement and not approved and not explanation.startswith("CHANGES: "):
+                raise Problem(explanation)
             if spec is not None and approved:
                 explanation = "Spec Validator: approved.\n\n" + explanation
             if issue:
@@ -254,7 +239,7 @@ def main():
     except (Stopped, Problem) as reason:
         if requirement and isinstance(reason, Stopped):
             raise SystemExit("Tracked review incomplete. No decision was recorded.") from None
-        approved, explanation = False, f"The review stopped: {reason}"
+        approved, explanation = False, f"The review stopped: {reason}" + (f"\n\n{KEPT}\n\n{listed}" if listed else "")
     except (AzureError, OpenAIError) as error:
         if requirement:
             raise SystemExit("AZURE ERROR: Tracked task review did not finish") from None
