@@ -134,7 +134,7 @@ def test_equal_success_rates_show_whether_the_strategies_solved_the_same_task(te
 
 
 def test_every_task_order_pairs_each_attempt_with_its_own_task():
-    # No task has the same outcome for both, so pairing an attempt with another task's changes the counts.
+    # Only C's team attempt succeeds, so pairing it with another task's single attempt changes the counts.
     tasks = [task("A", result(), result(held_out=False)), task("B", result(), result(regression=False)),
              task("C", result(completed=False, held_out=False, regression=False), result())]
     scores = report(*tasks)
@@ -154,7 +154,7 @@ def test_paired_success_needs_each_attempt_within_its_budget_whatever_its_price(
 
 
 def test_each_attempt_is_judged_against_its_own_task_budget():
-    # Each attempt fits its own task's budget but not the other task's, so a shared budget changes the counts.
+    # Judging both tasks against one shared budget of 100 or 7 tokens gives different counts.
     tasks = [task("A", result(tokens=100), result(tokens=101), 100), task("B", result(tokens=8), result(tokens=7), 7)]
     scores = report(*tasks)
     assert paired(scores) == groups(single_only=1, team_only=1)
