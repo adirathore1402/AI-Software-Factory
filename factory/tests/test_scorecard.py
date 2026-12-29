@@ -153,6 +153,15 @@ def test_paired_success_needs_each_attempt_within_its_budget_whatever_its_price(
     assert paired(report(task("A", within, unpriced_over, budget))) == groups(single_only=1)
 
 
+def test_each_attempt_is_judged_against_its_own_task_budget():
+    # Each attempt fits its own task's budget but not the other task's, so a shared budget changes the counts.
+    tasks = [task("A", result(tokens=100), result(tokens=101), 100), task("B", result(tokens=8), result(tokens=7), 7)]
+    scores = report(*tasks)
+    assert paired(scores) == groups(single_only=1, team_only=1)
+    assert scores["single"]["over_budget"] == scores["team"]["over_budget"] == 1
+    assert report(*reversed(tasks)) == scores
+
+
 @pytest.mark.parametrize("failure", [
     {"completed": False, "held_out": False, "regression": False}, {"held_out": False}, {"regression": False},
 ])
