@@ -5,6 +5,8 @@ import pytest
 
 import specs
 from checks import Problem
+from review_findings import InvalidReview
+from review_replies import operation, spec
 
 
 @pytest.mark.parametrize("fault", [
@@ -13,7 +15,7 @@ from checks import Problem
 ])
 def test_invalid_validator_submission_stops_once_without_echoing(fault, capsys):
     call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
-                           arguments='{"result":"APPROVE"}', status="completed")
+                           arguments='{"result":"APPROVE","findings":[]}', status="completed")
     reply = SimpleNamespace(status="completed", output=[call])
     if fault == "missing":
         reply.output.clear()
@@ -34,8 +36,81 @@ def test_invalid_validator_submission_stops_once_without_echoing(fault, capsys):
     ask = Mock(return_value=reply)
     with pytest.raises(Problem, match="invalid decision") as stopped:
         specs.validate(ask, "spec")
-    ask.assert_called_once_with("Spec-Validator", "spec")
+    ask.assert_called_once_with("Spec-Validator", "1: spec")
     assert "private" not in str(stopped.value) + str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("reply", [
+    operation(specs.SUBMIT, result="APPROVE"), operation(specs.SUBMIT, result="COVERAGE", findings=[]),
+    spec("CONTRADICTION", [(4, "initial"), (7, "final")]),
+    spec("CONTRADICTION", [(4, "initial"), (4, "initial")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "version"), (7, "version")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "initial"), (7, "invented")], situation="A changes to B"),
+    spec("CONTRADICTION", [(4, "initial"), (8, "final")], situation="A changes to B"),
+    spec("COVERAGE", [(3, "Product ask")]), spec("COVERAGE", [(4, "init")]),
+    spec("COVERAGE", [(4, "")]), spec("COVERAGE", [(5, "initial")]),
+])
+def test_unproven_spec_decision_is_an_error(reply):
+    text = "# SPEC-001-r1\n\n## Product ask\nShow the initial version.\n\n## Acceptance criteria\n- Show the final version."
+    with pytest.raises(InvalidReview):
+        specs.decision(reply, text)
+
+
+def test_one_line_may_support_a_finding_with_different_phrases():
+    text = "# SPEC-001-r1\n\n## Product ask\nShow it once, then hide it.\n\n## Acceptance criteria\n- Never hide it."
+    places = [(4, "Show it once"), (4, "hide it"), (7, "Never hide it")]
+    result, report = specs.decision(spec("CONTRADICTION", places, situation="After the first view"), text)
+    assert result == "CONTRADICTION" and "Product ask line 4 `Show it once` and `hide it`, " in report
+    with pytest.raises(InvalidReview):
+        specs.decision(spec("CONTRADICTION", places[:2], situation="After the first view"), text)
+    with pytest.raises(InvalidReview):
+        specs.decision(spec("CONTRADICTION", [*places, places[0]], situation="After the first view"), text)
+
+
+def test_spec_report_orders_findings_and_quotes_only_safe_statements():
+    text = ("# SPEC-001-r1\n\n## Product ask\nShow the report and its cost.\n\n## Acceptance criteria\n"
+            "- Ask Dana Example for access.\n- Dana signs every report.")
+    missing = dict(reason="COVERAGE", subject="value", severity="Medium", situation="",
+                   locations=[dict(line=4, quote="its cost")])
+    named = dict(missing, subject="permission", severity="Low", locations=[dict(line=8, quote="Dana signs")])
+    unsafe = dict(reason="SAFETY", subject="privacy", severity="High", situation="",
+                  locations=[dict(line=7, quote="")])
+    reply = operation(specs.SUBMIT, result="SAFETY", findings=[missing, named, unsafe])
+    result, report = specs.decision(reply, text)
+    assert result == "SAFETY" and report.startswith(
+        "CHANGES: 3 blockers\n\n1. [High] SAFETY (privacy) | Acceptance criteria line 7 "
+        "(excerpt withheld: contains personal or private information). ")
+    assert "must stay private" in report and "Fix: Remove it" in report
+    assert "2. [Medium] COVERAGE (value) | Product ask line 4 `its cost`. " in report
+    assert "What observable result would show success?" in report
+    assert "Acceptance criteria line 8 (excerpt withheld: may contain private information)" in report
+    assert "Dana" not in report and "Show the report" not in report
+    for result, items in (("APPROVE", [unsafe]), ("COVERAGE", [missing, unsafe]), ("SAFETY", [unsafe, unsafe])):
+        with pytest.raises(InvalidReview):
+            specs.decision(operation(specs.SUBMIT, result=result, findings=items), text)
+
+
+@pytest.mark.parametrize("statement, quote, shown", [
+    ("Tell @octocat about #12 and <b>[docs](x)</b>.", "@octocat about #12 and <b>[docs](x)</b>",
+     "`@octocat about #12 and <b>[docs](x)</b>`"),
+    ("Start at `count > 10` only.", "`count > 10`", "`` `count > 10` ``"),
+    ("Start at `count > 10` only.", "Start at `count > 10` only", "``Start at `count > 10` only``"),
+    ("Mail owner@" + "example.invalid the report.", "the report", "(excerpt withheld: contains an email address)"),
+    ("Print the Traceback for the report.", "the report", "(excerpt withheld: may contain private information)"),
+    ("Read data.azure" + "websites.net daily.", "daily", "(excerpt withheld: may contain private information)"),
+])
+def test_excerpts_are_literal_or_withheld_with_a_reason(statement, quote, shown):
+    text = f"# SPEC-001-r1\n\n## Product ask\n{statement}\n\n## Acceptance criteria\n- Show it."
+    _, report = specs.decision(spec("COVERAGE", [(4, quote)]), text)
+    assert f"| Product ask line 4 {shown}. There is no pass condition" in report
+
+
+def test_secret_in_a_spec_is_located_without_being_repeated():
+    text = PLAIN.replace("- Run on A.", "- Mail owner@" + "example.invalid. Run on A.")
+    line = next(n for n, row in enumerate(text.split("\n"), 1) if "Mail" in row)
+    with pytest.raises(Problem, match=f"^Tests line {line} seems to contain an email address. Remove it") as stopped:
+        specs.parse(PATH, text)
+    assert "owner" not in str(stopped.value)
 
 
 PATH = "specs/SPEC-002-r1.md"

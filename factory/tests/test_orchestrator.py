@@ -374,7 +374,9 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
     with orchestrator.connect(validation=True) as ask:
         assert ask("Spec-Validator", "spec") is result
         client.with_options.assert_called_once_with(timeout=60, max_retries=0)
-        client.responses.create.assert_called_once_with(input="spec", store=False)
+        client.responses.create.assert_called_once_with(
+            input="spec", store=False, include=["reasoning.encrypted_content"],
+            tool_choice={"type": "function", "name": "submit_spec_review"})
         assert ask("Approver", "changes") == "Independent"
         client.with_options.assert_called_with(max_retries=0)
         client.responses.create.assert_called_with(input="changes", store=False, max_output_tokens=16_384)
@@ -386,6 +388,44 @@ def test_spec_review_gets_raw_validator_reply_once_without_changing_other_modes(
         ask("Spec-Validator", "spec")
     assert client.responses.create.call_count == 4
     assert client.with_options.call_count == 2
+
+
+@pytest.mark.parametrize("agent,message,options,form", [
+    ("Approver", "REVIEW MODE: ORDINARY\nchange", {}, "submit_code_review"),
+    ("Approver", "REVIEW MODE: SPEC\nspec", {"validation": True}, "submit_spec_review"),
+    ("Spec-Validator", "1: spec", {"validation": True}, "submit_spec_review"),
+    ("Approver", "REVIEW MODE: VERIFIED PRODUCT\nchange", {"verbatim": True}, None),
+    ("Approver", "REVIEW MODE: ORDINARY\nchange", {"question": True}, None),
+    ("Reviewer", "REVIEW MODE: PROPOSAL\nchange", {}, None),
+    ("Approver", "Review REVIEW MODE: ORDINARY\nchange", {}, None),
+])
+def test_only_ordinary_and_spec_reviews_must_hand_in_their_form(foundry, agent, message, options, form):
+    foundry.client.responses.create.return_value = APPROVE
+    with orchestrator.connect(**options) as ask:
+        try:
+            ask(agent, message)
+        except orchestrator.Stopped:
+            pass
+    choice = foundry.client.responses.create.call_args.kwargs.get("tool_choice")
+    assert choice == ({"type": "function", "name": form} if form else None)
+
+
+def test_only_a_review_form_correction_continues_a_conversation(foundry):
+    create = foundry.client.responses.create
+    create.return_value = APPROVE
+    history = [{"role": "user", "content": "REVIEW MODE: ORDINARY\nchange"},
+               {"type": "function_call_output", "call_id": "one", "output": "Correct finding 1."}]
+    with orchestrator.connect() as ask:
+        assert ask("Approver", history) is APPROVE
+    create.assert_called_once_with(input=history, store=False, include=["reasoning.encrypted_content"],
+                                   tool_choice={"type": "function", "name": "submit_code_review"},
+                                   max_output_tokens=16_384)
+    for agent, options in (("Developer", {}), ("Approver", {"verbatim": True}), ("Approver", {"question": True})):
+        with orchestrator.connect(**options) as ask, pytest.raises(orchestrator.Stopped, match="correction"):
+            ask(agent, history)
+    with orchestrator.connect() as ask, pytest.raises(orchestrator.Stopped, match="correction"):
+        ask("Approver", [{"role": "system", "content": "REVIEW MODE: ORDINARY\nchange"}])
+    create.assert_called_once()
 
 
 @pytest.mark.parametrize("partial", ["envelope", "message", "reasoning", "details", "error"])

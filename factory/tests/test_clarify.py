@@ -9,6 +9,7 @@ import clarify
 import deploy_agents
 import specs
 from checks import Problem
+from review_replies import spec
 
 PATH = "specs/SPEC-002-r1.md"
 TEXT = """# SPEC-002-r1
@@ -124,11 +125,11 @@ def test_paraphrases_keep_all_owner_decisions_for_independent_review(draft, monk
     assert "Owner decision: What happens next? Answer: Open a PR." in tests
     result["criteria"] = ["Any workflow can open a PR."]
     conflict = clarify.completed(current, state, result)
-    call = SimpleNamespace(type="function_call", name="submit_spec_review", call_id="one",
-                           arguments='{"result":"CONTRADICTION"}', status="completed")
-    validator = Mock(return_value=SimpleNamespace(status="completed", output=[call]))
-    with pytest.raises(Problem, match="CONTRADICTION"):
-        specs.validate(validator, conflict)
+    refs = [(n, phrase) for n, line in enumerate(conflict.splitlines(), 1)
+            for phrase in ("Only approved workflows on main", "Any workflow") if phrase in line]
+    validator = Mock(return_value=spec("CONTRADICTION", refs, "permission", "An unapproved workflow opens a PR"))
+    result, report = specs.validate(validator, conflict)
+    assert result == "CONTRADICTION" and "Who may perform the action" in report
     reviewed = validator.call_args.args[1]
     assert "Only approved workflows on main." in reviewed and "Any workflow can open a PR." in reviewed
 
