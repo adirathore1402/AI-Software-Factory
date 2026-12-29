@@ -15,6 +15,13 @@ def code(*findings, decision=None):
                      findings=findings)
 
 
+def spec(result="APPROVE", refs=(), subject="value", situation=""):
+    items = [] if result == "APPROVE" else [dict(
+        reason=result, severity="High", subject=subject, situation=situation,
+        locations=[dict(line=n, quote=q) for n, q in refs])]
+    return operation("submit_spec_review", result=result, findings=items)
+
+
 def finding(**changes):
     return dict(dict(kind="code", severity="Medium", rule="Addition", situation="Add 2 and 3",
                      expected="5", predicted="-1", cause="Subtracting the second input",

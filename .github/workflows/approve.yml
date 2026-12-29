@@ -3,7 +3,7 @@ run-name: ${{ inputs.revision && format('Check spec {0} at {1}', inputs.pr, inpu
 
 # Reviews pull requests to the default branch and sets the "Approval bot" check.
 # Once approved, merges it if the tests pass and no comment is unresolved.
-# GitHub cannot start this when a comment is resolved. Start it by hand with the pull request number then.
+# GitHub cannot start this when a comment is resolved. Run the merge job again then, which needs no new review.
 # pull_request_target keeps the review workflow outside the proposed changes.
 on:
   workflow_call:
@@ -129,12 +129,24 @@ jobs:
         run: python "$FACTORY/review_pr.py"
       - name: Comment and set the check
         env:
+          FACTORY: ${{ steps.shared.outputs.path || steps.factory.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pr.outputs.sha }}
           STATE: ${{ steps.review.outputs.state }}
+          COMMENT_FILE: ${{ runner.temp }}/comment.md
         run: |
-          gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body-file "$RUNNER_TEMP/comment.md"
-          if [ "$STATE" = success ]; then text="Approved"; else text="Changes needed, see the comment"; fi
+          # Only tracked tasks have this mark. Their blockers also get review threads.
+          if grep -q '^<!-- tracked-review ' "$COMMENT_FILE"; then
+            python "$FACTORY/review_threads.py"
+          else
+            gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body-file "$COMMENT_FILE"
+          fi
+          case "$STATE" in
+            success) text="Approved" ;;
+            failure) text="Changes needed, see the comment" ;;
+            error) text="Review paused, see the Issue" ;;
+            *) exit 1 ;;
+          esac
           gh api "repos/$GH_REPO/statuses/$SHA" --silent -f context="Approval bot" \
             -f state="$STATE" -f description="$text" -f target_url="$RUN_URL"
       - name: Fail the check if the review broke
@@ -231,7 +243,7 @@ jobs:
           ISSUE_NUMBER: ${{ needs.review.outputs.issue }}
           REPAIR: ${{ needs.review.outputs.repair }}
           # An approval counts, and starts the merge job, only once it is published on the commit.
-          REVIEW: ${{ (needs.review.result == 'success' || needs.review.outputs.state == 'failure') && needs.review.outputs.state || '' }}
+          REVIEW: ${{ (needs.review.result == 'success' || needs.review.outputs.state != 'success') && needs.review.outputs.state || '' }}
           SHA: ${{ needs.review.outputs.sha }}
           STARTED: ${{ needs.review.outputs.started }}
         # A factory pinned before the progress comment has no such script.

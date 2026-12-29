@@ -15,7 +15,8 @@ from types import ModuleType
 
 
 NOTICE = "Local rehearsal only; not deployment evidence or permission to release."
-PRODUCT = Path(__file__).resolve().parents[1] / "product"
+# The approved files, not the current app. They stay as they are when product/ changes.
+SAVED_APP = Path(__file__).resolve().with_name("rehearsal_app")
 HOME = Path("scratch/rehearsal")
 OLD = "f4700663a69b3b07aa6c81d2dc5cda422f16ca27"
 NEW = "8509b81a7cb59b0ca25de62f9bfe2928cd02b43a"
@@ -79,13 +80,18 @@ def verify(revision, parts):
         raise ValueError("unapproved package")
 
 
-def stage():
-    regular(PRODUCT)
-    regular(PRODUCT / "src")
-    sources = [regular(PRODUCT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES[1:]]
-    for revision in (OLD, NEW):
-        parts = [(revision + "\n").encode(), *sources]
+def saved_packages():
+    regular(SAVED_APP)
+    regular(SAVED_APP / "src")
+    sources = [regular(SAVED_APP / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES[1:]]
+    packages = {revision: [(revision + "\n").encode(), *sources] for revision in (OLD, NEW)}
+    for revision, parts in packages.items():
         verify(revision, parts)
+    return packages
+
+
+def stage(packages):
+    for revision, parts in packages.items():
         slot = HOME / revision
         slot.mkdir()
         (slot / "src").mkdir()
@@ -424,6 +430,7 @@ def rehearse(run, trial="promote", *, baseline=OLD, destination="local", spend=F
             baseline != OLD or destination != "local" or spend is not False or not verified(records)):
         return refused
     try:
+        packages = saved_packages()
         regular(HOME.parent).mkdir(exist_ok=True, mode=0o700)
         fresh = not regular(HOME).exists()
         if fresh:
@@ -436,7 +443,7 @@ def rehearse(run, trial="promote", *, baseline=OLD, destination="local", spend=F
             db.execute("PRAGMA locking_mode=EXCLUSIVE")
             db.execute("BEGIN EXCLUSIVE")
             if fresh:
-                stage()
+                stage(packages)
                 db.execute("CREATE TABLE service(revision TEXT, switches INTEGER)")
                 db.execute("INSERT INTO service VALUES (?, 0)", (OLD,))
                 db.execute("CREATE TABLE runs(run INTEGER PRIMARY KEY, outcome TEXT, report TEXT, checksum BLOB)")

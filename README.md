@@ -83,7 +83,7 @@ This [local rehearsal](specs/SPEC-045-r1.md) is **not deployment evidence or per
 
 The reviewed offline records are Release **51253573716** at `f4700663a69b3b07aa6c81d2dc5cda422f16ca27`, then **51419482839** at `8509b81a7cb59b0ca25de62f9bfe2928cd02b43a`. Each merged `main` revision passed Build, deployment and smoke at that revision. Docs run **51259456180** skipped deployment and does not qualify. These are fixed inputs, not a live status lookup.
 
-Both revisions used `product/app.py` blob `eb3d63daa2726e039f94f9facc6cc647bcd7406d` and `product/src/calculator.py` blob `bcaf0bfdbe3813d68cd7b995ea654b77768208de`. A shallow checkout supplies the bytes, **not** the trust decision. The first run stages two local packages once. Each pinned SHA-256 covers the revision plus LF (`version.txt`), app and calculator, in order, separated by NUL, with source CRLF normalized to LF. These are not historical ZIP hashes. A different checkout payload cannot initialize a new rehearsal. Only verified source bytes execute; the same staged package is checked again before switching.
+Both revisions used `product/app.py` blob `eb3d63daa2726e039f94f9facc6cc647bcd7406d` and `product/src/calculator.py` blob `bcaf0bfdbe3813d68cd7b995ea654b77768208de`. A copy of these two files is kept in `factory/rehearsal_app/`, and the rehearsal reads the app only from there. The copy stays the same when the sample app in `product/` changes, so the rehearsal does **not** test the current sample app. Do not edit the copy: if one of its files is changed or missing, the rehearsal reports `blocked` before it runs any app code. A shallow checkout supplies the bytes, **not** the trust decision. The first run stages two local packages once. Each pinned SHA-256 covers the revision plus LF (`version.txt`), app and calculator, in order, separated by NUL, with source CRLF normalized to LF. These are not historical ZIP hashes. Only verified source bytes execute; the same staged package is checked again before switching.
 
 From the repository root with no prior rehearsal, run each command separately. A positive run number up to 999999 identifies one attempt. Exit 0 means local promotion only; **exit 1 is expected** for failures, interruptions and blocks.
 
@@ -148,6 +148,32 @@ From the repository root, run `python -m pytest factory` for [factory tests](fac
 
 CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
 
+## Verify an app package offline
+
+From the repository root, use Python with a local Git installation supporting `--no-lazy-fetch`.
+Use a full lowercase commit ID, not a branch or a short ID:
+
+```python
+from factory.app_package import build, verify
+
+revision = input("Local commit ID: ")
+payload, digest = build(revision)
+verified = verify(revision, payload, digest)
+```
+
+`build` reads committed `product/app.py` and `product/src` without executing them.
+The ZIP timestamp comes from the selected commit alone, independent of Git's log output
+encoding. No parent history is required.
+It uses literal paths even when the calling shell enables Git globbing or case-insensitive matching. It adds
+`version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
+hand off only its returned bytes. A `PackageError` means stop, including when objects are
+unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
+rejects overlong path components, Windows short-name patterns such as `CALCUL~1.PY`,
+control and format characters, line and paragraph separators, and names that collide after
+Unicode normalization and case folding. A committed empty directory under `product/src`
+also fails rather than disappearing from the file-only ZIP.
+Neither call deploys or authorizes a release.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
@@ -200,6 +226,7 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
 | Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
+| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and restart the linked approval workflow with the PR number. |
 | Merged | The PR was merged. | Nothing. |
 | Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
 
@@ -235,6 +262,8 @@ The waiting state needs the `opened` event and the others need `labeled`, so the
 With the [Issue binding runtime](specs/SPEC-011-r1.md), the writer publishes `agent/issue-N` and the permanent `factory-request/issue-N` tag together. The tag points to the first commit, which records a fingerprint instead of the Issue body. Restrict tag writes to trusted automation. Never delete or move these tags. Finish any older generated PRs before adopting this runtime.
 
 Review and merge each require an open Issue with the original identity, title and body, exactly one matching `Closes #N` outside HTML comments, and a head at or descended from the tagged commit. The Approver compares the code with those requirements. Generated product reviews publish the verdict without the model's free-form explanation, which could quote the Issue. Restore an accidental edit or use a new Issue for changed requirements. A rejected commit still needs a correction commit.
+
+If the Issue is closed or changed, review pauses with an `error` before calling the Approver. The merge also checks the Issue, even after approval. Restoring the original request does not start a review or merge anything. Restart the approval workflow to review the same commit. This does not clear an earlier rejection or skip any checks.
 
 If publication fails or the result is unclear, inspect the remote branch, tag and existing PRs before doing anything else. Do not repeat the push blindly. If both refs match the initial commit, recover the existing work through normal review. If only one exists or they conflict, stop and reconcile with the repository owner.
 
@@ -280,6 +309,10 @@ The trusted approval workflow reads the proposed Git blob, not executable PR cod
 
 The Spec Validator submits one structured result via `submit_spec_review`. Text verdicts, mixed replies and repeated calls stop review. Only `APPROVE` advances to independent review. Question mode remains read-only and separate.
 
+Ordinary and spec reviews require the reviewer to call its review form: `submit_code_review` for the Approver's ordinary review and `submit_spec_review` for both spec reviewers. A finished reply that does not hand in the form exactly once, such as prose only, a different form or two forms, is a review error that names the form. It records no decision and can be retried on the same commit. A cut-off reply keeps its current error. Verified product reviews and tracked task reviews keep their own formats.
+
+When a complete form breaks a reporting rule, that reviewer gets one correction of its own form. In a spec review the Approver starts only after the Spec Validator approves, and its correction is separate. It is told only the refused parts, `review` for the whole form or `finding N`, and the fixed wording of every rule each one broke, never the refused text. Naming `review` names none of its findings. The correction must keep every finding that was not named unchanged and may hold at most as many other findings as were named. Each of those may correct or replace a named finding, and leaving one out withdraws it. It cannot approve if the first form did not. A refused correction is a review error that lists the broken rules, such as `finding 1 quote` or `review correction`. A first reply without exactly one form, with a missing or unexpected field, cut off or stopped by a provider failure gets no correction, and a correction like that ends with the same error.
+
 ### After a rejected review
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
@@ -300,7 +333,9 @@ Use a branch such as `task/SPEC-001-r1/T02`. Put `Closes #67` (using the actual 
 
 A replacement revision is a complete new task list. The handoff links the preceding revision's Issues and closes unfinished ones as superseded. Completed Issues stay closed. A missing prior record blocks the replacement handoff rather than dropping the trace.
 
-On tracked factory tasks the Approver calls `get_task_context` without arguments before `submit_task_review`. The host checks the assigned criteria and current locations, then lists blockers by severity with fixed wording, not model prose. Files are numbered from one in diff order; line numbers refer to the resulting files. Missing evidence points to the description entry, entirely absent work to its criterion. A successful read is not approval. Only `APPROVE` with no findings passes. An invalid submission stops review without a verdict. Follow-ups recheck prior concerns on the new revision. The normal test and merge checks still apply.
+See [how tracked tasks are reviewed](docs/tracked-task-review.md).
+
+A tracked review error is **not a verdict**. Check `stage=model-request`, `get_task_context` or `submit_task_review` in the job log. `check=provider-error` or `provider-blocked` means the service call failed or was blocked. `output-limit` means a reported limit; `incomplete-response` means the response did not finish. `missing-call`, `extra-output`, `call-shape` and `submission-shape` identify protocol problems. `criterion`, `location`, `finding-rules`, `decision-rules`, `correction` and `report-size` identify rejected evidence. No new comment is posted. A review error can be retried; a rejected commit still needs a new commit.
 
 ## Preview linked work
 
@@ -349,7 +384,7 @@ In **Run the agents** or **Ask the Approver**, look for JSON lines with the same
 
 `retry` is zero on the first call for a task. A corrected implementation or a repeated request for a clear decision or plan increments it. Checking the request and checking the code are separate tasks for the Security Guard, not retries. Transport retries inside the SDK are not counted.
 
-`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 8192 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
+`estimated_usd` compares the short and long context prices for the same call, and `model` names the priced model. The Approver uses GPT-6.3 Astra with high reasoning, at most 16,384 output tokens per request and no automatic SDK retries. An incomplete reply stops review. The limit does not guarantee that every PR fits. The Developer uses GPT-6.2 Sol; the four remaining roles use GPT-6 Luna. Before release, run `python factory/deploy_agents.py` without `--apply` to check the proposed changes against Foundry.
 
 These are offline estimates, not Azure charges. [Azure Global Standard retail rates](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) in USD per million ordinary input / cached input / output tokens:
 

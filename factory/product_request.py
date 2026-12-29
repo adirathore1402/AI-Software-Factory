@@ -10,21 +10,29 @@ from checks import Problem, check_secrets
 from github_api import api
 
 
+class RequestPaused(Problem):
+    """The recorded request is intact, but the live Issue is closed or different."""
+
+
 def require(condition, message):
     if not condition:
         raise Problem(message)
 
 
-def fingerprint(issue):
+def fingerprint(issue, *, expected=None):
     identity = [issue["id"], issue["number"], issue["user"]["id"]]
     title, body = issue["title"], issue["body"]
     if body is None:
         body = ""
     require("pull_request" not in issue and all(type(n) is int and n > 0 for n in identity)
             and isinstance(title, str) and title.strip() and isinstance(body, str), "Invalid product Issue")
-    check_secrets({"Issue title": title, "Issue body": body})
     content = json.dumps([*identity, title, body], ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    # Even an edit containing sensitive text must not reject the original commit.
+    if expected is not None and digest != expected:
+        raise RequestPaused("Product requirements changed")
+    check_secrets({"Issue title": title, "Issue body": body})
+    return digest
 
 
 def ready_request(number):
@@ -49,7 +57,8 @@ def verified_issue(branch, description, head):
     record = request_record(branch, description, head)
     if record:
         issue, _, _, _ = record
-        require(issue["state"] == "open", "Expected the open product Issue")
+        if issue["state"] != "open":
+            raise RequestPaused("Expected the open product Issue")
         return issue
     return None
 
@@ -77,8 +86,9 @@ def request_record(branch, description, head):
     commit = api(f"git/commits/{original}")
     lines = commit["message"].splitlines()
     markers = [line for line in lines if line.startswith("Factory-request:")]
-    require(len(markers) == 1 and markers[0] == lines[-1], "Expected one final request record")
+    require(len(markers) == 1 and markers[0] == lines[-1]
+            and re.fullmatch(r"Factory-request: [0-9a-f]{64}", markers[0]), "Expected one final request record")
     issue = api(f"issues/{number}")
     require(issue["number"] == int(number) and issue["state"] in ("open", "closed"), "Wrong product Issue")
-    require(markers[0] == f"Factory-request: {fingerprint(issue)}", "Product requirements changed")
+    fingerprint(issue, expected=markers[0].removeprefix("Factory-request: "))
     return issue, ref, commit, comparison

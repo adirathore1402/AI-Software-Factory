@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import shutil
 import sqlite3
@@ -90,19 +91,45 @@ def test_substitution_after_measurement_refused(local, monkeypatch, file):
         r.application(r.NEW)
 
 
-def test_unapproved_checkout_never_loaded(local, monkeypatch):
-    product = Path("product")
+def test_a_changed_sample_app_does_not_change_the_rehearsal(local, monkeypatch):
+    factory = Path("copy/factory")
+    shutil.copytree(r.SAVED_APP, factory / "rehearsal_app")
+    shutil.copy(r.__file__, factory)
+    product = Path("copy/product")
     (product / "src").mkdir(parents=True)
-    (product / "app.py").write_bytes(b"not approved")
-    (product / "src/calculator.py").write_bytes(b"not approved")
-    monkeypatch.setattr(r, "PRODUCT", product)
+    (product / "app.py").write_text("raise RuntimeError\n")
+    (product / "src/calculator.py").write_text("def average(a, b):\n    return (a + b) / 2\n")
+    spec = importlib.util.spec_from_file_location("changed_app_rehearsal", factory / "rehearsal.py")
+    changed = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, changed)
+    spec.loader.exec_module(changed)
+    changed.time = r.time
+    assert changed.rehearse(1)["outcome"] == "promoted"
+
+
+@pytest.mark.parametrize("used_before", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("file", ["app.py", "src/calculator.py"])
+def test_a_changed_or_missing_saved_file_blocks_before_running_the_app(local, monkeypatch, file, missing, used_before):
+    if used_before:
+        assert r.rehearse(1)["outcome"] == "promoted"
+    saved = Path("saved")
+    shutil.copytree(r.SAVED_APP, saved)
+    if missing:
+        (saved / file).unlink()
+    else:
+        data = (saved / file).read_bytes()
+        (saved / file).write_bytes(data[:-2] + b"#" + data[-1:])
+    monkeypatch.setattr(r, "SAVED_APP", saved)
+    loaded = []
+    monkeypatch.setattr(r, "application", loaded.append)
     assert r.rehearse(1)["outcome"] == "blocked"
-    assert not (r.HOME / r.NEW).exists()
+    assert not loaded and r.HOME.exists() == used_before
 
 
 def test_stamp_changed_while_loading_cannot_be_served(local, monkeypatch):
     r.HOME.mkdir(parents=True)
-    r.stage()
+    r.stage(r.saved_packages())
     package = r.package
 
     def change_stamp(revision):
@@ -149,7 +176,7 @@ def test_190th_includes_failures_and_deadlines():
 
 def test_deadline_and_both_passes(local, monkeypatch):
     r.HOME.mkdir(parents=True)
-    r.stage()
+    r.stage(r.saved_packages())
     assert [[s.query for s in run] for run in r.measure(r.NEW)] == [[q for q, _ in r.CASES]] * 2
 
     def timeout(environ, headers):
