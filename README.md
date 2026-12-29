@@ -148,6 +148,32 @@ From the repository root, run `python -m pytest factory` for [factory tests](fac
 
 CI runs the product suite in a sealed container. Keep [web page tests](product/tests/web/) in their subfolder: the product agent only reads and edits test modules directly under `product/tests/`.
 
+## Verify an app package offline
+
+From the repository root, use Python with a local Git installation supporting `--no-lazy-fetch`.
+Use a full lowercase commit ID, not a branch or a short ID:
+
+```python
+from factory.app_package import build, verify
+
+revision = input("Local commit ID: ")
+payload, digest = build(revision)
+verified = verify(revision, payload, digest)
+```
+
+`build` reads committed `product/app.py` and `product/src` without executing them.
+The ZIP timestamp comes from the selected commit alone, independent of Git's log output
+encoding. No parent history is required.
+It uses literal paths even when the calling shell enables Git globbing or case-insensitive matching. It adds
+`version.txt` and returns ZIP bytes and a SHA-256 hex digest. `verify` rebuilds independently;
+hand off only its returned bytes. A `PackageError` means stop, including when objects are
+unavailable, names conflict, or either input differs. To avoid ambiguous extraction, the package
+rejects overlong path components, Windows short-name patterns such as `CALCUL~1.PY`,
+control and format characters, line and paragraph separators, and names that collide after
+Unicode normalization and case folding. A committed empty directory under `product/src`
+also fails rather than disappearing from the file-only ZIP.
+Neither call deploys or authorizes a release.
+
 ## Connect a Python project
 
 Use a personal repository. The Issue author and the person adding `ready` must both match the repository owner's GitHub ID. Organization-owned repositories do not meet that rule.
@@ -199,8 +225,10 @@ Each Issue the repository owner opens gets one progress comment. It shows the cu
 | Waiting to start | The Issue was opened without `ready`. | Add `ready`. |
 | Working | The Issue has `ready` and its run started. | Nothing. The comment links to the run. |
 | PR opened | The run opened a PR. | Follow the linked PR. |
+| Starting review | The factory is asking for another review of the same PR. | If this does not update, check the approval workflow before retrying. |
+| Review requested | GitHub confirmed the new review run. | Nothing. The comment links to the PR and run. |
 | Approved | The Approver agent approved the PR. The merge attempt has started and waits for the tests. | Nothing while it runs. |
-| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and restart the linked approval workflow with the PR number. |
+| Paused | Review or merge found the Issue closed or different from the original request. | Reopen it if closed, restore the original title and body and add `ready` again. |
 | Merged | The PR was merged. | Nothing. |
 | Stopped | The run ended without a PR, or the PR was not approved or merged. | Follow the next step in the comment. |
 
@@ -227,7 +255,9 @@ After the PR is opened, `approve.yml` updates the comment when a review or a mer
 | The tests gave no result within 15 minutes. | Wait until they finish, then start the approval workflow again. |
 | The merge had another problem. | Check the PR, then start the approval workflow again. |
 
-To start it again, open the workflow linked in the comment, choose **Run workflow** and enter the PR number. A new commit starts a review by itself. PRs that no factory run opened change no Issue. The review comment on the PR still shows only the verdict.
+To retry a **stopped or paused PR**, fix the blocker and add `ready` again on the Issue. The factory removes `ready` and checks the original request, the open PR, its current commit, passing tests and resolved feedback. It restarts normal review on the same PR or explains what is still wrong. A rejected commit still needs a correction. A new commit starts review by itself.
+
+This does not regenerate code, rerun tests or replace a PR. Repeated `ready` during active work does not start a second run of the agents or review. For interrupted publication, check the original run's failed jobs instead. If a review start is uncertain, check the approval workflow before retrying. To start it manually, open the linked workflow, choose **Run workflow** and enter the PR number. The review comment on the PR still shows only the verdict.
 
 The waiting state needs the `opened` event and the others need `labeled`, so the project's `factory.yml` must pass both. Issues opened by anyone else get no progress comment and start no work. The comment never quotes the Issue, agents, tests or errors. If GitHub refuses an update, the comment can be out of date, but the work continues. **Re-run failed jobs** in Actions keeps the last state on the Issue until that attempt ends.
 
@@ -283,6 +313,10 @@ The trusted approval workflow reads the proposed Git blob, not executable PR cod
 
 The Spec Validator submits one structured result via `submit_spec_review`. Text verdicts, mixed replies and repeated calls stop review. Only `APPROVE` advances to independent review. Question mode remains read-only and separate.
 
+Ordinary and spec reviews require the reviewer to call its review form: `submit_code_review` for the Approver's ordinary review and `submit_spec_review` for both spec reviewers. A finished reply that does not hand in the form exactly once, such as prose only, a different form or two forms, is a review error that names the form. It records no decision and can be retried on the same commit. A cut-off reply keeps its current error. Verified product reviews and tracked task reviews keep their own formats.
+
+When a complete form breaks a reporting rule, that reviewer gets one correction of its own form. In a spec review the Approver starts only after the Spec Validator approves, and its correction is separate. It is told only the refused parts, `review` for the whole form or `finding N`, and the fixed wording of every rule each one broke, never the refused text. Naming `review` names none of its findings. The correction must keep every finding that was not named unchanged and may hold at most as many other findings as were named. Each of those may correct or replace a named finding, and leaving one out withdraws it. It cannot approve if the first form did not. A refused correction is a review error that lists the broken rules, such as `finding 1 quote` or `review correction`. A first reply without exactly one form, with a missing or unexpected field, cut off or stopped by a provider failure gets no correction, and a correction like that ends with the same error.
+
 ### After a rejected review
 
 An `Approval bot` failure from GitHub Actions blocks that commit in this repository. Fix the issue and push a **new commit** for review. Editing the PR, reopening it or retrying the same commit cannot clear the rejection. Review and merge both check the full status history. An infrastructure `error` is different: once the service recovers, retry the review on the same commit if it has no rejection. All normal checks still apply.
@@ -305,6 +339,8 @@ A replacement revision is a complete new task list. The handoff links the preced
 
 See [how tracked tasks are reviewed](docs/tracked-task-review.md).
 
+A tracked review error is **not a verdict**. Check `stage=model-request`, `get_task_context` or `submit_task_review` in the job log. `check=provider-error` or `provider-blocked` means the service call failed or was blocked. `output-limit` means a reported limit; `incomplete-response` means the response did not finish. `missing-call`, `extra-output`, `call-shape` and `submission-shape` identify protocol problems. `criterion`, `location`, `finding-rules`, `decision-rules`, `correction` and `report-size` identify rejected evidence. No new comment is posted. A review error can be retried; a rejected commit still needs a new commit.
+
 ## Preview linked work
 
 Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/activity.py task/SPEC-039-r2/T01 200` for a linked task, omit the PR number for an unstarted task, or supply a generated `agent/issue-N` branch and its PR number. This local preview writes nothing. Missing or inconsistent links stop it without a partial report. A task counts as unstarted only if no PR from its branch in this repository targets `main`, open or closed. If GitHub no longer knows where such a PR came from, the preview stops.
@@ -312,6 +348,27 @@ Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory
 Use one plain closing line, such as `Closes #N`, matching GitHub's sole closing reference. Factory review accepts only `Closes`. A second closing directive for the same Issue still counts as a duplicate, even inside a sentence. For tasks, a single plain `Implementation: Chat-assisted` line is a declaration, not independent proof. Markdown hard breaks can separate these lines. The preview compares GitHub's own rendering of the description with renderings in which candidate lines are tagged. The converter it uses is stateless and stores nothing. A line counts only if GitHub shows its tag in a plain Markdown paragraph, not raw HTML, the source has the same literal text, and the tag changed nothing else that readers see. Quotes, code, tables, links and other formatted examples neither supply evidence nor count as duplicates. Raw HTML text without formatting and escaped or encoded text look like plain lines to readers, so even beside a genuine line they make the closing invalid or the authorship unknown. The preview credits Developer only for a verified original generated proposal, not subsequent edits. It labels opener and merger separately from implementation.
 
 For later edits, the preview checks that the comparison starts at the tagged proposal and ends at the PR head. It will not attribute work from a comparison for another revision.
+
+## See where the time went
+
+Set `GH_REPO` to this repository and use authenticated `gh`. Run `python factory/step_times.py SPEC-053-r1` for one merged spec, or name several to compare them. Each task of a spec is one change. The report runs only when you start it, only reads GitHub records and calls no agent.
+
+| Step | Starts | Ends |
+| --- | --- | --- |
+| Spec review | The spec PR is opened | The spec PR is merged |
+| Issue creation | The spec PR is merged | The task Issue is created |
+| Coding | The task Issue is created | The first PR from the task's branch is opened |
+| Code review | That first PR is opened | A PR from that branch is merged into main |
+| Release | That PR is merged | The last job of the release runs for the merged commit ends, whatever its result |
+
+**These are elapsed times, not working time.** Coding includes time when nobody was working, such as nights and waiting for a free agent. Code review includes fixing rejected commits. The report does not show rejections, failed tests or cost.
+
+- `Unfinished` shows the time so far. `Not started` means the previous step has not ended.
+- `No release run found` means GitHub has no release run for that commit. Many changes need none.
+- `Unavailable` means a time should exist but could not be read, or the step's end is recorded before its start. It is never counted as zero. It also covers a task whose Issue was being created but is not linked yet. If GitHub does not return the spec itself, all five steps show it.
+- `Not confirmed` means the spec is not merged or its records disagree. A PR from the task's branch must close exactly the task's Issue, or the records disagree. The other changes are still shown.
+
+With more than one change, the totals use only finished steps with a known time and count a spec review shared by several tasks once.
 
 ## Check agent releases
 
