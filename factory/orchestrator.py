@@ -310,6 +310,9 @@ def connect(*, on_usage=None, verbatim=False, question=False, assignment="", val
                 raise Stopped("Azure's safety filter blocked this", "blocked")
             if agent == "Reviewer" and message.startswith("REVIEW MODE: PROPOSAL\n"):
                 return response
+            if agent == "Approver" and not verbatim and message.startswith(
+                    ("REVIEW MODE: ORDINARY\n", "REVIEW MODE: SPEC\n")):
+                return response
             if any(item.type == "function_call" for item in response.output):
                 raise Stopped("Unexpected tool request outside question mode")
             return final_answer(response, verbatim=verbatim)

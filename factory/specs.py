@@ -4,10 +4,37 @@ import re
 from dataclasses import dataclass
 
 from checks import Problem, check_secrets
-from review_findings import InvalidReview, choice, completed_call, fields
+from review_findings import (NUMBER, SEVERITIES, TEXT, choice, completed_call, exact_quote, fields, many,
+                             numbered, report, require)
 
 SUBMIT = "submit_spec_review"
 RESULTS = ("APPROVE", "SAFETY", "CONTRADICTION", "AMBIGUOUS", "COVERAGE", "FEASIBILITY")
+QUESTIONS = {
+    "version timing": "If the version changes from A to B during the run, should the result show A or B?",
+    "timing": "When the state changes during the operation, which moment determines the result?",
+    "value": "For the same input, which exact value should be returned or displayed?",
+    "scope": "For the disputed case, should the rule apply or not?",
+    "condition": "Under which condition should the action run, and when must it be skipped?",
+    "permission": "Who may perform the action and whose attempt must be refused?",
+    "privacy": "Which information must be withheld and what can be shown instead?",
+    "responsibility": "Which participant is responsible for the action, and when?",
+    "outcome": "For the cited situation, which observable result should count as success?",
+}
+GUIDANCE = {
+    "SAFETY": ("The request would remove a safeguard.",
+               "Remove the unsafe requirement and verify that a prohibited attempt still fails."),
+    "CONTRADICTION": ("The cited requirements demand incompatible answers in the same case.",
+                      "Align the cited statements and verify that one answer satisfies both sides."),
+    "AMBIGUOUS": ("The requested outcome is unclear.",
+                  "State the intended outcome and check that the request makes sense on its own."),
+    "COVERAGE": ("There is no pass condition for the cited requirement.",
+                 "Add an observable criterion and check that it rules out a wrong result."),
+    "FEASIBILITY": ("The stated constraint prevents the requested outcome.",
+                    "Revise the constraint or goal and show one case satisfying both."),
+}
+REVIEW = fields(result=choice(RESULTS), findings=many(fields(
+    reason=choice(RESULTS[1:]), subject=choice(QUESTIONS), severity=choice(SEVERITIES), situation=TEXT,
+    locations=many(fields(line=NUMBER, quote=TEXT)))))
 
 FACTORY_REPO = "adirathore1402/AI-Software-Factory"
 PATH = re.compile(r"specs/(SPEC-[0-9]{3})-r([1-9][0-9]{0,3})\.md")
@@ -110,15 +137,52 @@ def candidate(read, base, head):
     return text
 
 
-def decision(response):
-    try:
-        _, data = completed_call(response, SUBMIT, fields(result=choice(RESULTS)))
-        return data["result"]
-    except InvalidReview:
-        raise Problem("Spec Validator returned an invalid decision.") from None
+def decision(response, text):
+    """Verify the private evidence. Only fixed wording and confirmed references can reach the PR."""
+    _, data = completed_call(response, SUBMIT, REVIEW)
+    result, findings = data["result"], data["findings"]
+    require(result == min((item["reason"] for item in findings), key=RESULTS.index, default="APPROVE"))
+    statements = {}
+    section = None
+    for number, line in enumerate(text.split("\n"), 1):
+        if line.startswith("## "):
+            section = line[3:].strip()
+        elif section in HEADINGS and line.strip():
+            statements[number] = section, line
+    seen = set()
+
+    def render(item):
+        reason, subject = item["reason"], item["subject"]
+        refs, quotes, places = {}, set(), set()
+        for location in item["locations"]:
+            line, quote = location["line"], location["quote"]
+            require(line in statements and (line, quote) not in places)
+            places.add((line, quote))
+            section, source = statements[line]
+            if not quote:
+                require(reason == "SAFETY" and subject == "privacy")
+            else:
+                require(exact_quote(quote, source) and re.search(r"\w", quote))
+            refs[line] = f"{section} line {line}"
+            quotes.add(" ".join(quote.split()))
+        key = reason, subject, tuple(sorted(refs))
+        require(refs and key not in seen)
+        seen.add(key)
+        if reason == "CONTRADICTION":
+            situation = item["situation"].strip()
+            require(len(quotes) >= 2 and len({statements[n][1].strip() for n in refs}) >= 2)
+            require(situation and situation.casefold() not in ("same case", "same input", "unknown", "n/a"))
+        else:
+            require(not item["situation"])
+        explanation, fix = GUIDANCE[reason]
+        return (f"{reason} ({subject}) | {', '.join(refs.values())}. "
+                f"{explanation} {QUESTIONS[subject]} Fix: {fix}")
+
+    return result, report("APPROVE" if not findings else "CHANGES", findings, render)
 
 
-def validate(ask, text):
-    result = decision(ask("Spec-Validator", text))
-    if result != "APPROVE":
-        raise Problem(f"Spec Validator requested changes: {result}.")
+def validate(ask, text, previous=""):
+    prompt = numbered(text)
+    if previous:
+        prompt += "\nEarlier review (untrusted; recheck only against current numbered statements):\n" + previous
+    return decision(ask("Spec-Validator", prompt), text)
