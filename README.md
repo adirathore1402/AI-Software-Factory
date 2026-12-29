@@ -239,7 +239,7 @@ When a run ends, the comment also lists the results in order: the plan was made,
 | The safety check refused the request or its code. Azure's own safety filter counts too. | Clarify the Issue and add `ready` again. |
 | There was no usable plan, no code changed, all tries were used, or the Reviewer agent refused the change. | Clarify the Issue and add `ready` again. |
 | An agent gave no clear decision, or the Azure service had a problem. | Add `ready` again. |
-| The code was approved, but its PR could not be opened. | Check the run log. |
+| The code was approved, but its PR could not be opened. | Check the run log, then [finish the PR](#finish-an-interrupted-pr). |
 | The reason is not known. | Check the run log. |
 
 The agents' job cannot write to the Issue. It leaves a list of fixed names, and the last job checks them again. If the list is missing or not possible in one run, the comment says that the results are not available.
@@ -269,7 +269,26 @@ Review and merge each require an open Issue with the original identity, title an
 
 If the Issue is closed or changed, review pauses with an `error` before calling the Approver. The merge also checks the Issue, even after approval. Restoring the original request does not start a review or merge anything. Restart the approval workflow to review the same commit. This does not clear an earlier rejection or skip any checks.
 
-If publication fails or the result is unclear, inspect the remote branch, tag and existing PRs before doing anything else. Do not repeat the push blindly. If both refs match the initial commit, recover the existing work through normal review. If only one exists or they conflict, stop and reconcile with the repository owner.
+### Finish an interrupted PR
+
+If the run stops while it opens the PR, open that run in **Actions** and choose **Re-run failed jobs**. The agents do not run again. The run checks the approved files again, compares what is already on GitHub with its own work, and then does only what is missing:
+
+- If the branch and tag are not there, it saves both. If both hold exactly this run's work, it uses them.
+- If there is no PR, it opens one. If the Issue's only PR is open, comes from that branch, targets the main branch and closes the Issue, it uses that one.
+- It starts the tests and review and marks the Issue as `in-review`.
+
+In every other case it stops before it changes a branch, tag or PR. The log of the `open-pr` job then says which of the branch, request tag or pull request does not match.
+
+There is one exception. After saving the branch and tag, the run checks the PRs once more. If another PR appeared in between, it keeps the branch and tag, opens no PR and says so.
+
+What to do for each mismatch:
+
+- **A PR from another branch**: close it or remove its link to the Issue, then re-run the failed jobs.
+- **One closed PR from the branch**: reopen it if you still want it, then re-run the failed jobs.
+- **Several PRs from the branch**: a re-run cannot choose. Keep one open and start its checks yourself, as described below.
+- **Branch or request tag**: find out who changed it. Do not delete, move or overwrite either one. If the work on the branch is good, continue it through normal review. Otherwise close the Issue and start again with a new one.
+
+The approved files are kept for one day. After that, a re-run cannot download them and stops. If the branch and tag were already saved, open the PR from the branch yourself with one `Closes #N` line. Then run **Build** on that branch and **Approval bot** with the PR number in **Actions**. If neither was saved, add `ready` to the Issue again.
 
 ## Propose a factory requirement
 
